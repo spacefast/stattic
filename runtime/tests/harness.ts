@@ -78,10 +78,13 @@ export const RUNTIME_ATOMIC_DATA = {
 // Data) so it's visible on every request path via getenv(), including plain
 // content serving that never loads bootstrap-config.php. Tests can override
 // per-runtime with `startRuntime({ env: { SPACEFAST_INSECURE_COOKIES: "" } })`.
-export const DEFAULT_ENV: Record<string, string> = {
+export const DEFAULT_ENV = {
   SPACEFAST_INSECURE_COOKIES: "1",
   SPACEFAST_RUNTIME_TEST_MODE: "1",
-};
+  // A box-level worker bound caps admission; a value in the developer's shell
+  // must not change what a test admits. Tests that need one pass it.
+  SPACEFAST_PHP_CONNS: "",
+} as const;
 
 export function publicAccessConfig(
   config: Record<string, unknown> = {},

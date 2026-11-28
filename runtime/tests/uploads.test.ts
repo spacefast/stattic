@@ -57,7 +57,7 @@ const ADMISSION_SPACE = "spc_up_adm";
 const INGEST_LIMIT = 4;
 
 beforeAll(async () => {
-  rt = await startRuntime({ env: { SPACEFAST_PHP_CONNS: "10" } });
+  rt = await startRuntime();
 });
 
 afterAll(() => rt?.stop());
@@ -1114,21 +1114,28 @@ test("finalize adds a generated Functions bundle the control plane wrote to the 
   expect(await catalogFiles(lazyVersionId)).toEqual(await catalogFiles(session.versionId));
 });
 
-test("ingest sheds above four concurrent uploads per space and shares the blocking pool", async () => {
+test("a first publish admits four concurrent uploads, sheds a fifth, and shares the blocking pool", async () => {
   const files = { "a.txt": "a", "b.txt": "bb", "c.txt": "ccc", "d.txt": "dddd" };
   const session = await createDeclaredSession(rt, ADMISSION_SPACE, "ver_adm", files);
   const ingestSlotDir = path.join(rt.storageRoot, "runtime/admission/ingest", ADMISSION_SPACE);
   const blockingSlotDir = path.join(rt.storageRoot, "runtime/admission/blocking", ADMISSION_SPACE);
+  // A first publish: no route has been written yet, so the engine has no
+  // overlay naming the box's PHP workers and must assume the standard box.
+  expect(existsSync(storagePath(rt, "spaces", ADMISSION_SPACE, "space.json"))).toBe(false);
 
   expect((await putBlob(rt, ADMISSION_SPACE, session.token, sha256("a"), "a")).status).toBe(200);
 
-  const almostFull = await holdAdmissionSlots(ingestSlotDir, INGEST_LIMIT - 1);
+  // Three uploads in flight, each holding an ingest and a blocking slot, plus
+  // this one: the uploaders' concurrency of four.
+  const ingestInFlight = await holdAdmissionSlots(ingestSlotDir, INGEST_LIMIT - 1);
+  const blockingInFlight = await holdAdmissionSlots(blockingSlotDir, INGEST_LIMIT - 1);
   try {
     expect((await putBlob(rt, ADMISSION_SPACE, session.token, sha256("bb"), "bb")).status).toBe(
       200,
     );
   } finally {
-    await almostFull.release();
+    await blockingInFlight.release();
+    await ingestInFlight.release();
   }
 
   const full = await holdAdmissionSlots(ingestSlotDir, INGEST_LIMIT);
@@ -1143,6 +1150,17 @@ test("ingest sheds above four concurrent uploads per space and shares the blocki
     expect(await errorCode(shed)).toBe("ingest_admission_exceeded");
   } finally {
     await full.release();
+  }
+
+  // The standard box's six blocking slots: five held by other blocking
+  // requests still admit the upload.
+  const blockingAlmostFull = await holdAdmissionSlots(blockingSlotDir, 5);
+  try {
+    expect((await putBlob(rt, ADMISSION_SPACE, session.token, sha256("ccc"), "ccc")).status).toBe(
+      200,
+    );
+  } finally {
+    await blockingAlmostFull.release();
   }
 
   // Even when ingest slots are free, a full shared blocking pool sheds uploads
@@ -1164,9 +1182,6 @@ test("ingest sheds above four concurrent uploads per space and shares the blocki
     await blockingFull.release();
   }
 
-  expect((await putBlob(rt, ADMISSION_SPACE, session.token, sha256("ccc"), "ccc")).status).toBe(
-    200,
-  );
   expect((await putBlob(rt, ADMISSION_SPACE, session.token, sha256("dddd"), "dddd")).status).toBe(
     200,
   );

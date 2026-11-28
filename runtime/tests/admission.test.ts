@@ -250,19 +250,30 @@ test("lock storage fault answers 503 admission_storage_unavailable rather than 4
   expect(await errorCode(fault)).toBe("admission_storage_unavailable");
 });
 
-test("un-synced overlays stay conservative and forward cutover subtracts legacy holders", async () => {
+test("overlays without php_workers admit the standard box and forward cutover subtracts legacy holders", async () => {
   const slotDir = path.join(rt.storageRoot, "runtime/admission/blocking", SPACE);
   const legacyPrefix = path.join(rt.storageRoot, "runtime/admission", SPACE);
   const legacyGen = "b".repeat(32);
 
   try {
-    // 1) Pre-upgrade overlay without php_workers and saved concurrency=10 caps at 1
-    //    (safe even on the smallest supported 2-worker box).
+    // 1) An overlay without php_workers (a box whose capacity the control plane
+    //    has not verified) is a standard 10-worker box: saved concurrency=10
+    //    caps at 7, keeping its 3-worker callback reserve.
     await putRoute(rt, SPACE, "production", {
       version_id: VERSION,
       config: { admission: { concurrency: 10 }, ...accessProjection() },
     });
-    const oneHeld = await holdAdmissionSlots(slotDir, 1);
+    const sixHeld = await holdAdmissionSlots(slotDir, 6);
+    try {
+      const admitted = await get(rt, HOST, "/api/ping", {
+        headers: { accept: "application/json" },
+      });
+      expect(admitted.status).toBe(503);
+      expect(await errorCode(admitted)).toBe("functions_edge_unconfigured");
+    } finally {
+      await sixHeld.release();
+    }
+    const sevenHeld = await holdAdmissionSlots(slotDir, 7);
     try {
       const capped = await get(rt, HOST, "/api/ping", {
         headers: { accept: "application/json" },
@@ -270,7 +281,7 @@ test("un-synced overlays stay conservative and forward cutover subtracts legacy 
       expect(capped.status).toBe(429);
       expect(await errorCode(capped)).toBe("functions_dispatch_busy");
     } finally {
-      await oneHeld.release();
+      await sevenHeld.release();
     }
 
     // 2) Forward cutover on a 10-worker box with concurrency=10 (ceiling 7):

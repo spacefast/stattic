@@ -942,7 +942,6 @@ test("a reachable edge receives the dispatch: the origin forwards to exactly the
   const edgeRt = await startRuntime({
     env: {
       SPACEFAST_FUNCTIONS_DISPATCH_TOKEN: "fx-dispatch-secret",
-      SPACEFAST_PHP_CONNS: "10",
     },
     phpIni: { log_errors: "1", error_log: runtimeLogPath },
   });

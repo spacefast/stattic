@@ -5577,17 +5577,32 @@ check(!$identityOrigin('https://app.example.test', '/spacefast/v1/account'), 'id
 // --- blocking admission limit and flock slot pool ------------------------------
 require_once __DIR__ . '/../engine/shared/admission.php';
 check(
-    _stattic_admission_blocking_limit([]) === 1,
-    'blocking limit: un-synced overlay without php_workers uses conservative 1-slot ceiling'
+    _stattic_admission_blocking_limit([]) === 6,
+    'blocking limit: first publish without an overlay uses the standard 10-worker box (6 slots)'
 );
 check(
-    _stattic_admission_blocking_limit(['admission' => ['concurrency' => 10]]) === 1,
-    'blocking limit: un-synced overlay caps saved concurrency=10 at conservative 1-slot ceiling'
+    _stattic_admission_blocking_limit(['admission' => ['concurrency' => 10]]) === 7,
+    'blocking limit: overlay without php_workers caps saved concurrency=10 at the standard box ceiling'
 );
 check(
     _stattic_admission_blocking_limit(['admission' => ['concurrency' => 1]]) === 1,
-    'blocking limit: un-synced overlay honors override at conservative ceiling'
+    'blocking limit: overlay without php_workers honors a lower override'
 );
+putenv('SPACEFAST_PHP_CONNS=2');
+check(
+    _stattic_admission_blocking_limit([]) === 1,
+    'blocking limit: a box-level SPACEFAST_PHP_CONNS=2 still bounds a Space without an overlay'
+);
+check(
+    _stattic_admission_blocking_limit(['admission' => ['php_workers' => 4]]) === 1,
+    'blocking limit: a projected php_workers never raises a smaller box-level SPACEFAST_PHP_CONNS'
+);
+putenv('SPACEFAST_PHP_CONNS=04');
+check(
+    _stattic_admission_blocking_limit([]) === 2,
+    'blocking limit: a zero-padded SPACEFAST_PHP_CONNS=04 is four workers'
+);
+putenv('SPACEFAST_PHP_CONNS');
 check(
     _stattic_admission_blocking_limit(['admission' => ['php_workers' => 10]]) === 6,
     'blocking limit: synced 10-worker serving uses 6 slots'

@@ -7,16 +7,16 @@ require_once __DIR__ . '/storage.php';
 
 // Shared concurrency cap across long-blocking requests (Worker dispatches,
 // synchronous connector calls, publish uploads, legacy Zero invocations, and
-// control-plane exchanges). On a synced 10-worker box, 6 covers parallel
-// browser connections while keeping 4 FPM workers free for re-entrant Worker
+// control-plane exchanges). On a 10-worker box, 6 covers parallel browser
+// connections while keeping 4 FPM workers free for re-entrant Worker
 // callbacks (env.DB, env.STORAGE, env.ASSETS, env.SPACE, purge, logs).
 const STATTIC_BLOCKING_DEFAULT_LIMIT = 6;
-// Conservative ceiling when neither the route overlay (`admission.php_workers`)
-// nor `SPACEFAST_PHP_CONNS` names the box's worker count (e.g., an un-synced
-// pre-upgrade overlay). `1` keeps at least one callback worker free even on
-// the smallest supported 2-worker box until the control plane projects
-// `php_workers`.
-const STATTIC_BLOCKING_UNKNOWN_CAPACITY_CEILING = 1;
+// The PHP-FPM pool boxes are provisioned with today and every plan keeps as its
+// floor. A Space's overlay lacks `admission.php_workers` on its first publish
+// (no `space.json` yet) and on a box whose pool the control plane has not
+// recorded. Boxes made before 2026-05 may be smaller; the control plane's
+// engine reconcile records their pool and projects it.
+const STATTIC_STANDARD_BOX_PHP_WORKERS = 10;
 const STATTIC_ADMISSION_RETRY_AFTER_SECONDS = 2;
 // Legacy JSON counter freshness window read during forward cutover so old-engine
 // in-flight holders are subtracted from the shared blocking budget.
@@ -43,36 +43,33 @@ function _stattic_admission_positive_int(mixed $value): ?int
     if (is_int($value)) {
         return $value > 0 ? $value : null;
     }
-    if (is_string($value) && preg_match('/^[1-9][0-9]*$/', $value) === 1) {
+    // Decimal digits only; leading zeros ("04") still name a count.
+    if (is_string($value) && preg_match('/^[0-9]{1,9}$/', $value) === 1 && (int) $value > 0) {
         return (int) $value;
     }
     return null;
 }
 
 /**
- * Effective guaranteed PHP worker count when projected by the control plane
- * (`admission.php_workers`) or configured via `SPACEFAST_PHP_CONNS`, or null
- * when unknown (pre-upgrade overlay).
+ * The box's guaranteed PHP worker count: the smaller of the control plane's
+ * projection (`admission.php_workers`) and a box-level `SPACEFAST_PHP_CONNS`,
+ * whichever are set, else the standard box.
  */
-function _stattic_admission_php_workers(array $serving): ?int
+function _stattic_admission_php_workers(array $serving): int
 {
     $admission = is_array($serving['admission'] ?? null) ? $serving['admission'] : [];
-    $projected = _stattic_admission_positive_int($admission['php_workers'] ?? null);
-    if ($projected !== null) {
-        return $projected;
-    }
-    return _stattic_admission_positive_int(_stattic_config_value('SPACEFAST_PHP_CONNS'));
+    $known = array_filter([
+        _stattic_admission_positive_int($admission['php_workers'] ?? null),
+        _stattic_admission_positive_int(_stattic_config_value('SPACEFAST_PHP_CONNS')),
+    ], static fn (?int $workers): bool => $workers !== null);
+    return $known === [] ? STATTIC_STANDARD_BOX_PHP_WORKERS : min($known);
 }
 
 // Always keep a callback reserve below the box's guaranteed PHP worker count:
 // half the pool on tiny boxes (4 -> 2, 2 -> 1), capped at 3 on standard and
-// larger boxes (10 -> 7, 24 -> 21). Unknown box capacity stays at 1 slot so
-// even an un-synced 2-worker box cannot exhaust its callback reserve.
-function _stattic_admission_blocking_ceiling(?int $phpWorkers): int
+// larger boxes (10 -> 7, 24 -> 21).
+function _stattic_admission_blocking_ceiling(int $phpWorkers): int
 {
-    if ($phpWorkers === null) {
-        return STATTIC_BLOCKING_UNKNOWN_CAPACITY_CEILING;
-    }
     $phpWorkers = max(1, $phpWorkers);
     $reserve = max(1, min(3, intdiv($phpWorkers, 2)));
     return max(1, $phpWorkers - $reserve);

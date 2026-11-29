@@ -664,7 +664,13 @@ function _stattic_runtime_job_step_space_subjects_rewrite(string $privateRoot, a
  */
 function _stattic_runtime_job_step_maintenance_tick(string $privateRoot, array $job, float $deadline): array
 {
-    $pass = _stattic_runtime_job_maintenance_tick($privateRoot, _stattic_runtime_job_event_claims($job), $deadline, $job['cursor']['steps'] ?? []);
+    $pass = _stattic_runtime_job_maintenance_tick(
+        $privateRoot,
+        _stattic_runtime_job_event_claims($job),
+        $deadline,
+        $job['cursor']['steps'] ?? [],
+        is_string($job['id'] ?? null) ? $job['id'] : null,
+    );
     return [
         'done' => $pass['complete'],
         'yield' => !$pass['complete'],
@@ -804,6 +810,89 @@ function _stattic_runtime_job_maintenance_steps(): array
 }
 
 /**
+ * Whether any box-local housekeeping store still holds work (pending edge
+ * purges or settles, other active jobs, or unexpired retention markers), or a
+ * Space can enqueue runtime-lane purges on its own. Fails closed (`true`) if
+ * any store cannot be read cleanly or the tick's deadline expires during
+ * inspection.
+ */
+function _stattic_runtime_job_housekeeping_pending(
+    string $privateRoot,
+    float $deadline,
+    ?string $currentJobId = null
+): bool {
+    require_once __DIR__ . '/../shared/purge.php';
+    require_once __DIR__ . '/retention.php';
+    $outOfTime = static fn (): bool => microtime(true) >= $deadline;
+    // Null (unreadable) counts as holding work.
+    $holdsWork = static fn (array $store): bool => _stattic_record_store_ids_strict($store) !== [];
+
+    if ($outOfTime()
+        || $holdsWork(_stattic_runtime_purge_store($privateRoot))
+        || $holdsWork(_stattic_runtime_purge_settle_store($privateRoot))) {
+        return true;
+    }
+
+    $queueStore = _stattic_runtime_jobs_queue_store($privateRoot);
+    $jobIds = _stattic_record_store_ids_strict($queueStore);
+    if ($jobIds === null) {
+        return true;
+    }
+    foreach ($jobIds as $id) {
+        if ($outOfTime()) {
+            return true;
+        }
+        if ($id === $currentJobId) {
+            continue;
+        }
+        $read = _stattic_record_store_read($queueStore, $id);
+        if ($read['state'] === 'unavailable' || in_array($read['record']['status'] ?? null, ['running', 'pending'], true)) {
+            return true;
+        }
+    }
+
+    try {
+        $retentionStores = _stattic_runtime_retention_stores($privateRoot);
+    } catch (Throwable) {
+        return true;
+    }
+    foreach ($retentionStores as $store) {
+        if ($outOfTime() || $holdsWork($store)) {
+            return true;
+        }
+    }
+
+    // Spaces with Functions, Zero/SpacePress, or uploaded storage objects can
+    // enqueue runtime-lane purges without touching the control plane; keep
+    // them on the active cadence.
+    $spaceRoots = _stattic_runtime_space_roots($privateRoot);
+    if ($spaceRoots === null) {
+        return true;
+    }
+    foreach ($spaceRoots as $spaceRoot) {
+        if ($outOfTime() || $holdsWork(_stattic_record_store($spaceRoot . '/uploads/objects'))) {
+            return true;
+        }
+        $versionEntries = _stattic_runtime_directory_entries($spaceRoot . '/versions');
+        if ($versionEntries === null) {
+            return true;
+        }
+        foreach ($versionEntries as $versionRoot) {
+            if (
+                $outOfTime()
+                || is_file($versionRoot . '/functions/config.json')
+                || is_file($versionRoot . '/zero/config.json')
+                || is_dir($versionRoot . '/.spacepress-compiled')
+                || is_dir($versionRoot . '/.zero-compiled')
+            ) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/**
  * Every hook answers whether it FINISHED. `true` is the only clean answer: a
  * hook that returned false left work behind (its own try-lock was held, its
  * scan could not enumerate what it had to walk, the tick's budget ran out), and
@@ -825,10 +914,15 @@ function _stattic_runtime_job_maintenance_steps(): array
  * are reported as run and not repeated, so earlier hooks cannot spend every
  * tick's budget before a later hook gets a turn.
  *
- * @return array{steps:list<string>, skipped:list<array{step:string,reason:string}>, failed:list<array{step:string,error:string}>, complete:bool}
+ * @return array{steps:list<string>, skipped:list<array{step:string,reason:string}>, failed:list<array{step:string,error:string}>, complete:bool, pending:bool}
  */
-function _stattic_runtime_job_maintenance_tick(string $privateRoot, array $claims, float $deadline, array $completedSteps = []): array
-{
+function _stattic_runtime_job_maintenance_tick(
+    string $privateRoot,
+    array $claims,
+    float $deadline,
+    array $completedSteps = [],
+    ?string $currentJobId = null
+): array {
     // Loaded here: the cron/CLI entry into the tick does not go through
     // management.php, which loads them for the API lane.
     require_once __DIR__ . '/retention.php';
@@ -866,11 +960,13 @@ function _stattic_runtime_job_maintenance_tick(string $privateRoot, array $claim
             ]);
         }
     }
+    $complete = $failed === [] && $skipped === [];
     return [
         'steps' => $ran,
         'skipped' => $skipped,
         'failed' => $failed,
-        'complete' => $failed === [] && $skipped === [],
+        'complete' => $complete,
+        'pending' => $complete ? _stattic_runtime_job_housekeeping_pending($privateRoot, $deadline, $currentJobId) : true,
     ];
 }
 
@@ -1010,6 +1106,17 @@ function _stattic_runtime_jobs_tick_lane_param(): string
     return $lane;
 }
 
+function _stattic_runtime_jobs_budget_ms_value(mixed $raw, string $name): ?int
+{
+    if ($raw === null || $raw === '') {
+        return null;
+    }
+    if (!is_numeric($raw) || (int) $raw < 0) {
+        _stattic_problem_response(422, 'invalid_budget_ms', $name . ' must be a non-negative integer.');
+    }
+    return (int) $raw;
+}
+
 function _stattic_runtime_jobs_tick_budget_ms_param(): int
 {
     $raw = $_GET['budget_ms'] ?? null;
@@ -1017,13 +1124,23 @@ function _stattic_runtime_jobs_tick_budget_ms_param(): int
         $body = _stattic_json_body();
         $raw = $body['budget_ms'] ?? null;
     }
-    if ($raw === null || $raw === '') {
-        return STATTIC_RUNTIME_JOB_DEFAULT_BUDGET_MS;
+    return _stattic_runtime_jobs_budget_ms_value($raw, 'budget_ms') ?? STATTIC_RUNTIME_JOB_DEFAULT_BUDGET_MS;
+}
+
+/**
+ * Tick one scoped job, then reread its CURRENT record: a terminal record the
+ * tick could not claim is still the answer.
+ *
+ * @return array{0: array, 1: array} the tick result and the scoped read
+ */
+function _stattic_runtime_jobs_tick_and_read(string $privateRoot, array $claims, string $lane, string $jobId, int $budgetMs): array
+{
+    try {
+        $result = _stattic_runtime_job_tick($privateRoot, $lane, $jobId, $budgetMs);
+    } catch (StatticJobFatal $error) {
+        _stattic_problem_response(422, $error->getMessage(), 'Job tick could not run.');
     }
-    if (!is_numeric($raw) || (int) $raw < 0) {
-        _stattic_problem_response(422, 'invalid_budget_ms', 'budget_ms must be a non-negative integer.');
-    }
-    return (int) $raw;
+    return [$result, _stattic_runtime_jobs_read_scoped($privateRoot, $claims, $jobId)];
 }
 
 /**
@@ -1062,6 +1179,8 @@ function _stattic_runtime_jobs_create_scope(array $claims): array
 
 function _stattic_runtime_jobs_create_route(string $privateRoot, array $claims): void
 {
+    // Optional: run the first tick inline. Older control planes omit it.
+    $tickBudgetMs = _stattic_runtime_jobs_budget_ms_value($_GET['tick_budget_ms'] ?? null, 'tick_budget_ms');
     $scope = _stattic_runtime_jobs_create_scope($claims);
     try {
         $result = _stattic_runtime_job_create(
@@ -1076,8 +1195,19 @@ function _stattic_runtime_jobs_create_route(string $privateRoot, array $claims):
         'conflict' => _stattic_problem_response(409, 'runtime_job_idempotency_conflict', 'A different job already holds this idempotency key.'),
         'contended' => _stattic_problem_response(503, 'runtime_job_admission_contended', 'Job admission is busy; retry.'),
         'unavailable' => _stattic_problem_response(503, 'runtime_job_state_unavailable', 'Job state could not be read.'),
-        default => _stattic_json_response(201, ['job' => _stattic_runtime_job_public_response($result['job'])]),
+        default => null,
     };
+
+    $job = $result['job'];
+    if ($tickBudgetMs !== null && !in_array($job['status'] ?? '', ['complete', 'failed'], true)) {
+        [$tick, $read] = _stattic_runtime_jobs_tick_and_read($privateRoot, $claims, (string) $job['lane'], (string) $job['id'], $tickBudgetMs);
+        $current = $read['state'] === 'present' && is_array($read['record']) ? $read['record'] : $job;
+        _stattic_json_response(201, [
+            'job' => _stattic_runtime_job_public_response($current),
+            'tick_status' => $tick['status'],
+        ]);
+    }
+    _stattic_json_response(201, ['job' => _stattic_runtime_job_public_response($job)]);
 }
 
 /**
@@ -1130,14 +1260,8 @@ function _stattic_runtime_jobs_tick_route(string $privateRoot, array $claims = [
     $jobId = _stattic_runtime_jobs_scoped_job_id($claims);
     // Refuse a cross-Space capability BEFORE the lane lock and any work.
     _stattic_runtime_jobs_read_scoped($privateRoot, $claims, $jobId);
-    try {
-        $result = _stattic_runtime_job_tick($privateRoot, $lane, $jobId, $budgetMs);
-    } catch (StatticJobFatal $error) {
-        _stattic_problem_response(422, $error->getMessage(), 'Job tick could not run.');
-    }
-    // Report the job's CURRENT state, claimed this tick or not: the caller is
-    // polling one job, and a terminal record it could not claim is the answer.
-    $read = _stattic_runtime_jobs_read_scoped($privateRoot, $claims, $jobId);
+    // The caller is polling one job: report its CURRENT state, claimed or not.
+    [$result, $read] = _stattic_runtime_jobs_tick_and_read($privateRoot, $claims, $lane, $jobId, $budgetMs);
     _stattic_json_response(200, [
         'lane' => $result['lane'],
         'job' => $read['state'] === 'present' ? _stattic_runtime_job_public_response($read['record']) : null,

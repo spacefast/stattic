@@ -908,3 +908,91 @@ test("a maintenance hook that throws keeps its job resumable, never complete", a
   // SAFETY: the maintenance stepper persists its pass report on every step.
   expect((recovered.job?.result as { complete: boolean }).complete).toBe(true);
 });
+
+test("POST /jobs with tick_budget_ms creates and completes a job in one request, and reuses completed jobs without re-running", async () => {
+  const idempotencyKey = nextKey("inline-tick");
+  const claims = createScope({ type: "maintenance_tick", idempotencyKey });
+
+  const first = await api(
+    rt,
+    "POST",
+    "/__spacefast/api.php/jobs?tick_budget_ms=5000",
+    "create_engine_job",
+    claims,
+    {},
+  );
+  expect(first.status).toBe(201);
+  // SAFETY: 201 create response carries the public job record and optional tick_status.
+  const firstBody = (await first.json()) as { job: JobRecord; tick_status?: string };
+  expect(firstBody.tick_status).toBe("complete");
+  expect(firstBody.job.status).toBe("complete");
+  expect(firstBody.job.attempt).toBe(0);
+  // SAFETY: the inline tick completed, so the record carries the pass result.
+  expect((firstBody.job.result as { steps: string[] }).steps).toContain("job_reap");
+
+  // Re-submitting the same idempotent create with tick_budget_ms returns the
+  // completed job without re-ticking it.
+  const second = await api(
+    rt,
+    "POST",
+    "/__spacefast/api.php/jobs?tick_budget_ms=5000",
+    "create_engine_job",
+    claims,
+    {},
+  );
+  expect(second.status).toBe(201);
+  // SAFETY: 201 idempotent create response carries the public job record.
+  const secondBody = (await second.json()) as { job: JobRecord; tick_status?: string };
+  expect(secondBody.job.id).toBe(firstBody.job.id);
+  expect(secondBody.job.status).toBe("complete");
+  expect(secondBody.job.attempt).toBe(0);
+  expect(secondBody.tick_status).toBeUndefined();
+  expect(
+    journalFor(firstBody.job.id).filter((entry) => entry.event === "job_claimed"),
+  ).toHaveLength(1);
+
+  // Invalid tick_budget_ms is rejected before admission.
+  const invalidKey = nextKey("inline-tick-bad");
+  const bad = await api(
+    rt,
+    "POST",
+    "/__spacefast/api.php/jobs?tick_budget_ms=-1",
+    "create_engine_job",
+    createScope({ type: "maintenance_tick", idempotencyKey: invalidKey }),
+    {},
+  );
+  expect(bad.status).toBe(422);
+  // SAFETY: 422 problem response carries a string `code` field.
+  const badBody = (await bad.json()) as { code?: string };
+  expect(badBody.code).toBe("invalid_budget_ms");
+});
+
+test("POST /jobs with tick_budget_ms returns a yielded job that a follow-up tick resumes to completion", async () => {
+  const spacesRoot = storagePath(rt, "spaces");
+  rmSync(spacesRoot, { recursive: true, force: true });
+  writeFileSync(spacesRoot, "not a directory");
+  const idempotencyKey = nextKey("inline-tick-yield");
+  let createdJob: JobRecord;
+  try {
+    const first = await api(
+      rt,
+      "POST",
+      "/__spacefast/api.php/jobs?tick_budget_ms=2500",
+      "create_engine_job",
+      createScope({ type: "maintenance_tick", idempotencyKey }),
+      {},
+    );
+    expect(first.status).toBe(201);
+    // SAFETY: 201 create response carries the public job record and optional tick_status.
+    const firstBody = (await first.json()) as { job: JobRecord; tick_status?: string };
+    expect(firstBody.tick_status).toBe("yielded");
+    expect(firstBody.job.status).toBe("pending");
+    createdJob = firstBody.job;
+  } finally {
+    rmSync(spacesRoot, { force: true });
+  }
+
+  const resumed = await tick(createdJob, 2500);
+  expect(resumed.tick_status).toBe("complete");
+  expect(resumed.job?.status).toBe("complete");
+});

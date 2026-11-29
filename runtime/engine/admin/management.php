@@ -2919,3 +2919,107 @@ function _stattic_runtime_purge_space_route(string $privateRoot, string $spaceId
         'purge' => _stattic_runtime_purge_space_now($privateRoot, $spaceId, 'control_plane_purge'),
     ]);
 }
+
+function _stattic_runtime_site_metadata_char_length(string $value): int
+{
+    return function_exists('mb_strlen') ? mb_strlen($value, 'UTF-8') : strlen($value);
+}
+
+/**
+ * Update the allowlisted WordPress site metadata options directly on the box
+ * through WordPress's own `update_option` (keeping both MySQL and the object
+ * cache consistent in one HTTP round-trip instead of WP Cloud async option jobs).
+ */
+function _stattic_runtime_put_space_site_metadata(string $privateRoot, string $spaceId, array $claims): void
+{
+    $body = _stattic_json_body();
+    $title = $body['title'] ?? null;
+    $primaryHostname = $body['primary_hostname'] ?? null;
+    $description = $body['description'] ?? null;
+    $iconUrl = $body['icon_url'] ?? null;
+    $generation = $body['generation'] ?? null;
+
+    if (!is_string($title) || _stattic_runtime_site_metadata_char_length($title) > 1024) {
+        _stattic_problem_response(422, 'space_site_metadata_invalid', 'title must be a string up to 1024 characters.');
+    }
+    if (!is_string($primaryHostname) || trim($primaryHostname) === '' || strlen($primaryHostname) > 255) {
+        _stattic_problem_response(422, 'space_site_metadata_invalid', 'primary_hostname must be a non-empty string up to 255 bytes.');
+    }
+    if ($description !== null && (!is_string($description) || _stattic_runtime_site_metadata_char_length($description) > 4096)) {
+        _stattic_problem_response(422, 'space_site_metadata_invalid', 'description must be a string up to 4096 characters or null.');
+    }
+    if ($iconUrl !== null && (!is_string($iconUrl) || _stattic_runtime_site_metadata_char_length($iconUrl) > 2048)) {
+        _stattic_problem_response(422, 'space_site_metadata_invalid', 'icon_url must be a string up to 2048 characters or null.');
+    }
+    if ($generation !== null && (!is_int($generation) || $generation <= 0)) {
+        _stattic_problem_response(422, 'space_site_metadata_invalid', 'generation must be a positive integer when provided.');
+    }
+
+    require_once __DIR__ . '/space-subjects.php';
+    // WordPress and plugins may echo during boot; keep JSON output clean.
+    ob_start();
+    $wpReady = false;
+    $writeError = null;
+    $stale = false;
+    $updated = [];
+    try {
+        $wpReady = _stattic_space_subjects_wordpress($privateRoot, $spaceId)
+            && function_exists('update_option');
+        if ($wpReady) {
+            if ($generation !== null && function_exists('get_option')) {
+                $storedGeneration = (int) get_option('spacefast_site_metadata_generation', 0);
+                if ($generation < $storedGeneration) {
+                    $stale = true;
+                }
+            }
+            if (!$stale) {
+                $options = [
+                    'spacefast_space_title' => '',
+                    'blogname' => $title,
+                    'spacefast_space_icon' => $iconUrl ?? '',
+                    'spacefast_space_primary_hostname' => trim($primaryHostname),
+                ];
+                if ($description !== null) {
+                    $options['blogdescription'] = $description;
+                }
+                if ($generation !== null) {
+                    $options['spacefast_site_metadata_generation'] = $generation;
+                }
+                $wpdb = $GLOBALS['wpdb'] ?? null;
+                foreach ($options as $name => $value) {
+                    if (is_object($wpdb) && property_exists($wpdb, 'last_error')) {
+                        $wpdb->last_error = '';
+                    }
+                    update_option($name, $value);
+                    if (is_object($wpdb) && is_string($wpdb->last_error ?? null) && $wpdb->last_error !== '') {
+                        $writeError = $name;
+                        break;
+                    }
+                    if ($name !== 'spacefast_site_metadata_generation') {
+                        $updated[] = $name;
+                    }
+                }
+            }
+        }
+    } catch (Throwable $error) {
+        $writeError = $error::class;
+    } finally {
+        ob_end_clean();
+    }
+
+    if (!$wpReady) {
+        _stattic_problem_response(503, 'runtime_wordpress_unavailable', 'WordPress is not available on this box to update site metadata.');
+    }
+    if ($writeError !== null) {
+        _stattic_problem_response(503, 'runtime_site_metadata_write_failed', 'Failed to update WordPress site metadata.');
+    }
+
+    $response = [
+        'space_id' => $spaceId,
+        'updated' => $updated,
+    ];
+    if ($stale) {
+        $response['stale'] = true;
+    }
+    _stattic_json_response(200, $response);
+}

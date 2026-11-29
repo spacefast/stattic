@@ -273,6 +273,7 @@ function _stattic_runtime_admin_management_routes(): array
         ['PUT', '#^/spaces/([^/]+)/routes/([^/]+)$#', 'update_route', ['space_id' => 1, 'route_name' => 2], 'space', false, '_stattic_runtime_put_route'],
         ['PUT', '#^/spaces/([^/]+)/hostname-intent$#', 'update_hostname_intent', ['space_id' => 1], 'space', false, '_stattic_runtime_put_hostname_intent'],
         ['PUT', '#^/spaces/([^/]+)/config$#', 'update_space_config', ['space_id' => 1], 'space', false, '_stattic_runtime_put_space_config'],
+        ['PUT', '#^/spaces/([^/]+)/site-metadata$#', 'update_space_site_metadata', ['space_id' => 1], 'space', false, '_stattic_runtime_put_space_site_metadata'],
         ['GET', '#^/spaces/([^/]+)/identity$#', 'read_space_identity', ['space_id' => 1], 'none', false, '_stattic_runtime_space_identity_route'],
         ['PUT', '#^/spaces/([^/]+)/tombstones$#', 'update_tombstones', ['space_id' => 1], 'space', false, '_stattic_runtime_put_tombstones'],
         ['POST', '#^/spaces/([^/]+)/delete$#', 'delete_space', ['space_id' => 1], 'space', false, '_stattic_runtime_delete_space'],

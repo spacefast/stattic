@@ -374,3 +374,70 @@ test("prepared purges drain without re-enqueueing the already-persisted record",
     "/api/v1.0/edge-cache/123/purge/prep-sync.test",
   ]);
 });
+
+test("maintenance_tick reports pending=false once edge purges and settles are clean", async () => {
+  await using f = await fixture();
+  f.enableGateway();
+
+  const clean = await f.run(`
+    $pass = _stattic_runtime_job_maintenance_tick($root, [], microtime(true) + 20);
+    echo json_encode(['complete' => $pass['complete'], 'pending' => $pass['pending']]);
+  `);
+  expect(clean.exitCode, clean.stderr).toBe(0);
+  expect(JSON.parse(clean.stdout)).toEqual({ complete: true, pending: false });
+
+  // After a purge drains, its 60s settle follow-up is still on disk so pending stays true.
+  const withSettle = await f.run(`
+    _stattic_runtime_purge_enqueue($root, ['pending.test'], 'publish');
+    $pass = _stattic_runtime_job_maintenance_tick($root, [], microtime(true) + 20);
+    echo json_encode(['complete' => $pass['complete'], 'pending' => $pass['pending']]);
+  `);
+  expect(withSettle.exitCode, withSettle.stderr).toBe(0);
+  expect(JSON.parse(withSettle.stdout)).toEqual({ complete: true, pending: true });
+
+  // Once the settle follow-up drains, pending returns to false.
+  const afterSettle = await f.run(`
+    $record = _stattic_record_store_get(_stattic_runtime_purge_settle_store($root), 'pending.test');
+    $dueAt = is_array($record) ? (int) $record['due_at'] : time();
+    _stattic_runtime_purge_settle_drain($root, microtime(true) + 20, $dueAt + 1);
+    $pass = _stattic_runtime_job_maintenance_tick($root, [], microtime(true) + 20);
+    echo json_encode(['complete' => $pass['complete'], 'pending' => $pass['pending']]);
+  `);
+  expect(afterSettle.exitCode, afterSettle.stderr).toBe(0);
+  expect(JSON.parse(afterSettle.stdout)).toEqual({ complete: true, pending: false });
+
+  // A Space with Functions config or uploaded storage objects keeps pending=true
+  // so runtime-lane purges stay on the active housekeeping cadence.
+  const withFunctions = await f.run(`
+    $fnDir = $root . '/spaces/spc_fn/versions/ver_1/functions';
+    _stattic_runtime_mkdir($fnDir);
+    file_put_contents($fnDir . '/config.json', json_encode(['purge' => ['token' => 'tok']]));
+    $pass = _stattic_runtime_job_maintenance_tick($root, [], microtime(true) + 20);
+    _stattic_runtime_rm_recursive($root . '/spaces/spc_fn');
+    echo json_encode(['complete' => $pass['complete'], 'pending' => $pass['pending']]);
+  `);
+  expect(withFunctions.exitCode, withFunctions.stderr).toBe(0);
+  expect(JSON.parse(withFunctions.stdout)).toEqual({ complete: true, pending: true });
+
+  const withZeroV2 = await f.run(`
+    $zeroDir = $root . '/spaces/spc_zero_v2/versions/ver_1/.zero-compiled';
+    _stattic_runtime_mkdir($zeroDir);
+    file_put_contents($zeroDir . '/manifest.json', json_encode(['version' => 2]));
+    $pass = _stattic_runtime_job_maintenance_tick($root, [], microtime(true) + 20);
+    _stattic_runtime_rm_recursive($root . '/spaces/spc_zero_v2');
+    echo json_encode(['complete' => $pass['complete'], 'pending' => $pass['pending']]);
+  `);
+  expect(withZeroV2.exitCode, withZeroV2.stderr).toBe(0);
+  expect(JSON.parse(withZeroV2.stdout)).toEqual({ complete: true, pending: true });
+
+  const withUpload = await f.run(`
+    $uploadDir = $root . '/spaces/spc_up/uploads/objects';
+    _stattic_runtime_mkdir($uploadDir);
+    file_put_contents($uploadDir . '/0123456789abcdef0123456789abcdef.json', json_encode(['id' => '0123456789abcdef0123456789abcdef']));
+    $pass = _stattic_runtime_job_maintenance_tick($root, [], microtime(true) + 20);
+    _stattic_runtime_rm_recursive($root . '/spaces/spc_up');
+    echo json_encode(['complete' => $pass['complete'], 'pending' => $pass['pending']]);
+  `);
+  expect(withUpload.exitCode, withUpload.stderr).toBe(0);
+  expect(JSON.parse(withUpload.stdout)).toEqual({ complete: true, pending: true });
+});

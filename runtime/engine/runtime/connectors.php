@@ -27,6 +27,16 @@ const STATTIC_CONNECTORS_ARGS_PARAM = '__args';
 const STATTIC_CONNECTORS_CALL_TIMEOUT_SECONDS = 30;
 // Call states a page renders as an empty state rather than an error.
 const STATTIC_CONNECTORS_PAGE_STATES = ['unbound', 'connect_required', 'reconnect_required', 'approval_pending', 'running'];
+// A role reason (`approval_declined`, `oauth_app_error`, ...) the page may read
+// beside the state or problem code; the control plane owns the vocabulary.
+const STATTIC_CONNECTORS_REASON_PATTERN = '/\A[a-z][a-z0-9_]{0,63}\z/D';
+// A visitor connect's return page, in bytes. The control plane takes a
+// `returnTo` of up to 4096, and a signed-out viewer's trip nests the page,
+// encoded, inside the sign-in return, whose pages take up to 2048.
+const STATTIC_CONNECTORS_RETURN_TO_MAX_BYTES = 2048;
+// A control-plane refusal before any run, as the reason a failed run with the
+// same code carries (control plane `RUN_FAILURE_STATE`).
+const STATTIC_CONNECTORS_PROBLEM_REASONS = ['connector_tool_blocked' => 'policy_blocked'];
 const STATTIC_CONNECTORS_RESPONSE_HEADERS = [
     'Cache-Control' => STATTIC_CACHE_CONTROL_PRIVATE_NO_STORE,
     STATTIC_EDGE_CACHE_HEADER => 'no-cache',
@@ -288,6 +298,9 @@ function _stattic_connectors_serve(string $privateRoot, string $versionRoot, arr
         // The control plane's verdict, code and pointer included.
         $code = is_string($answer['code'] ?? null) ? $answer['code'] : 'connectors_unavailable';
         $extra = is_string($answer['pointer'] ?? null) ? ['pointer' => $answer['pointer']] : [];
+        if (isset(STATTIC_CONNECTORS_PROBLEM_REASONS[$code])) {
+            $extra['reason'] = STATTIC_CONNECTORS_PROBLEM_REASONS[$code];
+        }
         _stattic_problem_response($result['status'], $code, is_string($answer['detail'] ?? null) ? $answer['detail'] : '', $extra, STATTIC_CONNECTORS_RESPONSE_HEADERS);
     }
     $state = is_array($answer['state'] ?? null) ? $answer['state'] : [];
@@ -315,8 +328,11 @@ function _stattic_connectors_serve(string $privateRoot, string $versionRoot, arr
     if ($code === 'approval_pending' && ($state['pendingReason'] ?? null) === 'running') {
         $code = 'running';
     }
+    $reason = is_string($state['reason'] ?? null) && preg_match(STATTIC_CONNECTORS_REASON_PATTERN, $state['reason']) === 1
+        ? ['reason' => $state['reason']]
+        : [];
     if (in_array($code, STATTIC_CONNECTORS_PAGE_STATES, true)) {
-        $body = ['data' => null, 'state' => $code, 'message' => (string) ($state['message'] ?? '')];
+        $body = ['data' => null, 'state' => $code, 'message' => (string) ($state['message'] ?? '')] + $reason;
         foreach (['connectUrl', 'approvalUrl'] as $link) {
             if (is_string($state[$link] ?? null) && $state[$link] !== '') {
                 $body[$link] = $state[$link];
@@ -324,15 +340,59 @@ function _stattic_connectors_serve(string $privateRoot, string $versionRoot, arr
         }
         _stattic_connectors_send($body);
     }
-    // `forbidden` and `unavailable` are failures a page cannot wait out.
+    // `forbidden` and `unavailable` are failures a page cannot wait out. The
+    // code stays one of the two older clients know; `reason` says which.
     $status = $code === 'forbidden' ? 403 : 503;
     _stattic_problem_response(
         $status,
         $code === 'forbidden' ? 'connection_forbidden' : 'connectors_unavailable',
         (string) ($state['message'] ?? ''),
-        [],
+        $reason,
         STATTIC_CONNECTORS_RESPONSE_HEADERS
     );
+}
+
+/**
+ * The Space page a viewer's account flow returns to, or null when `$candidate`
+ * names none. Every source goes through here: a link's `return_to`, the
+ * Referer of a link built without it (the control plane's, an older
+ * client's), and the control plane's answer at callback. It is the page as it
+ * leaves the Space (`_stattic_leaving_return`), never a runtime or access
+ * route; a raw space or a target that is no page at all is none. The target
+ * fits what the control plane accepts, keeping the bare path when it would
+ * not.
+ */
+function _stattic_connectors_page_target(string $candidate): ?string
+{
+    // Raw spaces are never a page a browser would keep as sent: it trims or
+    // rewrites them after this check.
+    if (str_contains($candidate, ' ')) {
+        return null;
+    }
+    $target = _stattic_leaving_return($candidate, false);
+    if ($target === '/' && _stattic_return_page_path($candidate) !== '/') {
+        return null;
+    }
+    if (strlen($target) <= STATTIC_CONNECTORS_RETURN_TO_MAX_BYTES) {
+        return $target;
+    }
+    $path = _stattic_return_page_path($target);
+    return strlen($path) <= STATTIC_CONNECTORS_RETURN_TO_MAX_BYTES ? $path : null;
+}
+
+/** The page a same-origin Referer names, as a page target. */
+function _stattic_connectors_referring_page(string $host): ?string
+{
+    $referer = trim((string) ($_SERVER['HTTP_REFERER'] ?? ''));
+    $parts = $referer === '' ? false : parse_url($referer);
+    if (!is_array($parts) || !isset($parts['host']) || isset($parts['user']) || isset($parts['pass'])) {
+        return null;
+    }
+    $origin = strtolower((string) ($parts['scheme'] ?? '')) . '://' . strtolower($parts['host']) . (isset($parts['port']) ? ':' . $parts['port'] : '');
+    if (!hash_equals(strtolower(_stattic_runtime_request_origin($host)), $origin)) {
+        return null;
+    }
+    return _stattic_connectors_page_target((string) ($parts['path'] ?? '/') . (isset($parts['query']) ? '?' . $parts['query'] : ''));
 }
 
 /**
@@ -400,15 +460,29 @@ function _stattic_connectors_serve_visitor(array $serving, string $host, string 
     }
     $origin = _stattic_runtime_request_origin($host);
     $visitor = _stattic_connectors_visitor($serving, $host, $operation !== 'disconnect');
-    $returnTo = is_string($_GET['return_to'] ?? null) ? _stattic_safe_return_path($_GET['return_to']) : null;
+    // A link's own `return_to` decides, and a page it names that is not one
+    // (or a value that is not a string) returns to the Space's root; only a
+    // link without one asks the Referer.
+    $returnTo = array_key_exists('return_to', $_GET)
+        ? (is_string($_GET['return_to']) ? _stattic_connectors_page_target($_GET['return_to']) : null)
+        : ($operation === 'connect' ? _stattic_connectors_referring_page($host) : null);
+    if ($visitor === null && $operation === 'disconnect') {
+        // A fetch, not a navigation: a sign-in redirect would be followed and
+        // read as a receipt. A signed-out viewer has no account here to forget.
+        _stattic_problem_response(401, 'sign_in_required', 'Sign in to disconnect your account.', [
+            'signInUrl' => _stattic_connectors_sign_in_url($serving, _stattic_sign_in_return(_stattic_connectors_referring_page($host) ?? '/')),
+        ], STATTIC_CONNECTORS_RESPONSE_HEADERS);
+    }
     if ($visitor === null) {
-        // Back to the same operation on the current route, whichever spelling
-        // the page used; an expired callback starts over at connect.
-        $return = STATTIC_CONNECTORS_PATH_PREFIX . $role . '/' . ($operation === 'callback' ? 'connect' : $operation);
+        // Back to connect on the current route, whichever spelling the page
+        // used; an expired callback starts over there. The sign-in's ladder
+        // (`_stattic_sign_in_return`) keeps the page as far as it can carry
+        // it, and Connect itself is never dropped.
+        $connect = STATTIC_CONNECTORS_PATH_PREFIX . $role . '/connect';
         if ($operation === 'connect' && $returnTo !== null) {
-            $return .= '?return_to=' . rawurlencode($returnTo);
+            $connect .= '?return_to=' . rawurlencode($returnTo);
         }
-        _stattic_access_redirect(_stattic_connectors_sign_in_url($serving, $return), 302, STATTIC_CACHE_CONTROL_PRIVATE_NO_STORE, true);
+        _stattic_access_redirect(_stattic_connectors_sign_in_url($serving, _stattic_sign_in_return($connect)), 302, STATTIC_CACHE_CONTROL_PRIVATE_NO_STORE, true);
     }
     $payload = ['role' => $role, 'visitorSubject' => $visitor['subject']];
     if (is_string($visitor['proof'] ?? null) && $visitor['proof'] !== '') {
@@ -449,7 +523,10 @@ function _stattic_connectors_serve_visitor(array $serving, string $host, string 
     $returned = is_array($data) && is_string($data['returnTo'] ?? null) ? parse_url($data['returnTo']) : null;
     $returnPath = is_array($returned) ? (string) ($returned['path'] ?? '') : '';
     $returnQuery = is_array($returned) ? (string) ($returned['query'] ?? '') : '';
-    $location = $origin . (_stattic_safe_return_path($returnPath) ?? '/') . ($returnQuery !== '' ? '?' . $returnQuery : '');
+    $returnFragment = is_array($returned) ? (string) ($returned['fragment'] ?? '') : '';
+    $location = $origin . (_stattic_connectors_page_target(
+        $returnPath . ($returnQuery !== '' ? '?' . $returnQuery : '') . ($returnFragment !== '' ? '#' . $returnFragment : '')
+    ) ?? '/');
     $nonce = base64_encode(random_bytes(18));
     $json = static fn (mixed $value): string => (string) json_encode($value, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
     $html = '<!doctype html><html><meta charset="utf-8"><title>Account connected</title><p>Account connected. You can close this window.</p>'

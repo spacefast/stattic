@@ -40,6 +40,13 @@ function _stattic_zero_send_auth_redirect(
     $returnPath = (is_string($path) && $path !== '' ? $path : '/') . (is_string($query) && $query !== '' ? '?' . $query : '');
     $usersEnabled = ($serving['users']['enabled'] ?? false) === true;
     if ($operation === 'auth_start') {
+        // An account start: the return leaves the Space for a sign-in host
+        // (`_stattic_leaving_return`), as on the runtime's own starts. The
+        // capsule's own sign-in URL takes the whole page, a hash route
+        // included; the other starts take its path and query.
+        $fragment = parse_url($returnTo, PHP_URL_FRAGMENT);
+        $leavingPage = _stattic_leaving_return($returnPath . (is_string($fragment) && $fragment !== '' ? '#' . $fragment : ''));
+        $returnPath = substr($leavingPage, 0, strcspn($leavingPage, '#'));
         $provider = is_string($_GET['provider'] ?? null) ? $_GET['provider'] : 'spacefast';
         if (!in_array($provider, ['google', 'gravatar', 'spacefast'], true)) {
             _stattic_problem_refused(400, 'space_users_provider_invalid', 'Choose a supported sign-in method.');
@@ -91,10 +98,12 @@ function _stattic_zero_send_auth_redirect(
             if (!_stattic_platform_destination_allowed($target)) {
                 _stattic_problem_refused(404, 'zero_auth_unavailable', 'Zero hosted auth is not configured.');
             }
+            // The capsule's own sign-in URL takes an absolute return; it is
+            // the page already cleaned for leaving the Space.
             $redirect = _stattic_zero_auth_url_with_return_to(
                 $target,
                 $returnToParam,
-                $requestHost,
+                'https://' . $requestHost . ($leavingPage ?? $returnPath),
                 $browserState
             );
         }
@@ -197,11 +206,10 @@ function _stattic_zero_gravatar_profile_url(?string $avatarUrl): ?string
 function _stattic_zero_auth_url_with_return_to(
     string $target,
     string $returnToParam,
-    string $requestHost,
+    string $returnTo,
     string $browserState
 ): string
 {
-    $returnTo = _stattic_zero_auth_return_to($requestHost, $returnToParam);
     $separator = str_contains($target, '?') ? '&' : '?';
     return $target . $separator . rawurlencode($returnToParam) . '=' . rawurlencode($returnTo)
         . '&browserState=' . rawurlencode($browserState)

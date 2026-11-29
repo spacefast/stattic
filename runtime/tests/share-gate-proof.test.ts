@@ -200,6 +200,34 @@ test("a user-activated document navigation to a protected page carries a proof t
   expect(await verify(proof ?? "", { space_id: "spc_someone_else" })).toBe(false);
 });
 
+test("the proof signs the page its sign-in returns to, cleaned as it is sent", async () => {
+  const key = await boxKey();
+  for (const [page, returnsTo] of [
+    // A page's own `code` is the page: it rides the return and the proof alike.
+    ["/inventory?code=SKU-42", "/inventory?code=SKU-42"],
+    // A platform credential leaves neither: the proof signs the cleaned page.
+    ["/docs/?spacefast_tag_preview=tp_0123456789abcdef&tab=1", "/docs/?tab=1"],
+  ] as const) {
+    const probe = await start(page, key.kid, userNavigation);
+    const proof = probe.searchParams.get("sf_gate") ?? "";
+    expect(probe.searchParams.get("return"), page).toBe(returnsTo);
+    const query = {
+      space_id: SPACE,
+      redirect_uri: probe.searchParams.get("redirect_uri") ?? "",
+      code_challenge: probe.searchParams.get("code_challenge") ?? "",
+      return: probe.searchParams.get("return") ?? "",
+    };
+    expect(
+      await shareGateProofMatches(proof, query, { keys: [jwk(key)], audience: ISSUER }),
+      page,
+    ).toBe(true);
+    const [, payload = ""] = proof.split(".");
+    expect(Buffer.from(payload, "base64url").toString(), page).not.toContain(
+      "spacefast_tag_preview",
+    );
+  }
+});
+
 test("navigations without user activation, fetches, iframes, and the runtime door get no proof", async () => {
   const key = await boxKey();
   // Script-driven `location =` (no `Sec-Fetch-User: ?1`): probes without a proof.

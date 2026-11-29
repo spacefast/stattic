@@ -1,7 +1,7 @@
 {
-  "revision": "655ca69ad2764058dba3221896289f8a5345bcfc",
-  "sourceHash": "fd27d6b232a146a5bd244569b49adcfca7efc0d1e49783f2d301a7697ffddaba",
-  "manifestSha256": "4560e2df5d71bb8846c7c6f69a215d9a77596675146393b537ca1f8f83d2c1fb",
+  "revision": "081435e3054c948b5af8e036ffe061e81b8255af",
+  "sourceHash": "93556fb23263bb99eb91d4f8a25a9e7f43385f6e5db2d93d54eb17efb504c641",
+  "manifestSha256": "97ed3100391385defaa331a31a8d61f7dc8fcb0447d3176590551b3542005682",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "22e84d2fb8a660e8eadc87500e7f5b5aefb43dfe193d5e7b74e3f6b7b44a6e8e"
+      "sha256": "e05039a33760eaaad1febef39268efcdffec78085cc1030f0cd84fff151d424b"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "6310d6a75967320f5a31a8cd50b33e20af469f84a69a605977ce116cd4891b1b"
+      "sha256": "488f28c0ac572fd60c98a3c665801fb7e5ae4370616fd5ff1704a8958d677189"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30109,7 +30109,7 @@
     },
     {
       "path": "runtime/engine/runtime/access-legacy-account-flow.php",
-      "sha256": "25d641d79931a5137296625104ff8e7e8096539c4e5e61dd7ad20d9b6cf01c8b"
+      "sha256": "5e1670c76f1bce43a9a049dd4a53b0a5f7b8e706cd92823fbea0d85dde70e1b8"
     },
     {
       "path": "runtime/engine/runtime/access-legacy-compat.php",
@@ -30121,7 +30121,7 @@
     },
     {
       "path": "runtime/engine/runtime/access-rules.php",
-      "sha256": "633900ba8843bc5fcc352ca40bf433679283c5081d0e74e72501dd61cbcd77ba"
+      "sha256": "b895f9c3219a7fc115e1d6406279206243dda6e9c161b9dac69891082e875c38"
     },
     {
       "path": "runtime/engine/runtime/cli-invoke.php",
@@ -30133,7 +30133,7 @@
     },
     {
       "path": "runtime/engine/runtime/connectors.php",
-      "sha256": "e53d842c25bfeb53c08df41ac05c6270dacc976cdbce8c0c937a3fac9e5181bd"
+      "sha256": "cc4bac21955e3853e1ceb60e747bdbf88793650b266a5869ffa2d4540dbd923b"
     },
     {
       "path": "runtime/engine/runtime/content-page.php",
@@ -30165,7 +30165,7 @@
     },
     {
       "path": "runtime/engine/runtime/identity-context.php",
-      "sha256": "3f64a0c062616c8ae1e780ba175d246de393f65bb5157307e1b98e74feac7abb"
+      "sha256": "6f59fc9342c669b22894be7f9713739ab0c9e5496325a1a11d01eb7f7aba37ee"
     },
     {
       "path": "runtime/engine/runtime/legacy-zero.php",
@@ -30201,7 +30201,7 @@
     },
     {
       "path": "runtime/engine/runtime/share-oauth.php",
-      "sha256": "9a76de4b5bfdb23d0118ea29f146c27d8695de8b8f0660b15a4c63c0a9cdfc73"
+      "sha256": "e781c61e229c996b591017d952aadd7d5b9f968f3b73f60499e588f5c396c4ec"
     },
     {
       "path": "runtime/engine/runtime/space-bar.php",
@@ -30301,7 +30301,7 @@
     },
     {
       "path": "runtime/engine/shared/context.php",
-      "sha256": "cf9148428d3a4ede7e734e1e3e96ee60116629e83853c96fa10389154dd4d3a3"
+      "sha256": "9a21592533f2b001c93c320746e8b4300b6122a4104d037fcc663b7364142490"
     },
     {
       "path": "runtime/engine/shared/control-paths.php",
@@ -30581,11 +30581,11 @@
     },
     {
       "path": "runtime/tests/access-chain.test.ts",
-      "sha256": "a464502aa66dbe9cbecaa8ca3ed42415305619c88294c11c1529e114f57e33d5"
+      "sha256": "d8dc831bcac104183c4d24cdd09eacd198ebdd37d133966e2e177fadaa957bd7"
     },
     {
       "path": "runtime/tests/access-page.test.ts",
-      "sha256": "4612a0ae6ff5a89401842e5a37707ddcc59667c4ef17a8eb490c3884c889ab85"
+      "sha256": "175a66b75485b301336f410b62b8e82e7d6dcdfd153f0b293e02b5057053112e"
     },
     {
       "path": "runtime/tests/access-rules-digest-parity.test.ts",
@@ -30593,7 +30593,7 @@
     },
     {
       "path": "runtime/tests/access-rules.test.ts",
-      "sha256": "99e16d980f26db13206fc784f27ad003c815627962f78047193185ed451f19d1"
+      "sha256": "3b5665fadc0e22043843ef775448bde874602b1bc09de3556a7882b8eac422f4"
     },
     {
       "path": "runtime/tests/access-security-helpers.test.ts",
@@ -30645,7 +30645,7 @@
     },
     {
       "path": "runtime/tests/connectors.test.ts",
-      "sha256": "fdef5444f410c75dd2722ab8db152b61c108089179ebbb132e873b1a098791d6"
+      "sha256": "4a37f744d07d14576e2fef6f900c3b04240cf33c91a1a12e055c86057fd37f41"
     },
     {
       "path": "runtime/tests/content-access.test.ts",
@@ -31033,7 +31033,7 @@
     },
     {
       "path": "runtime/tests/share-gate-proof.test.ts",
-      "sha256": "25c1490b8c84d02b41c19d7cafd3c2bc10db59550a54bbee1ee73b665970ff5f"
+      "sha256": "3fe945831968155ed24d66ecf40bf4e01cc9429b3a061587ea139cabfbb4bf21"
     },
     {
       "path": "runtime/tests/site-metadata.test.ts",
@@ -31165,7 +31165,7 @@
     },
     {
       "path": "runtime/tests/zero-runtime.test.ts",
-      "sha256": "e10a0f0f836c2ebfdb9d6c8523c40a473d15351e0108d5a05963dee3a2578165"
+      "sha256": "2dd5f2a26522e8a0198200ed1cdadbd61871b3367c1a4e33fedfd6f62b1de1c0"
     },
     {
       "path": "runtime/tests/zero-rust-runner.test.ts",

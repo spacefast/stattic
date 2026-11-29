@@ -1863,6 +1863,65 @@ test("identity-bound spaces probe the account session silently, once per browser
   });
   expect(tokened.status).toBe(302);
   expect(tokened.headers.get("location") ?? "").toContain("silent=1");
+
+  // The legacy account handoff, a tenant's handoff host included, gets the
+  // page as a return page: a tag preview never leaves, the page's own query
+  // and a Comments deep link do.
+  const preview = await get(
+    runtime,
+    SILENT_HOST,
+    "/docs/?spacefast_tag_preview=tp_0123456789abcdef&code=SKU-42",
+    { headers: { "sec-fetch-dest": "document" } },
+  );
+  expect(preview.status).toBe(302);
+  const handoff = new URL(preview.headers.get("location") ?? "");
+  expect(handoff.searchParams.get("silent")).toBe("1");
+  expect(handoff.searchParams.get("return")).toBe("/docs/?code=SKU-42");
+  expect(handoff.href).not.toContain("spacefast_tag_preview");
+  // The legacy handoff takes a return as long as it always did: no hosted
+  // cookie budget cuts a long filter to its path.
+  const filter = `/docs/?q=${"f".repeat(600)}`;
+  const long = await get(runtime, SILENT_HOST, filter, {
+    headers: { "sec-fetch-dest": "document" },
+  });
+  expect(long.status).toBe(302);
+  expect(new URL(long.headers.get("location") ?? "").searchParams.get("return")).toBe(filter);
+  // An alias of a continuation's page field is cleaned before the legacy
+  // handoff too.
+  for (const [sent, expected] of [
+    [
+      "/__spacefast/connectors/inbox/connect?return.to=%2Fr%3Fspacefast_tag_preview%3Dtp_1%26q%3D1",
+      "/__spacefast/connectors/inbox/connect?return_to=%2Fr%3Fq%3D1",
+    ],
+    [
+      "/__spacefast/unlock?%20return=%2Fdocs%3Fspacefast_tag_preview%3Dtp_1",
+      "/__spacefast/unlock?return=%2Fdocs",
+    ],
+    ["/__spacefast/unlock?return[]=%2Fdocs", "/"],
+  ] as const) {
+    const aliased = await get(
+      runtime,
+      SILENT_HOST,
+      `/__spacefast/access/account?return=${encodeURIComponent(sent)}`,
+    );
+    expect(new URL(aliased.headers.get("location") ?? "").searchParams.get("return"), sent).toBe(
+      expected,
+    );
+  }
+  const longStart = await get(
+    runtime,
+    SILENT_HOST,
+    `/__spacefast/access/account?return=${encodeURIComponent(filter)}`,
+  );
+  expect(new URL(longStart.headers.get("location") ?? "").searchParams.get("return")).toBe(filter);
+  const start = await get(
+    runtime,
+    SILENT_HOST,
+    `/__spacefast/access/account?return=${encodeURIComponent("/docs/?spacefast_tag_preview=tp_1#spacefastCommentThread=thr_1")}`,
+  );
+  expect(new URL(start.headers.get("location") ?? "").searchParams.get("return")).toBe(
+    "/docs/#spacefastCommentThread=thr_1",
+  );
 });
 
 test("a session that expired still explains itself on the next navigation", async () => {

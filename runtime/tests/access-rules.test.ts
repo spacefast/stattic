@@ -1523,6 +1523,26 @@ test("logout revokes only the presented session and fails closed when the record
   );
   expect(existsSync(sessionRecordPath(PRIVATE_SPACE, firstCookie))).toBe(false);
 
+  // The return the logout exchange carries to the control plane leaves the
+  // Space, so it goes cleaned: a tag preview never reaches it.
+  const previewCookie = await openAuthorities(PRIVATE_HOST, ["member:mem_owner"]);
+  const beforePreview = collaborationLogoutCalls.length;
+  const previewLogout = await get(runtime, PRIVATE_HOST, "/__spacefast/access/logout", {
+    method: "POST",
+    headers: {
+      origin: `${RUNTIME_SCHEME}://${PRIVATE_HOST}`,
+      "sec-fetch-site": "same-origin",
+      "content-type": "application/x-www-form-urlencoded",
+      cookie: previewCookie,
+    },
+    body: new URLSearchParams({ return: "/docs/?spacefast_tag_preview=tp_0123456789abcdef&tab=1" }),
+  });
+  expect(previewLogout.status).toBe(303);
+  const previewRevoke = z
+    .object({ returnUrl: z.string() })
+    .parse(collaborationLogoutCalls.slice(beforePreview)[0]);
+  expect(previewRevoke.returnUrl).toBe(`${RUNTIME_SCHEME}://${PRIVATE_HOST}/docs/?tab=1`);
+
   const replayed = await get(runtime, PRIVATE_HOST, "/", {
     headers: {
       cookie: editSession(PRIVATE_HOST, firstCookie, (claims) => {

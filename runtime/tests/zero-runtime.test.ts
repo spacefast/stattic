@@ -4,8 +4,11 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from "node:os";
 import path from "node:path";
 
+import { z } from "zod";
+
 import { routeInventoryRecordV1Schema } from "../../packages/common/src/contracts/route-inventory.ts";
 import { runtimeVersionFinalizeResponseSchema } from "../../packages/common/src/contracts/runtime-api.ts";
+import returnPages from "../../packages/common/src/utils/return-page.fixtures.json";
 import {
   deploy,
   finalizeRaw,
@@ -623,6 +626,77 @@ test("Zero identity uses the canonical access session (guest fallback, then memb
       expect(signInUrl.searchParams.get("return")).toBe("/account?tab=profile");
       expect(signInUrl.searchParams.get("browserState")).toMatch(/^[a-f0-9]{64}$/);
       expect(signIn.headers.get("set-cookie")).toContain("spacefast_access_state_dev_");
+    }
+    // The capsule's start is an account start too: the page leaves the Space
+    // as a return page (the shared corpus), never with a tag preview, and
+    // never as a runtime route.
+    for (const { page, returnsTo, why } of returnPages.cases) {
+      const [sent = ""] = page.split("#");
+      const [expected = ""] = returnsTo.split("#");
+      const start = await get(
+        idRuntime,
+        host,
+        `/__zero/auth/start?returnTo=${encodeURIComponent(sent)}`,
+      );
+      expect(new URL(start.headers.get("location") ?? "").searchParams.get("return"), why).toBe(
+        expected,
+      );
+    }
+    const sdkStart = await get(
+      idRuntime,
+      host,
+      `/__zero/auth/start?returnTo=${encodeURIComponent("/__spacefast/sdk.js?preview=tp_1")}`,
+    );
+    expect(new URL(sdkStart.headers.get("location") ?? "").searchParams.get("return")).toBe("/");
+    // A capsule's own configured sign-in URL, on a Space whose route names no
+    // account URL, gets the same cleaned page, as the absolute URL it expects.
+    const capsuleConfigPath = path.join(
+      versionRoot(idRuntime, "spc_zero_identity", "ver_zero_identity_1"),
+      "zero/config.json",
+    );
+    const capsuleConfig = readFileSync(capsuleConfigPath, "utf8");
+    const capsule = z.looseObject({}).parse(JSON.parse(capsuleConfig));
+    capsule.auth = { provider: "gravatar", signInUrl: "https://auth.capsule.test/start" };
+    writeFileSync(capsuleConfigPath, JSON.stringify(capsule));
+    const { accountUrl: _omitted, ...accessPageWithoutAccount } =
+      identityConfig.authorization.accessPage;
+    await putRoute(idRuntime, "spc_zero_identity", "production", {
+      version_id: "ver_zero_identity_1",
+      config: {
+        ...identityConfig,
+        authorization: { ...identityConfig.authorization, accessPage: accessPageWithoutAccount },
+      },
+    });
+    try {
+      const capsuleStart = await get(
+        idRuntime,
+        host,
+        `/__zero/auth/start?returnTo=${encodeURIComponent("/report?spacefast_tag_preview=tp_0123456789abcdef&tab=1")}`,
+      );
+      const capsuleSignIn = new URL(capsuleStart.headers.get("location") ?? "");
+      expect(capsuleSignIn.origin + capsuleSignIn.pathname).toBe("https://auth.capsule.test/start");
+      expect(capsuleSignIn.searchParams.get("returnTo")).toBe(`https://${host}/report?tab=1`);
+      // A hash route rides along; credential pairs in a fragment do not.
+      for (const [sent, expected] of [
+        ["/report?tab=1#/invoices/42", "/report?tab=1#/invoices/42"],
+        ["/report?tab=1#access_token=ya29.x&view=2", "/report?tab=1#view=2"],
+      ] as const) {
+        const withHash = await get(
+          idRuntime,
+          host,
+          `/__zero/auth/start?returnTo=${encodeURIComponent(sent)}`,
+        );
+        expect(
+          new URL(withHash.headers.get("location") ?? "").searchParams.get("returnTo"),
+          sent,
+        ).toBe(`https://${host}${expected}`);
+      }
+    } finally {
+      writeFileSync(capsuleConfigPath, capsuleConfig);
+      await putRoute(idRuntime, "spc_zero_identity", "production", {
+        version_id: "ver_zero_identity_1",
+        config: identityConfig,
+      });
     }
 
     // The DOCUMENT settles the guest session, before the page can open a single

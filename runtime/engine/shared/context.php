@@ -105,6 +105,21 @@ const STATTIC_COMMENTS_VERSION_URLS_MAX_IDS = 50;
 // faces still declares them on the brand document; this is only the default.
 const STATTIC_PLATFORM_PAGE_FONTS = [];
 const STATTIC_TAG_PREVIEW_QUERY_NAME = 'spacefast_tag_preview';
+// The longest return, as JSON, the hosted sign-in keeps in its pending cookie
+// for the way back (share-oauth.php `_stattic_share_oauth_begin`).
+const STATTIC_SIGN_IN_RETURN_MAX_BYTES = 512;
+// BEGIN GENERATED return page params — DO NOT EDIT
+// Source: packages/common/src/utils/return-page.ts.
+// Regenerate: bun --filter @spacefast/control-plane runtime:codegen-policy
+// The access flow's own params; none is ever part of a page a flow returns to.
+const STATTIC_ACCESS_FLOW_PARAMS = ['sf_access', 'sf_access_return', 'sf_access_as', '__'];
+// What the log scrubber redacts from every URL it records.
+const STATTIC_URL_REDACTED_PARAMS = ['purchaseToken', 'token', 'spacefast_tag_preview', '__', 'state', 'code_challenge', 'code_verifier', 'code', 'oauth_query'];
+// What a forwarded return page loses: platform-minted credentials and access-flow params.
+const STATTIC_RETURN_PAGE_DROPPED_PARAMS = ['__', 'spacefast_tag_preview', 'purchaseToken', 'oauth_query', 'sf_access', 'sf_access_return', 'sf_access_as'];
+// Fragment pair names that are credentials; a return page's fragment loses only these.
+const STATTIC_RETURN_PAGE_DROPPED_FRAGMENT_PARAMS = ['access_token', 'id_token', 'refresh_token', 'token', 'code', 'state'];
+// END GENERATED return page params
 // Mirrors PAGE_PREVIEW_QUERY in packages/common.
 const STATTIC_PAGE_PREVIEW_QUERY_NAME = 'spacefast_view';
 
@@ -562,8 +577,8 @@ function _stattic_strip_access_query_token(string $query): string
 // token was presented.
 function _stattic_redact_access_secrets(string $uri): string
 {
-    // Each parameter is named as PHP reads it into `$_GET` (percent-decoded,
-    // with `.` and spaces as `_`), so a spelling the runtime would honor is a
+    // Each parameter is named as PHP reads it into `$_GET`
+    // (`_stattic_url_param_name`), so a spelling the runtime would honor is a
     // spelling it redacts, every time it appears, in the query and in a
     // fragment that carries pairs. A tag preview token opens the owner's
     // draft tags: on a page URL, and as the SDK loader's own `preview`
@@ -576,26 +591,14 @@ function _stattic_redact_access_secrets(string $uri): string
         default => min($queryStart, $fragmentStart),
     };
     if ($pairsStart !== false) {
-        $secretNames = [
-            'purchaseToken',
-            'token',
-            STATTIC_TAG_PREVIEW_QUERY_NAME,
-            STATTIC_ACCESS_QUERY_TOKEN_PARAM,
-            // Sign in with Spacefast: the authorization code, its PKCE pair, the
-            // state that binds them, and a sealed OAuth continuation.
-            'state',
-            'code_challenge',
-            'code_verifier',
-            'code',
-            'oauth_query',
-        ];
+        $secretNames = STATTIC_URL_REDACTED_PARAMS;
         if (substr($uri, 0, $pairsStart) === STATTIC_SPACEFAST_SDK_PATH) {
             $secretNames[] = 'preview';
         }
         $redactPairs = static function (string $pairs) use ($secretNames): string {
             $parts = [];
-            foreach (_stattic_runtime_query_pairs($pairs) as [$name, $rawValue, $rawPart]) {
-                $parts[] = $rawValue !== null && in_array(strtr(ltrim($name, ' '), ' .', '__'), $secretNames, true)
+            foreach (_stattic_runtime_query_pairs($pairs) as [, $rawValue, $rawPart]) {
+                $parts[] = $rawValue !== null && in_array(_stattic_url_param_name($rawPart), $secretNames, true)
                     ? substr($rawPart, 0, strlen($rawPart) - strlen($rawValue)) . '[redacted]'
                     : $rawPart;
             }
@@ -1856,6 +1859,123 @@ function _stattic_runtime_upload_api_route_path(string $requestPath): ?string
         return '/' . rawurlencode($uploadId) . $operationPath . $encodedPath;
     }
     return null;
+}
+
+/**
+ * A query or fragment pair's name exactly as PHP reads it into `$_GET`: its
+ * own rules (percent-decoding, a leading space dropped, `.`, space and an
+ * unclosed `[` as `_`, `name[...]` as `name`, a NUL ending the name). Null for
+ * a pair PHP files under no name. Every comparison of a URL's names with a
+ * list uses this, so no spelling of a name `$_GET` honors slips past.
+ * `urlParamName` in packages/common/src/utils/return-page.ts is the same rule.
+ */
+function _stattic_url_param_name(string $rawPart): ?string
+{
+    parse_str($rawPart, $pair);
+    $name = array_key_first($pair);
+    return is_string($name) || is_int($name) ? (string) $name : null;
+}
+
+/** A page target's path: what comes before its query or fragment. */
+function _stattic_return_page_path(string $page): string
+{
+    return substr($page, 0, strcspn($page, '?#'));
+}
+
+/**
+ * A local page as a flow may forward it as a return: `returnPage` in
+ * packages/common/src/utils/return-page.ts, held to the same answers by
+ * return-page.fixtures.json. The query loses platform-minted credentials and
+ * the access flow's own params; a fragment of pairs loses only credential
+ * pairs, and a route (`#/...`, `#!/...`) or anchor stays whole.
+ */
+function _stattic_return_page(string $page): string
+{
+    $hashAt = strpos($page, '#');
+    $beforeHash = $hashAt === false ? $page : substr($page, 0, $hashAt);
+    $fragment = $hashAt === false ? '' : substr($page, $hashAt + 1);
+    $queryAt = strpos($beforeHash, '?');
+    $path = $queryAt === false ? $beforeHash : substr($beforeHash, 0, $queryAt);
+    $query = $queryAt === false ? '' : _stattic_return_page_pairs(substr($beforeHash, $queryAt + 1), STATTIC_RETURN_PAGE_DROPPED_PARAMS);
+    if ($fragment !== '' && !str_starts_with($fragment, '/') && !str_starts_with($fragment, '!/') && str_contains($fragment, '=')) {
+        $fragment = _stattic_return_page_pairs($fragment, STATTIC_RETURN_PAGE_DROPPED_FRAGMENT_PARAMS);
+    }
+    return $path . ($query === '' ? '' : '?' . $query) . ($fragment === '' ? '' : '#' . $fragment);
+}
+
+/**
+ * A return as it leaves the Space's origin for a sign-in host: the account
+ * starts, the hosted sign-in and the legacy account handoff all send this, and
+ * nothing before them changes the page. A page is a return page
+ * (`_stattic_return_page`). A runtime or access route is no page to come back
+ * to, and its own query can be a credential (the SDK loader's `preview`, a
+ * storage read key, a handoff token), so it returns to `/`. The runtime's own
+ * continuations are the exception, with the page they carry cleaned the same
+ * way: the unlock card's `return` and a visitor Connect's `return_to`.
+ * Without `$continuation`, a runtime route is no page at all (Connect's own
+ * targets, and a page nested in a continuation).
+ */
+function _stattic_leaving_return(string $page, bool $continuation = true): string
+{
+    $safe = _stattic_safe_return_path($page);
+    if ($safe === null || preg_match('//u', $safe) !== 1) {
+        return '/';
+    }
+    $path = _stattic_return_page_path($safe);
+    $canonical = _stattic_canonical_request_path($path);
+    if ($canonical === null) {
+        return '/';
+    }
+    if (_stattic_control_path_row($canonical) === null) {
+        return _stattic_return_page($safe);
+    }
+    $carried = $continuation ? _stattic_continuation_field($canonical) : null;
+    if ($carried === null) {
+        return '/';
+    }
+    $queryAt = strpos($safe, '?');
+    $query = $queryAt === false ? '' : substr($safe, $queryAt + 1, strcspn($safe, '#', $queryAt + 1));
+    $parts = [];
+    $pages = 0;
+    foreach (explode('&', $query) as $rawPart) {
+        if ($rawPart === '') {
+            continue;
+        }
+        if (_stattic_url_param_name($rawPart) !== $carried) {
+            $parts[] = $rawPart;
+            continue;
+        }
+        parse_str($rawPart, $pair);
+        $pages += 1;
+        // One page, as one string; anything else is no continuation to keep.
+        if ($pages > 1 || !is_string($pair[$carried] ?? null)) {
+            return '/';
+        }
+        $parts[] = $carried . '=' . rawurlencode(_stattic_leaving_return($pair[$carried], false));
+    }
+    return _stattic_return_page($path . ($parts === [] ? '' : '?' . implode('&', $parts)));
+}
+
+/** The page field a runtime continuation route carries, or null for any other route. */
+function _stattic_continuation_field(string $canonicalPath): ?string
+{
+    return match (true) {
+        $canonicalPath === STATTIC_ACCESS_UNLOCK_PATH => 'return',
+        (_stattic_connectors_route($canonicalPath)['operation'] ?? null) === 'connect' => 'return_to',
+        default => null,
+    };
+}
+
+/** `$pairs` minus the named pairs; the rest keep their exact spelling. */
+function _stattic_return_page_pairs(string $pairs, array $dropped): string
+{
+    $kept = [];
+    foreach (explode('&', $pairs) as $rawPart) {
+        if ($rawPart !== '' && !in_array(_stattic_url_param_name($rawPart), $dropped, true)) {
+            $kept[] = $rawPart;
+        }
+    }
+    return implode('&', $kept);
 }
 
 // Only the name is decoded; the raw value and untouched raw pair come back with

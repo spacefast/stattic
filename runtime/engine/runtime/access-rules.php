@@ -3649,14 +3649,8 @@ function _stattic_request_is_user_navigation(): bool
         && $header('HTTP_SEC_FETCH_USER') === '?1';
 }
 
-// The access flow's own params. None of them is ever part of a page a flow
-// returns to, and `__` is a durable share-link secret.
-const STATTIC_ACCESS_FLOW_PARAMS = [
-    'sf_access',
-    'sf_access_return',
-    STATTIC_ACCESS_ACCOUNT_HINT_PARAM,
-    STATTIC_ACCESS_QUERY_TOKEN_PARAM,
-];
+// The access flow's own params (`STATTIC_ACCESS_FLOW_PARAMS`, shared/context.php)
+// are never part of a page a flow returns to, and `__` is a durable share-link secret.
 
 // A return path as the browser sent it, minus the flow's own params. Every other
 // pair keeps its exact spelling, and a return that leaves this origin never
@@ -4068,8 +4062,9 @@ function _stattic_render_access_gate(array $serving, string $requestHost, array 
                 $returnPath,
                 true,
                 $expired,
+                // The proof's page is cleaned once, with the authorize return.
                 !isset($options['return']) && _stattic_request_is_user_navigation()
-                    ? _stattic_access_return_without_flow_params((string) ($_SERVER['REQUEST_URI'] ?? '/'))
+                    ? (string) ($_SERVER['REQUEST_URI'] ?? '/')
                     : null
             );
         }
@@ -4324,11 +4319,12 @@ function _stattic_access_handle_account_start(array $serving, string $requestHos
     if (!in_array($method, ['GET', 'HEAD'], true)) {
         _stattic_method_not_allowed('GET, HEAD');
     }
-    // The return leaves this origin, so it leaves without the flow's own params:
-    // a page opened in place by a share link carries its secret in `__`.
-    $returnPath = _stattic_access_return_without_flow_params(_stattic_safe_return_path(
+    // The return leaves this origin here, for the hosted or legacy sign-in,
+    // so it leaves as `_stattic_leaving_return` makes it: a page without a
+    // platform credential, never a runtime route that could carry one.
+    $returnPath = _stattic_leaving_return(
         is_string($_GET['return'] ?? null) ? (string) $_GET['return'] : '/'
-    ) ?? '/');
+    );
     // A silent start is a returning account renewing itself with the Space's
     // own sign-in (`prompt=none`), and it spends the marker that asked for it:
     // only an account sign-in at the callback writes it again, so a renewal
@@ -5950,7 +5946,9 @@ function _stattic_access_revoke_collaboration_session(
         return ['clearUrl' => null];
     }
     $runtimeHost = trim($requestHost);
-    $returnUrl = _stattic_request_scheme() . '://' . $runtimeHost . $returnTo;
+    // The return crosses to the control plane here, so it goes as it leaves
+    // the Space; the local sign-out keeps the page as it is.
+    $returnUrl = _stattic_request_scheme() . '://' . $runtimeHost . _stattic_leaving_return($returnTo);
     $result = _stattic_access_exchange_post(
         $logoutUrl,
         [
@@ -6361,6 +6359,9 @@ function _stattic_access_handle_unlock(array $serving, string $requestHost, stri
         _stattic_method_not_allowed('GET, HEAD, POST');
     }
     $host = _stattic_canonicalize_host($requestHost);
+    // The card stays on this origin, so its page is the page as asked for:
+    // an admitted visitor goes straight to it, and the password form keeps
+    // it. A sign-in the card starts cleans it where it leaves the Space.
     $returnTo = _stattic_safe_return_path(
         is_string($_GET['return'] ?? null) ? (string) $_GET['return'] : '/'
     ) ?? '/';

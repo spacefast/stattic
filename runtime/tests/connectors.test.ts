@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 
 import { z } from "zod";
 
+import returnPages from "../../packages/common/src/utils/return-page.fixtures.json";
 import {
   RUNTIME_ACCESS_SESSION_PATH,
   RUNTIME_COLLAB_MANIFEST_PATH,
@@ -571,6 +572,65 @@ test("call states reach the page as data, with the connect link", async () => {
   });
 });
 
+test("a refused call keeps the role's reason beside the code an older client knows", async () => {
+  const verdict = (code: string, reason: string, message: string) => () =>
+    Response.json({ state: { role: "board", code, reason, message } });
+  for (const [code, reason, status, problemCode] of [
+    ["forbidden", "approval_declined", 403, "connection_forbidden"],
+    ["forbidden", "approval_expired", 403, "connection_forbidden"],
+    ["unavailable", "oauth_app_error", 503, "connectors_unavailable"],
+  ] as const) {
+    answers.board = verdict(code, reason, `Refused: ${reason}.`);
+    const refused = await call("/__spacefast/connectors/board/items.create", {
+      method: "POST",
+      headers: { origin: `http://${HOST}`, "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(refused.status).toBe(status);
+    expect(await refused.json()).toMatchObject({
+      code: problemCode,
+      reason,
+      detail: `Refused: ${reason}.`,
+    });
+  }
+  // A state the page renders carries its reason too.
+  answers.inbox = verdict("reconnect_required", "viewer_needs_reauth", "Reconnect.");
+  expect(await (await call("/__spacefast/connectors/inbox/messages.list")).json()).toEqual({
+    data: null,
+    state: "reconnect_required",
+    message: "Reconnect.",
+    reason: "viewer_needs_reauth",
+  });
+  // Only a reason-shaped value is relayed.
+  answers.board = verdict("forbidden", "<script>", "Refused.");
+  const odd = await (await call("/__spacefast/connectors/board/items.list")).json();
+  expect(odd).toMatchObject({ code: "connection_forbidden" });
+  expect(Object.hasOwn(odd, "reason")).toBe(false);
+});
+
+test("a policy refusal before any run says policy_blocked beside its code", async () => {
+  answers.board = () =>
+    Response.json(
+      {
+        status: 403,
+        code: "connector_tool_blocked",
+        detail: "Your team's connector policy blocks items.create.",
+      },
+      { status: 403, headers: { "content-type": "application/problem+json" } },
+    );
+  const refused = await call("/__spacefast/connectors/board/items.create", {
+    method: "POST",
+    headers: { origin: `http://${HOST}`, "content-type": "application/json" },
+    body: "{}",
+  });
+  expect(refused.status).toBe(403);
+  expect(await refused.json()).toMatchObject({
+    code: "connector_tool_blocked",
+    reason: "policy_blocked",
+    detail: "Your team's connector policy blocks items.create.",
+  });
+});
+
 test("control-plane problems pass through with their code; unknown roles are 404", async () => {
   answers.narrow = () =>
     Response.json(
@@ -645,6 +705,94 @@ test("visitor accounts connect, complete and disconnect under the role's own pat
     ),
   ).toBe("/__spacefast/connectors/inbox/connect");
 
+  // The control plane's bare connect link, followed from a page of this Space,
+  // comes back to that page: signed out through sign-in, then signed in.
+  const bareSignedOut = await get(rt, HOST, "/__spacefast/connectors/inbox/connect", {
+    headers: { referer: `http://${HOST}/reports/weekly?tab=crm` },
+  });
+  expect(
+    new URL(bareSignedOut.headers.get("location") ?? "", `http://${HOST}`).searchParams.get(
+      "return",
+    ),
+  ).toBe("/__spacefast/connectors/inbox/connect?return_to=%2Freports%2Fweekly%3Ftab%3Dcrm");
+  for (const [referer, returnTo] of [
+    [`http://${HOST}/reports/weekly?tab=crm`, "/reports/weekly?tab=crm"],
+    // Another site, a sibling Space, another port or scheme is not this page.
+    ["https://elsewhere.example/phish", "/"],
+    [`http://other.${HOST}/reports`, "/"],
+    [`http://${HOST}:8443/reports`, "/"],
+    [`https://${HOST}/reports`, "/"],
+    // Nor is one of the runtime's or the access flow's own routes.
+    [`http://${HOST}/__spacefast/access/account`, "/"],
+    [`http://${HOST}/identity/sign-in`, "/"],
+  ] as const) {
+    await call("/__spacefast/connectors/inbox/connect", { headers: { referer } });
+    expect(forwarded[0]?.body, referer).toMatchObject({ returnTo });
+  }
+  // An explicit return_to wins over the Referer, and is held to the same
+  // rules: a page, not a control route, however it is spelled; no share-link
+  // secret or access-flow param; and short enough for the control plane, or
+  // the bare path.
+  const longQuery = `q=${"x".repeat(5000)}`;
+  for (const [returnTo, forwardedTo] of [
+    ["/a", "/a"],
+    ["/app?view=week#/calendar", "/app?view=week#/calendar"],
+    ["/report?__=sfl_secretsecretsecret1&tab=1&sf_access=1&sf_access_as=a", "/report?tab=1"],
+    [`/search?${longQuery}`, "/search"],
+    ["/__spacefast/connectors/inbox/connect", "/"],
+    ["/__SPACEFAST/access/account", "/"],
+    ["/%5F%5Fspacefast/access/account", "/"],
+    ["/identity", "/"],
+    ["/__/abcdefghijklmnop0123", "/"],
+    ["//elsewhere.example/x", "/"],
+    ["/a/../__spacefast/x", "/"],
+    ["/identity ", "/"],
+  ] as const) {
+    await call(`/__spacefast/connectors/inbox/connect?return_to=${encodeURIComponent(returnTo)}`, {
+      headers: { referer: `http://${HOST}/b` },
+    });
+    expect(forwarded[0]?.body, returnTo).toMatchObject({ returnTo: forwardedTo });
+  }
+  // The shared corpus, as a link's return_to, as the Referer of a bare link
+  // (which carries no fragment), and as the control plane's answer at callback.
+  for (const { page, returnsTo, why } of returnPages.cases) {
+    await call(`/__spacefast/connectors/inbox/connect?return_to=${encodeURIComponent(page)}`);
+    expect(forwarded[0]?.body, why).toMatchObject({ returnTo: returnsTo });
+    await call("/__spacefast/connectors/inbox/connect", {
+      headers: { referer: `http://${HOST}${page.split("#")[0]}` },
+    });
+    expect(forwarded[0]?.body, `${why} (Referer)`).toMatchObject({
+      returnTo: returnsTo.split("#")[0],
+    });
+    answers["visitor:inbox"] = () =>
+      Response.json({ data: { returnTo: `https://${HOST}${page}` } });
+    const completed = await call("/__spacefast/connectors/inbox/callback?code=c&state=s");
+    // The page writes the address as JSON with `&` escaped, as PHP's JSON_HEX_AMP does.
+    expect(await completed.text(), `${why} (callback)`).toContain(
+      `location.replace(${JSON.stringify(`http://${HOST}${returnsTo}`).replaceAll("&", "\\u0026")})`,
+    );
+  }
+  delete answers["visitor:inbox"];
+  // A return_to that is not one value, or not UTF-8, is no page: the root,
+  // not the Referer.
+  for (const query of ["return_to[]=%2Fa", "return_to=%2Fa%3Fq%3D%FF"]) {
+    await call(`/__spacefast/connectors/inbox/connect?${query}`, {
+      headers: { referer: `http://${HOST}/b` },
+    });
+    expect(forwarded[0]?.body, query).toMatchObject({ returnTo: "/" });
+  }
+  // Signed out, the page rides through sign-in already cleaned.
+  const cleanedSignIn = await get(
+    rt,
+    HOST,
+    `/__spacefast/connectors/inbox/connect?return_to=${encodeURIComponent("/report?__=sfl_secretsecretsecret1&tab=1")}`,
+  );
+  expect(
+    new URL(cleanedSignIn.headers.get("location") ?? "", `http://${HOST}`).searchParams.get(
+      "return",
+    ),
+  ).toBe("/__spacefast/connectors/inbox/connect?return_to=%2Freport%3Ftab%3D1");
+
   const connect = await call("/__spacefast/connectors/inbox/connect?return_to=%2Fdashboard");
   expect(connect.status).toBe(302);
   expect(connect.headers.get("location")).toBe("https://provider.example/authorize?x=1");
@@ -675,12 +823,43 @@ test("visitor accounts connect, complete and disconnect under the role's own pat
   const page = await callback.text();
   expect(page).toContain('"type":"spacefast:connector-connected"');
   expect(page).toContain("/dashboard?tab=crm");
+  // The control plane's answer is held to the same page rules at callback.
+  for (const [returned, location] of [
+    [`https://${HOST}/app#/calendar`, `http://${HOST}/app#/calendar`],
+    [`https://${HOST}/__spacefast/access/account`, `http://${HOST}/`],
+    [`https://${HOST}/identity`, `http://${HOST}/`],
+  ] as const) {
+    answers["visitor:inbox"] = () => Response.json({ data: { returnTo: returned } });
+    const completed = await call("/__spacefast/connectors/inbox/callback?code=c&state=s");
+    expect(await completed.text(), returned).toContain(
+      `location.replace(${JSON.stringify(location)})`,
+    );
+  }
+  delete answers["visitor:inbox"];
 
   const crossOrigin = await call("/__spacefast/connectors/inbox/disconnect", {
     method: "POST",
     headers: { origin: "https://elsewhere.example" },
   });
   expect(crossOrigin.status).toBe(403);
+  expect(forwarded).toEqual([]);
+  // Signed out, a disconnect is a fetch with nothing to forget: a 401 with
+  // the sign-in link, never a redirect a client would follow to a 200.
+  forwarded.length = 0;
+  const signedOutDisconnect = await get(rt, HOST, "/__spacefast/connectors/inbox/disconnect", {
+    method: "POST",
+    headers: {
+      origin: `http://${HOST}`,
+      "sec-fetch-site": "same-origin",
+      referer: `http://${HOST}/settings`,
+    },
+  });
+  expect(signedOutDisconnect.status).toBe(401);
+  expect(signedOutDisconnect.headers.get("cache-control")).toBe("private, no-store");
+  expect(await signedOutDisconnect.json()).toMatchObject({
+    code: "sign_in_required",
+    signInUrl: "/__spacefast/access/account?return=%2Fsettings",
+  });
   expect(forwarded).toEqual([]);
   const disconnect = await call("/__spacefast/connectors/inbox/disconnect", {
     method: "POST",
@@ -741,6 +920,158 @@ test("visitor accounts connect, complete and disconnect under the role's own pat
   ).toBe("/__spacefast/connectors/inbox/connect");
   // The old prefix only ever carried the visitor account routes.
   expect((await call("/__spacefast/zero/connectors/inbox/messages.list")).status).toBe(403);
+});
+
+test("a signed-out Connect comes back through the hosted sign-in to Connect, whatever the page's length", async () => {
+  const issuer = "https://api.spacefast.test/v1/auth";
+  const config = routeConfig();
+  await putRoute(rt, SPACE_ID, "production", {
+    version_id: VERSION_ID,
+    config: {
+      ...config,
+      authorization: {
+        ...config.authorization,
+        accessPage: {
+          ...config.authorization.accessPage,
+          accountUrl: `${issuer}/oauth2/authorize`,
+          issuer,
+        },
+      },
+    },
+  });
+  /** Follow a signed-out Connect through the hosted sign-in to where it lands. */
+  async function signedOutConnect(page: string) {
+    const connect = await get(
+      rt,
+      HOST,
+      `/__spacefast/connectors/inbox/connect?return_to=${encodeURIComponent(page)}`,
+    );
+    const start = await get(rt, HOST, connect.headers.get("location") ?? "");
+    expect(start.status, page.slice(0, 40)).toBe(302);
+    const authorize = new URL(start.headers.get("location") ?? "");
+    expect(authorize.origin + authorize.pathname).toBe(`${issuer}/oauth2/authorize`);
+    const pending = (start.headers.get("set-cookie") ?? "").split(";", 1)[0] ?? "";
+    // The sign-in comes back and the runtime sends the viewer on to what it kept.
+    const back = await get(
+      rt,
+      HOST,
+      `/__spacefast/callback?error=access_denied&state=${authorize.searchParams.get("state")}&iss=${encodeURIComponent(issuer)}`,
+      { headers: { cookie: pending } },
+    );
+    expect(back.status).toBe(303);
+    return new URL(back.headers.get("location") ?? "", `http://${HOST}`);
+  }
+  try {
+    const short = await signedOutConnect("/report?tab=1");
+    expect(short.pathname).toBe("/__spacefast/connectors/inbox/connect");
+    expect(short.searchParams.get("return_to")).toBe("/report?tab=1");
+    // A query the sign-in cannot carry leaves the page's path, never Connect.
+    const longQuery = await signedOutConnect(`/report?q=${"a".repeat(600)}`);
+    expect(longQuery.pathname).toBe("/__spacefast/connectors/inbox/connect");
+    expect(longQuery.searchParams.get("return_to")).toBe("/report");
+    const longPath = await signedOutConnect(`/${"p".repeat(600)}`);
+    expect(longPath.pathname).toBe("/__spacefast/connectors/inbox/connect");
+    expect(longPath.searchParams.has("return_to")).toBe(false);
+    // Every account start crosses one boundary, whichever client built the
+    // link: `space.access.signIn()` on either start path, and a returning
+    // account's silent renewal. Each sends the sign-in host the page as a
+    // return page, never with a tag preview or other credential, and its
+    // callback lands there.
+    for (const { page, returnsTo, why } of returnPages.cases) {
+      const [sent = ""] = page.split("#");
+      const [expected = ""] = returnsTo.split("#");
+      for (const start of [
+        `/__spacefast/access/account?return=${encodeURIComponent(sent)}`,
+        `/__spacefast/sign-in?return=${encodeURIComponent(sent)}`,
+        `/__spacefast/access/account?silent=1&return=${encodeURIComponent(sent)}`,
+      ]) {
+        const started = await get(rt, HOST, start);
+        expect(started.status, `${why}: ${start.slice(0, 40)}`).toBe(302);
+        const authorize = new URL(started.headers.get("location") ?? "");
+        expect(authorize.searchParams.get("return"), `${why}: ${start.slice(0, 40)}`).toBe(
+          expected,
+        );
+        const pending = (started.headers.get("set-cookie") ?? "").split(";", 1)[0] ?? "";
+        const back = await get(
+          rt,
+          HOST,
+          `/__spacefast/callback?error=access_denied&state=${authorize.searchParams.get("state")}&iss=${encodeURIComponent(issuer)}`,
+          { headers: { cookie: pending } },
+        );
+        const landed = new URL(back.headers.get("location") ?? "", `http://${HOST}`);
+        expect(`${landed.pathname}${landed.search}`.replace(/[?&]sf_access=[^&]*$/, ""), why).toBe(
+          expected,
+        );
+      }
+    }
+    // A runtime route is no page to come back to, and its query can be a
+    // credential: the SDK loader's `preview`, a storage read key. Every
+    // account start sends the sign-in to `/` instead; the runtime's own
+    // continuations (the unlock card, Connect) keep their cleaned page.
+    for (const [sent, expected] of [
+      ["/__spacefast/sdk.js?v=1&preview=tp_0123456789abcdef", "/"],
+      ["/__spacefast/storage/public/x?k=key_0123456789", "/"],
+      ["/__SPACEFAST/sdk.js?preview=tp_1", "/"],
+      [
+        "/__spacefast/unlock?return=%2Fdocs%3Fspacefast_tag_preview%3Dtp_1%26tab%3D1",
+        "/__spacefast/unlock?return=%2Fdocs%3Ftab%3D1",
+      ],
+      [
+        "/__spacefast/connectors/inbox/connect?return_to=%2Fr%3F__%3Dsfl_1%26q%3D1",
+        "/__spacefast/connectors/inbox/connect?return_to=%2Fr%3Fq%3D1",
+      ],
+      // Every spelling of the page field the continuation reads from `$_GET`
+      // is cleaned the same way, and named the one way it is read.
+      ...["return.to", "return to", "%20return_to", "return[to"].map(
+        (alias) =>
+          [
+            `/__spacefast/connectors/inbox/connect?${alias}=%2Fr%3F__%3Dsfl_1%26q%3D1`,
+            "/__spacefast/connectors/inbox/connect?return_to=%2Fr%3Fq%3D1",
+          ] as const,
+      ),
+      ...["%20return", "+return"].map(
+        (alias) =>
+          [
+            `/__spacefast/unlock?${alias}=%2Fdocs%3Fspacefast_tag_preview%3Dtp_1%26tab%3D1`,
+            "/__spacefast/unlock?return=%2Fdocs%3Ftab%3D1",
+          ] as const,
+      ),
+      // A page field that is not one string, or two of them, keeps no continuation.
+      ["/__spacefast/connectors/inbox/connect?return_to[]=%2Fr%3F__%3Dsfl_1", "/"],
+      ["/__spacefast/connectors/inbox/connect?return_to=%2Fa&return.to=%2Fr%3F__%3Dsfl_1", "/"],
+      ["/__spacefast/unlock?return=%2Fa&%20return=%2Fdocs%3Fspacefast_tag_preview%3Dtp_1", "/"],
+    ] as const) {
+      for (const start of ["/__spacefast/access/account", "/__spacefast/sign-in"]) {
+        const started = await get(rt, HOST, `${start}?return=${encodeURIComponent(sent)}`);
+        expect(
+          new URL(started.headers.get("location") ?? "").searchParams.get("return"),
+          sent,
+        ).toBe(expected);
+      }
+    }
+    // A continuation too long for the sign-in gives up its nested page's query
+    // and stays the continuation, however the route is spelled.
+    const longNested = encodeURIComponent(`/docs?q=${"n".repeat(600)}`);
+    for (const route of ["/__spacefast/unlock", "/__spacefast/%75nlock"]) {
+      const started = await get(
+        rt,
+        HOST,
+        `/__spacefast/sign-in?return=${encodeURIComponent(`${route}?return=${longNested}`)}`,
+      );
+      expect(new URL(started.headers.get("location") ?? "").searchParams.get("return"), route).toBe(
+        `${route}?return=%2Fdocs`,
+      );
+    }
+    // A page too long for the sign-in's return keeps its path.
+    const long = await get(
+      rt,
+      HOST,
+      `/__spacefast/sign-in?return=${encodeURIComponent(`/report?q=${"a".repeat(600)}`)}`,
+    );
+    expect(new URL(long.headers.get("location") ?? "").searchParams.get("return")).toBe("/report");
+  } finally {
+    await putRoute(rt, SPACE_ID, "production", { version_id: VERSION_ID, config: routeConfig() });
+  }
 });
 
 test("a version with no roles has no credential and answers every role as unknown", async () => {

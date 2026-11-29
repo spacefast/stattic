@@ -244,6 +244,46 @@ function _stattic_share_gate_proof(array $serving, string $host, string $deniedR
 // will hand the response back to it. $mobileTarget is a phone app's start: it
 // cannot stop a redirect to read where it leads, so the answer is the
 // authorization URL as JSON, for the app to open in the phone's browser.
+/**
+ * The page an account sign-in returns to, as the hosted sign-in's pending
+ * cookie can carry it: the return as it leaves the Space
+ * (`_stattic_leaving_return`), within 512 bytes as JSON (the cookie keeps
+ * three entries under the browser's 4 KiB). The one ladder, used by every
+ * account start and by Connect's sign-in hop: the page, then its bare path.
+ * A runtime continuation (the unlock card, Connect) gives up its nested page
+ * first, then that page's bare path, then the page itself, and stays the
+ * continuation. `/` when nothing fits. The gate proof signs this same value.
+ */
+function _stattic_sign_in_return(string $page): string
+{
+    $leaving = _stattic_leaving_return($page);
+    $path = _stattic_return_page_path($leaving);
+    // Classified as the router reads it; the raw spelling stays in the URL.
+    $carried = _stattic_continuation_field(_stattic_canonical_request_path($path) ?? '');
+    $candidates = [$leaving];
+    if ($carried === null) {
+        $candidates[] = $path;
+    } else {
+        $nested = null;
+        foreach (explode('&', (string) parse_url($leaving, PHP_URL_QUERY)) as $rawPart) {
+            if ($rawPart !== '' && _stattic_url_param_name($rawPart) === $carried) {
+                parse_str($rawPart, $pair);
+                $nested = is_string($pair[$carried] ?? null) ? $pair[$carried] : null;
+            }
+        }
+        if ($nested !== null) {
+            $candidates[] = $path . '?' . $carried . '=' . rawurlencode(_stattic_return_page_path($nested));
+        }
+        $candidates[] = $path;
+    }
+    foreach ($candidates as $candidate) {
+        if (strlen(json_encode($candidate, JSON_THROW_ON_ERROR)) <= STATTIC_SIGN_IN_RETURN_MAX_BYTES) {
+            return $candidate;
+        }
+    }
+    return '/';
+}
+
 function _stattic_share_oauth_begin(array $serving, string $host, string $returnPath, bool $silent, bool $expired = false, ?string $deniedResource = null, ?int $desktopPort = null, ?string $mobileTarget = null): never
 {
     header('Referrer-Policy: no-referrer');
@@ -265,9 +305,7 @@ function _stattic_share_oauth_begin(array $serving, string $host, string $return
         default => bin2hex(random_bytes(32)),
     };
     if ($mobileTarget === null && $desktopPort !== null) header(STATTIC_SHARE_OAUTH_DESKTOP_HEADER . ': loopback');
-    $returnPath = _stattic_safe_return_path($returnPath) ?? '/';
-    // Keep three entries below the browser's 4 KiB cookie limit, including JSON escaping.
-    if (strlen(json_encode($returnPath, JSON_THROW_ON_ERROR)) > 512) $returnPath = '/';
+    $returnPath = _stattic_sign_in_return($returnPath);
     $pending = array_slice(_stattic_share_oauth_pending($serving, $host), -2);
     $pending[] = [
         'state' => $state,
@@ -281,8 +319,10 @@ function _stattic_share_oauth_begin(array $serving, string $host, string $return
     $verifier = hash_hmac('sha256', 'share-oauth-pkce:' . $state, $key);
     $nonce = hash_hmac('sha256', 'share-oauth-nonce:' . $state, $key);
     $challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+    // The proof names the page this sign-in returns to, cleaned as it is sent:
+    // the verifier compares the two, and it never carries a credential.
     $proof = $deniedResource !== null
-        ? _stattic_share_gate_proof($serving, $host, $deniedResource, $challenge)
+        ? _stattic_share_gate_proof($serving, $host, _stattic_sign_in_return($deniedResource), $challenge)
         : null;
     $redirect = _stattic_access_url_with_params($url, [
         'client_id' => 'spacefast-share:' . _stattic_serving_space_id($serving),

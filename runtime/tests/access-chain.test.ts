@@ -1720,6 +1720,74 @@ test("the hybrid unlock card: returning accounts skip it, a first visit checks s
     headers: { "sec-fetch-dest": "empty" },
   });
   expect(fetched.status).toBe(401);
+  // The card's page is cleaned once, where a sign-in it starts leaves the
+  // Space: a tag preview never reaches the sign-in host, a refusal lands back
+  // on the card, and every hop on this origin carries the page as asked for.
+  const preview = encodeURIComponent("/docs/?spacefast_tag_preview=tp_0123456789abcdef&tab=1");
+  const nested = await get(runtime, HYBRID_HOST, `/__spacefast/unlock?return=${preview}`, {
+    headers: navigate,
+  });
+  expect(nested.status).toBe(302);
+  const nestedSilent = new URL(nested.headers.get("location") ?? "");
+  expect(nestedSilent.searchParams.get("return")).toBe(
+    "/__spacefast/unlock?return=%2Fdocs%2F%3Ftab%3D1&silent=tried",
+  );
+  expect(nestedSilent.href).not.toContain("spacefast_tag_preview");
+  const nestedCookie = (nested.headers.get("set-cookie") ?? "")
+    .split(/,(?=\s*__Host-)/)
+    .map((header) => header.split(";")[0]?.trim() ?? "")
+    .join("; ");
+  const refused = await get(
+    runtime,
+    HYBRID_HOST,
+    `/__spacefast/callback?error=login_required&state=${nestedSilent.searchParams.get("state")}&iss=${encodeURIComponent(OAUTH_ISSUER)}`,
+    { headers: { cookie: nestedCookie } },
+  );
+  expect(refused.status).toBe(303);
+  expect(refused.headers.get("location")).toBe(
+    "/__spacefast/unlock?return=%2Fdocs%2F%3Ftab%3D1&silent=tried",
+  );
+  const returningNested = await get(runtime, HYBRID_HOST, `/__spacefast/unlock?return=${preview}`, {
+    headers: { ...navigate, cookie: "__Host-spacefast_returning=1" },
+  });
+  // The hop to the Space's own sign-in start stays on this origin ...
+  const returningHop = returningNested.headers.get("location") ?? "";
+  expect(returningHop).toBe(`/__spacefast/sign-in?return=${preview}`);
+  // ... and that start, where the page leaves, cleans it.
+  const leaving = await get(runtime, HYBRID_HOST, returningHop, { headers: navigate });
+  expect(new URL(leaving.headers.get("location") ?? "").searchParams.get("return")).toBe(
+    "/docs/?tab=1",
+  );
+  // A card for a page this visitor may already open sends them to it as asked
+  // for, tag preview and all: nothing on this origin strips it.
+  const ownerSession = (
+    await redeemHandoff(
+      runtime,
+      HYBRID_HOST,
+      await mintCallbackToken({ host: HYBRID_HOST, spaceId: HYBRID_SPACE }),
+      "/",
+    )
+  ).headers
+    .getSetCookie()
+    .map((header) => header.split(";")[0] ?? "")
+    .join("; ");
+  const admitted = await get(runtime, HYBRID_HOST, `/__spacefast/unlock?return=${preview}`, {
+    headers: { ...navigate, cookie: ownerSession },
+  });
+  expect(admitted.status).toBe(303);
+  expect(admitted.headers.get("location")).toBe(
+    "/docs/?spacefast_tag_preview=tp_0123456789abcdef&tab=1",
+  );
+  // The password form keeps it too.
+  const passwordCard = await get(
+    runtime,
+    HYBRID_HOST,
+    `/__spacefast/unlock?return=${preview}&method=password`,
+    { headers: navigate },
+  );
+  expect(await passwordCard.text()).toContain(
+    'name="return" value="/docs/?spacefast_tag_preview=tp_0123456789abcdef&amp;tab=1"',
+  );
 });
 
 test("a box out of touch for over an hour fails private pages closed and keeps public ones", async () => {

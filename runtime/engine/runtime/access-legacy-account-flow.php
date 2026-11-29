@@ -124,7 +124,9 @@ function _stattic_access_legacy_account_start_redirect(
 ): never {
     $redirect = _stattic_access_url_with_params($accountUrl, [
         'host' => $host,
-        'return' => $returnPath,
+        // The handoff leaves the Space; the acquire endpoint takes a return
+        // as long as it always did (no hosted cookie budget here).
+        'return' => _stattic_leaving_return($returnPath),
         'browserState' => _stattic_access_browser_state_begin(),
         // "Use another account": sign in as someone else, not re-check this one.
         // The bar's Switch Account asks with `prompt=select_account`, also on a
@@ -148,7 +150,8 @@ function _stattic_access_legacy_silent_sso_redirect(
     $redirectParams = [
         'silent' => '1',
         'host' => $host,
-        'return' => $returnPath,
+        // The legacy handoff host, a tenant's included, is a sign-in host too.
+        'return' => _stattic_leaving_return($returnPath),
         'browserState' => _stattic_access_browser_state_begin(),
     ];
     // A silent recovery with no upstream session must still preserve

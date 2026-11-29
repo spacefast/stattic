@@ -15,7 +15,6 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::Read;
 use std::sync::{LazyLock, OnceLock};
 
 pub use config::{AllowlistCondition, AllowlistConfig, RegexTarget, RuleConfig, ScanConfig};
@@ -538,6 +537,7 @@ impl Scanner {
     }
 
     /// Number of active compiled rules.
+    #[cfg(test)]
     #[must_use]
     pub fn rule_count(&self) -> usize {
         self.rules.len()
@@ -548,26 +548,6 @@ impl Scanner {
     #[must_use]
     pub fn policy_digest(&self) -> &str {
         &self.policy_digest
-    }
-
-    /// Scans a bounded prefix read from `reader`.
-    pub fn scan_reader<R: Read>(
-        &self,
-        path: &str,
-        reader: R,
-        limits: ScanLimits,
-        overrides: Option<&AllowlistOverride>,
-    ) -> std::io::Result<ScanOutcome> {
-        let cap = limits.max_file_bytes.saturating_add(1);
-        let mut buffer = Vec::new();
-        reader.take(cap as u64).read_to_end(&mut buffer)?;
-        let truncated_read = buffer.len() > limits.max_file_bytes;
-        if truncated_read {
-            buffer.truncate(limits.max_file_bytes);
-        }
-        let mut outcome = self.scan_bytes(path, &buffer, limits, overrides);
-        outcome.truncated |= truncated_read;
-        Ok(outcome)
     }
 
     /// Scans raw bytes for a single file path.

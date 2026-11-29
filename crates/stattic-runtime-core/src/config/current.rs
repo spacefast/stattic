@@ -3,6 +3,7 @@
 use super::access::normalized_public_patterns;
 use super::diagnostics::{diagnostic, DiagnosticSeverity, PrepareDiagnostic};
 use super::jsonc::parse as parse_jsonc;
+use super::traffic_rules::js_len;
 use crate::protocol::{
     CONFIG_ACCESS_PUBLIC_PATTERN_LIMIT, CONFIG_ACCESS_RESOURCE_PATTERN_INPUT_MAX_BYTES,
     CONFIG_BUILD_TIMEOUT_MAX_SECONDS, CONFIG_BUILD_TIMEOUT_MIN_SECONDS, CONFIG_FALLBACK_STATUS_MAX,
@@ -1403,10 +1404,6 @@ fn nonnegative_integer(value: &Value) -> Option<u64> {
     let value = value.as_f64()?;
     (value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= u64::MAX as f64)
         .then_some(value as u64)
-}
-
-fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
 }
 
 /// Public editor schema emitted through the generated routing protocol.

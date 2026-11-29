@@ -929,7 +929,7 @@ add_action('rest_api_init', static function () {
       // Space User: membership is having an identity account.
       const native = JSON.parse(
         wp(
-          `--exec=require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/context.php"))};require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/storage.php"))};require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/zero-v2.php"))};_stattic_zero_v2_select(${JSON.stringify(rt.storageRoot)},${JSON.stringify(space)},"ver_zero_v2_second",["zero_generation"=>"v2","users"=>["enabled"=>true]]);`,
+          `--exec=require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/context.php"))};require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/storage.php"))};require_once ${JSON.stringify(path.join(rt.engineRoot, "deprecated/zero-v2/zero-v2.php"))};_stattic_zero_v2_select(${JSON.stringify(rt.storageRoot)},${JSON.stringify(space)},"ver_zero_v2_second",["zero_generation"=>"v2","users"=>["enabled"=>true]]);`,
           "eval",
           "ob_start(); $first = spacefast_space_users_native_sign_in('https://api.spacefast.com/v1/auth', 'native-subject', 'Native Person');" +
             " $again = spacefast_space_users_native_sign_in('https://api.spacefast.com/v1/auth', 'native-subject', 'Native Person'); ob_end_clean();" +

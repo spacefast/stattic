@@ -360,6 +360,24 @@ function _stattic_functions_relay_serve(string $privateRoot, string $spaceId, st
     ]);
 }
 
+// Drops every inbound header and credential the relay request carried, so
+// neither the relay JWT nor a forged visitor header reaches the lane it boots.
+// Only the request-scoped header lists the caller sets next are let back in.
+function _stattic_functions_relay_reset_server_headers(): void
+{
+    $testIncludedFilesProbe = getenv('SPACEFAST_RUNTIME_TEST_MODE') === '1'
+        && ($_SERVER['HTTP_X_SPACEFAST_TEST_INCLUDED_FILES'] ?? '') === '1';
+    foreach (array_keys($_SERVER) as $name) {
+        if (is_string($name) && (str_starts_with($name, 'HTTP_') || str_starts_with($name, 'REDIRECT_HTTP_'))) {
+            unset($_SERVER[$name]);
+        }
+    }
+    if ($testIncludedFilesProbe) {
+        $_SERVER['HTTP_X_SPACEFAST_TEST_INCLUDED_FILES'] = '1';
+    }
+    unset($_SERVER['CONTENT_TYPE'], $_SERVER['CONTENT_LENGTH'], $_SERVER['PHP_AUTH_USER'], $_SERVER['PHP_AUTH_PW']);
+}
+
 /**
  * A worker's `env.ASSETS.fetch()`: one GET of the version's own static
  * files, answered by the ordinary serve path so headers, ranges, conditional
@@ -394,17 +412,7 @@ function _stattic_functions_assets_serve(string $privateRoot, string $spaceId, a
     // own hostname, which serves the live version.
     $requestHost = _stattic_normalize_host_authority(is_string($host) ? $host : (string) ($_SERVER['HTTP_HOST'] ?? ''));
 
-    $testIncludedFilesProbe = getenv('SPACEFAST_RUNTIME_TEST_MODE') === '1'
-        && ($_SERVER['HTTP_X_SPACEFAST_TEST_INCLUDED_FILES'] ?? '') === '1';
-    foreach (array_keys($_SERVER) as $name) {
-        if (is_string($name) && (str_starts_with($name, 'HTTP_') || str_starts_with($name, 'REDIRECT_HTTP_'))) {
-            unset($_SERVER[$name]);
-        }
-    }
-    if ($testIncludedFilesProbe) {
-        $_SERVER['HTTP_X_SPACEFAST_TEST_INCLUDED_FILES'] = '1';
-    }
-    unset($_SERVER['CONTENT_TYPE'], $_SERVER['CONTENT_LENGTH'], $_SERVER['PHP_AUTH_USER'], $_SERVER['PHP_AUTH_PW']);
+    _stattic_functions_relay_reset_server_headers();
     foreach (STATTIC_FUNCTIONS_ASSETS_REQUEST_HEADERS as $name) {
         $value = $headers[$name] ?? null;
         if (is_string($value) && $value !== '' && strlen($value) <= 8192 && preg_match('/[\r\n\x00]/', $value) !== 1) {
@@ -539,17 +547,7 @@ function _stattic_functions_spacepress_serve(
         : (is_string($_SERVER[SPACEFAST_FUNCTIONS_RELAY_SERVER_VARS['visitorCookie']] ?? null)
             ? $_SERVER[SPACEFAST_FUNCTIONS_RELAY_SERVER_VARS['visitorCookie']]
             : '');
-    $testIncludedFilesProbe = getenv('SPACEFAST_RUNTIME_TEST_MODE') === '1'
-        && ($_SERVER['HTTP_X_SPACEFAST_TEST_INCLUDED_FILES'] ?? '') === '1';
-    foreach (array_keys($_SERVER) as $name) {
-        if (is_string($name) && (str_starts_with($name, 'HTTP_') || str_starts_with($name, 'REDIRECT_HTTP_'))) {
-            unset($_SERVER[$name]);
-        }
-    }
-    if ($testIncludedFilesProbe) {
-        $_SERVER['HTTP_X_SPACEFAST_TEST_INCLUDED_FILES'] = '1';
-    }
-    unset($_SERVER['CONTENT_TYPE'], $_SERVER['CONTENT_LENGTH'], $_SERVER['PHP_AUTH_USER'], $_SERVER['PHP_AUTH_PW']);
+    _stattic_functions_relay_reset_server_headers();
 
     $cleanHeaders = [];
     foreach (STATTIC_FUNCTIONS_SPACEPRESS_REQUEST_HEADERS as $name) {

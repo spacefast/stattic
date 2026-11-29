@@ -8,7 +8,6 @@
  */
 declare(strict_types=1);
 
-const SPACEFAST_CONTENT_MODEL_FORMAT = 'spacefast.zero-wordpress';
 const SPACEFAST_CONTENT_MODEL_VERSION = 1;
 const SPACEFAST_CONTENT_MODEL_PHP_FORMAT = 'spacefast.wordpress-content-model.php';
 const SPACEFAST_CONTENT_MODEL_REVISION_PATTERN = '/^sha256:[a-f0-9]{64}$/';

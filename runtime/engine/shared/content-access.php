@@ -158,7 +158,7 @@ function _stattic_content_deployment_claims_path(string $privateRoot, string $ho
         }
     }
     if (is_file($versionDir . '/zero/routes.php')) {
-        require_once __DIR__ . '/../runtime/zero-routes.php';
+        require_once __DIR__ . '/../deprecated/zero-0.8/routes.php';
         if (_stattic_legacy_zero_path_has_route($versionDir, $path, $method)) return true;
     }
     $rulesEntry = _stattic_v4_entry($versionDir, $root, STATTIC_RUNTIME_RESPONSE_KEY_RULES);

@@ -812,12 +812,6 @@ function active_release_pointer_states_match(array $left, array $right): bool
         && ($left['root'] ?? null) === ($right['root'] ?? null);
 }
 
-function active_release_pointer_target(string $installRoot): ?string
-{
-    $state = active_release_pointer_state($installRoot);
-    return in_array($state['state'], ['valid', 'legacy'], true) ? ($state['target'] ?? null) : null;
-}
-
 function read_active_release_pointer_raw(string $installRoot): ?string
 {
     $pointer = $installRoot . '/active-release';

@@ -1,6 +1,6 @@
 // Behavioral coverage for the shared subprocess runner in
 // engine/shared/native-process.php (_stattic_runtime_run_subprocess), which both
-// the serve-time Zero runner (runtime/zero.php) and the finalize/compile lane
+// the serve-time Zero runner (deprecated/zero-0.8/runtime.php) and the finalize/compile lane
 // (admin/generate.php) go through.
 //
 // The regression these guard: the runner used to blocking-fwrite() the whole

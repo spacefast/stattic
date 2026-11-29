@@ -141,6 +141,7 @@ impl ScanConfig {
     }
 
     /// Appends exact-literal custom rules as `(id, description, literal, severity)`.
+    #[cfg(test)]
     pub fn with_literal_rules(
         mut self,
         literals: impl IntoIterator<Item = (String, String, String, Severity)>,
@@ -151,18 +152,6 @@ impl ScanConfig {
                     .push(RuleConfig::literal(id, description, literal, severity));
             }
         }
-        self
-    }
-
-    /// Overrides the severity of one rule ID.
-    pub fn with_tier(mut self, rule_id: impl Into<String>, severity: Severity) -> Self {
-        self.tiers.insert(rule_id.into(), severity);
-        self
-    }
-
-    /// Disables one or more rule IDs.
-    pub fn with_disabled_rules(mut self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.disabled_rules.extend(ids.into_iter().map(Into::into));
         self
     }
 }

@@ -1,32 +1,16 @@
 <?php
 declare(strict_types=1);
 
-// Lightweight front-door predicates for legacy Zero 0.8 control paths, kept
-// inline here so static / CF-Worker / SpacePress requests never require
-// anything under `engine/deprecated/`.
+// Front-door predicates for legacy Zero 0.8 control paths. Their tables live
+// in shared/context.php so these never require `engine/deprecated/`.
 function _stattic_control_path_admit_zero_route(string $path): bool
 {
-    static $routes = [
-        '__zero/config' => true,
-        '__zero/run' => true,
-        '__zero/realtime/events' => true,
-        '__spacefast/zero/config' => true,
-        '__spacefast/zero/run' => true,
-        '__spacefast/zero/realtime/events' => true,
-        '__zero/auth/start' => true,
-        '__zero/auth/sign-out' => true,
-        '__spacefast/zero/auth/gravatar/start' => true,
-        '__spacefast/zero/auth/sign-out' => true,
-    ];
-    return isset($routes[trim(strtolower($path), '/')]);
+    return isset(STATTIC_ZERO_CONTROL_ROUTES[trim(strtolower($path), '/')]);
 }
 
 function _stattic_control_path_admit_legacy_zero_connectors(string $path): bool
 {
-    return preg_match(
-        '~\A' . STATTIC_RUNTIME_NAMESPACE_PATH . '/zero/connectors/([a-z][a-zA-Z0-9]{0,63})(?:/(connect|callback|disconnect))?\z~D',
-        $path
-    ) === 1;
+    return preg_match(STATTIC_LEGACY_ZERO_CONNECTORS_PATTERN, $path) === 1;
 }
 
 const SPACEFAST_CONTROL_PATHS = [

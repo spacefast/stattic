@@ -1625,7 +1625,7 @@ check(_stattic_proxy_stream_limit_decision(null, true, 0, 0, 0) === 'relay', 'pr
 // policy, so whatever a runner, upstream or `_headers` rule declared is suppressed.
 
 require_once __DIR__ . '/../engine/shared/cache-policy.php';
-require_once __DIR__ . '/../engine/runtime/zero.php';
+require_once __DIR__ . '/../engine/deprecated/zero-0.8/runtime.php';
 
 $dynamicPublic = _stattic_cache_policy(['public' => STATTIC_CACHE_CONTROL_NO_STORE]);
 check(
@@ -1712,7 +1712,7 @@ check(
     'cache policy: relayed lines survive a private verdict except where the boundary owns the header'
 );
 
-// --- Zero realtime replay credential (runtime/zero.php) -----------------------------
+// --- Zero realtime replay credential (deprecated/zero-0.8/runtime.php) -----------------------------
 //
 // The fleet secret on `x-spacefast-runtime-realtime-token` comes only from
 // process config. A visitor request header is untrusted (not in the edge strip
@@ -5276,7 +5276,7 @@ if (is_array($capProjection)) {
 }
 
 // --- Zero v2 version state and advisory lock integration ----------------------------
-require_once __DIR__ . '/../engine/shared/zero-v2.php';
+require_once __DIR__ . '/../engine/deprecated/zero-v2/zero-v2.php';
 require_once __DIR__ . '/../engine/shared/lock.php';
 $zeroStateRoot = realpath(sys_get_temp_dir()) . '/sf-zero-state-' . bin2hex(random_bytes(5));
 $zeroPrivateRoot = $zeroStateRoot . '/.stattic/storage';
@@ -5311,7 +5311,7 @@ check(!isset($registry[$lockPath]), 'outermost zero v2 lock release clears regis
 @rmdir($zeroStateRoot);
 
 // --- content-page.php does not leak Space globals on non-match ----------------------
-require_once __DIR__ . '/../engine/runtime/content-page.php';
+require_once __DIR__ . '/../engine/deprecated/content/content-page.php';
 $cpRoot = realpath(sys_get_temp_dir()) . '/sf-content-page-globals-' . bin2hex(random_bytes(5));
 $cpPrivate = $cpRoot . '/.stattic/storage';
 mkdir($cpPrivate . '/spaces/spc_cp', 0775, true);

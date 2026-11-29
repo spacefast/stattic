@@ -13,7 +13,7 @@ require_once __DIR__ . '/finalizer-protocol.generated.php';
 //                        a PHP-FPM worker and round-trip count is the cost that
 //                        matters. `mode: transaction` batching is what makes
 //                        that lane affordable.
-//   admin/zero-db.php:   the management dump/export, on a db.read-only grant.
+//   deprecated/zero-0.8/database-admin.php: the management dump/export, on a db.read-only grant.
 //
 // The `p:` link outlives the request in PHP's own persistent pool, the only
 // lifetime this host allows, so a handler's Kth operation costs a round trip

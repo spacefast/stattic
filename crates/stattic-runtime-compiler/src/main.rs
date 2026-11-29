@@ -6,7 +6,7 @@ use stattic_runtime_core::{
 };
 use std::env;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -15,7 +15,6 @@ enum Command {
     SpacepressRecompile(RecompileArgs),
     Invoke,
     ServiceBroker,
-    MarkdownToHtml,
     SelfTest,
 }
 
@@ -90,25 +89,8 @@ fn run() -> Result<(), CliError> {
         Command::SpacepressRecompile(args) => spacepress_recompile_command(args)?,
         Command::Invoke => stattic_zero_runner::legacy_zero::run_stdio(),
         Command::ServiceBroker => stattic_zero_runner::run_service_broker_stdio(),
-        Command::MarkdownToHtml => markdown_to_html()?,
         Command::SelfTest => self_test()?,
     }
-    Ok(())
-}
-
-fn markdown_to_html() -> Result<(), CliError> {
-    const MAX_BYTES: usize = 2 * 1024 * 1024;
-    let mut source = String::new();
-    io::stdin()
-        .take((MAX_BYTES + 1) as u64)
-        .read_to_string(&mut source)?;
-    if source.len() > MAX_BYTES {
-        return Err(CliError::Usage("markdown input exceeds 2 MiB".to_string()));
-    }
-    print!(
-        "{}",
-        stattic_runtime_core::content::markdown_fragment(&source)
-    );
     Ok(())
 }
 
@@ -271,7 +253,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, CliErro
         "spacepress-recompile" => Ok(Command::SpacepressRecompile(parse_recompile_args(args)?)),
         "invoke" => no_operands(args, Command::Invoke),
         "service-broker" => no_operands(args, Command::ServiceBroker),
-        "markdown-to-html" => no_operands(args, Command::MarkdownToHtml),
         "--help" | "-h" | "help" => Err(CliError::Usage(usage())),
         _ => Err(CliError::Usage(format!(
             "unknown command {command:?}\n\n{}",
@@ -357,7 +338,6 @@ fn usage() -> String {
   stattic-runtime spacepress-recompile --private-root <dir> --space <id> --version <id> [--baseline <id>]
   stattic-runtime invoke
   stattic-runtime service-broker
-  stattic-runtime markdown-to-html
   stattic-runtime --self-test
 
 finalize takes a `stattic.runtime.finalize.input.v2` payload, runs the

@@ -1,4 +1,4 @@
-// The management dump of a version's Zero database (admin/zero-db.php), against
+// The management dump of a version's Zero database (deprecated/zero-0.8/database-admin.php), against
 // the real PHP engine.
 //
 // Two lanes. Routing, the management JWT, the contract shape and which tables a

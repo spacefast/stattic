@@ -174,7 +174,8 @@ test("runtime splices static inject placements and the one SDK tag into served H
     noindex_production_hostnames: [],
     version_hostnames: [],
   });
-  // What finalize bakes into every version with platform injection on.
+  // What finalize baked into every version before 2026-11-26 (it bakes the
+  // engine's `defer` tag now); older versions keep serving these bytes.
   const baked = '<script async src="/__spacefast/sdk.js" data-spacefast-sdk="v1"></script>';
   const engineTag = '<script defer src="/__spacefast/sdk.js" data-spacefast-sdk="v1"></script>';
   await deploy(rt, {

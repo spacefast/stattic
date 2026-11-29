@@ -811,7 +811,8 @@ function _stattic_runtime_upload_staged(string $privateRoot, string $noun, array
     return [$tmpPath, $receivedSize, strtolower((string) $streamed['sha256'])];
 }
 
-function _stattic_runtime_bulk_cas_problem(string $code, string $message, array $details = []): never
+// A refused archive: 413 for a size or count limit, 422 for anything else.
+function _stattic_runtime_archive_problem(string $code, string $message, array $details = []): never
 {
     _stattic_problem_response(
         str_contains($code, 'too_large') || str_contains($code, 'exceeded') ? 413 : 422,
@@ -837,7 +838,7 @@ function _stattic_runtime_upload_bulk_cas(string $privateRoot, string $uploadId,
         _stattic_problem_response(411, 'bulk_cas_length_required', 'Bulk CAS upload requires Content-Length.');
     }
     if ((int) $declaredLength > STATTIC_RUNTIME_BULK_CAS_MAX_COMPRESSED_BYTES) {
-        _stattic_runtime_bulk_cas_problem(
+        _stattic_runtime_archive_problem(
             'bulk_cas_archive_too_large',
             'Bulk CAS ZIP exceeds the compressed upload limit.',
             ['size' => (int) $declaredLength, 'limit' => STATTIC_RUNTIME_BULK_CAS_MAX_COMPRESSED_BYTES],
@@ -850,7 +851,7 @@ function _stattic_runtime_upload_bulk_cas(string $privateRoot, string $uploadId,
     );
     if (($stagedArchive['ok'] ?? false) !== true) {
         if (($stagedArchive['reason'] ?? null) === 'too_large') {
-            _stattic_runtime_bulk_cas_problem(
+            _stattic_runtime_archive_problem(
                 'bulk_cas_archive_too_large',
                 'Bulk CAS ZIP exceeds the compressed upload limit.',
                 ['limit' => STATTIC_RUNTIME_BULK_CAS_MAX_COMPRESSED_BYTES],
@@ -868,7 +869,7 @@ function _stattic_runtime_upload_bulk_cas(string $privateRoot, string $uploadId,
         }
     });
     if ((int) ($stagedArchive['size'] ?? -1) !== (int) $declaredLength) {
-        _stattic_runtime_bulk_cas_problem(
+        _stattic_runtime_archive_problem(
             'bulk_cas_size_mismatch',
             'Bulk CAS ZIP size does not match Content-Length.',
             ['declared_size' => (int) $declaredLength, 'received_size' => (int) ($stagedArchive['size'] ?? -1)],
@@ -877,10 +878,10 @@ function _stattic_runtime_upload_bulk_cas(string $privateRoot, string $uploadId,
 
     $archive = new ZipArchive();
     if ($archive->open($archivePath, ZipArchive::RDONLY) !== true || $archive->numFiles < 1) {
-        _stattic_runtime_bulk_cas_problem('bulk_cas_archive_invalid', 'Bulk CAS upload must be a non-empty ZIP archive.');
+        _stattic_runtime_archive_problem('bulk_cas_archive_invalid', 'Bulk CAS upload must be a non-empty ZIP archive.');
     }
     if ($archive->numFiles > STATTIC_RUNTIME_BULK_CAS_MAX_BLOBS) {
-        _stattic_runtime_bulk_cas_problem(
+        _stattic_runtime_archive_problem(
             'bulk_cas_blob_count_exceeded',
             'Bulk CAS ZIP contains too many blobs.',
             ['count' => $archive->numFiles, 'limit' => STATTIC_RUNTIME_BULK_CAS_MAX_BLOBS],
@@ -892,18 +893,18 @@ function _stattic_runtime_upload_bulk_cas(string $privateRoot, string $uploadId,
     for ($index = 0; $index < $archive->numFiles; $index++) {
         $stat = $archive->statIndex($index, ZipArchive::FL_UNCHANGED);
         if (!is_array($stat) || !is_string($stat['name'] ?? null)) {
-            _stattic_runtime_bulk_cas_problem('bulk_cas_archive_invalid', 'Bulk CAS ZIP contains unreadable entry metadata.');
+            _stattic_runtime_archive_problem('bulk_cas_archive_invalid', 'Bulk CAS ZIP contains unreadable entry metadata.');
         }
         $sha = (string) $stat['name'];
         if (preg_match('/\A[a-f0-9]{64}\z/D', $sha) !== 1) {
-            _stattic_runtime_bulk_cas_problem(
+            _stattic_runtime_archive_problem(
                 'bulk_cas_entry_invalid',
                 'Bulk CAS ZIP entries must be named by their lowercase SHA-256.',
                 ['entry' => $sha],
             );
         }
         if (isset($entries[$sha])) {
-            _stattic_runtime_bulk_cas_problem(
+            _stattic_runtime_archive_problem(
                 'bulk_cas_blob_duplicate',
                 'Bulk CAS ZIP contains the same blob twice.',
                 ['sha256' => $sha],
@@ -911,25 +912,25 @@ function _stattic_runtime_upload_bulk_cas(string $privateRoot, string $uploadId,
         }
         $size = (int) ($stat['size'] ?? -1);
         if ($size < 0 || !array_key_exists($sha, $declaredSizes)) {
-            _stattic_runtime_bulk_cas_problem(
+            _stattic_runtime_archive_problem(
                 'bulk_cas_blob_not_declared',
                 'Bulk CAS ZIP contains a blob that this publish session did not declare.',
                 ['sha256' => $sha],
             );
         }
         if ($declaredSizes[$sha] !== $size) {
-            _stattic_runtime_bulk_cas_problem(
+            _stattic_runtime_archive_problem(
                 'bulk_cas_blob_size_mismatch',
                 'Bulk CAS ZIP entry size does not match the publish manifest.',
                 ['sha256' => $sha, 'declared_size' => $declaredSizes[$sha], 'received_size' => $size],
             );
         }
         if ((int) ($stat['encryption_method'] ?? ZipArchive::EM_NONE) !== ZipArchive::EM_NONE) {
-            _stattic_runtime_bulk_cas_problem('bulk_cas_entry_invalid', 'Bulk CAS ZIP cannot contain encrypted entries.', ['sha256' => $sha]);
+            _stattic_runtime_archive_problem('bulk_cas_entry_invalid', 'Bulk CAS ZIP cannot contain encrypted entries.', ['sha256' => $sha]);
         }
         $expandedBytes += $size;
         if ($expandedBytes > STATTIC_RUNTIME_BULK_CAS_MAX_EXPANDED_BYTES) {
-            _stattic_runtime_bulk_cas_problem(
+            _stattic_runtime_archive_problem(
                 'bulk_cas_expanded_size_exceeded',
                 'Bulk CAS ZIP expands beyond the upload limit.',
                 ['size' => $expandedBytes, 'limit' => STATTIC_RUNTIME_BULK_CAS_MAX_EXPANDED_BYTES],
@@ -941,15 +942,15 @@ function _stattic_runtime_upload_bulk_cas(string $privateRoot, string $uploadId,
     foreach ($entries as $sha => $entry) {
         $stream = $archive->getStreamIndex((int) $entry['index'], ZipArchive::FL_UNCHANGED);
         if (!is_resource($stream)) {
-            _stattic_runtime_bulk_cas_problem('bulk_cas_archive_invalid', 'Bulk CAS ZIP entry could not be read.', ['sha256' => $sha]);
+            _stattic_runtime_archive_problem('bulk_cas_archive_invalid', 'Bulk CAS ZIP entry could not be read.', ['sha256' => $sha]);
         }
         $staged = _stattic_runtime_blob_stage_stream($privateRoot, $stream, (int) $entry['size']);
         if (($staged['ok'] ?? false) !== true || (int) ($staged['size'] ?? -1) !== (int) $entry['size']) {
-            _stattic_runtime_bulk_cas_problem('bulk_cas_blob_size_mismatch', 'Bulk CAS ZIP entry bytes do not match their declared size.', ['sha256' => $sha]);
+            _stattic_runtime_archive_problem('bulk_cas_blob_size_mismatch', 'Bulk CAS ZIP entry bytes do not match their declared size.', ['sha256' => $sha]);
         }
         $actualSha = strtolower((string) ($staged['sha256'] ?? ''));
         if (!hash_equals($sha, $actualSha)) {
-            _stattic_runtime_bulk_cas_problem(
+            _stattic_runtime_archive_problem(
                 'bulk_cas_blob_sha_mismatch',
                 'Bulk CAS ZIP entry bytes do not match their SHA-256 name.',
                 ['declared_sha256' => $sha, 'received_sha256' => $actualSha],

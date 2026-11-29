@@ -1190,7 +1190,7 @@ test("on a Space with Users on, the viewer is the Users account a Zero handler s
     $zero = _stattic_zero_service_identity(['auth' => _stattic_zero_auth_context($serving, 'users.test')]);
     $GLOBALS['SPACEFAST_SPACE_USERS_AUTH'] = null;
     echo json_encode(['page' => $page, 'zero' => $zero['visitor'], 'signedOut' => _stattic_connectors_visitor($serving, 'users.test')]);`,
-    path.join(rt.engineRoot, "runtime/zero.php"),
+    path.join(rt.engineRoot, "deprecated/zero-0.8/runtime.php"),
     path.join(rt.engineRoot, "runtime/connectors.php"),
     SPACE_ID,
     JSON.stringify(users),
@@ -1215,7 +1215,7 @@ test("the service broker reads the same credential with the visitor the runtime 
     $guest = _stattic_zero_service_identity(['auth' => ['isAuthenticated' => false, 'userId' => 'guest:alice'], 'context' => ['spaceId' => $argv[3], 'versionId' => $argv[4]]]);
     $other = _stattic_service_broker_env(['spaceId' => $argv[3], 'versionId' => 'ver_without_roles']);
     echo json_encode(['visitor' => $identity['visitor'], 'guest' => $guest['visitor'], 'env' => _stattic_service_broker_env($identity), 'other' => array_key_exists('SPACEFAST_SERVICE_CONNECTORS_TOKEN', $other)]);`,
-    path.join(rt.engineRoot, "runtime/zero.php"),
+    path.join(rt.engineRoot, "deprecated/zero-0.8/runtime.php"),
     rt.storageRoot,
     SPACE_ID,
     VERSION_ID,
@@ -1306,7 +1306,7 @@ test("connector states and null results survive the Zero run envelopes", () => {
         PHP_BINARY,
         "-r",
         'require $argv[1]; _stattic_zero_send_run_frame($argv[2], "issues", [], ["status" => 200], $argv[3]);',
-        path.join(rt.engineRoot, "runtime/zero.php"),
+        path.join(rt.engineRoot, "deprecated/zero-0.8/runtime.php"),
         op,
         JSON.stringify(value),
       ]);

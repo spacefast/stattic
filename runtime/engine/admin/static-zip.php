@@ -10,16 +10,6 @@ const STATTIC_RUNTIME_STATIC_ZIP_MAX_COMPRESSION_RATIO = 100;
 const STATTIC_RUNTIME_STATIC_ZIP_PIN_TTL_SECONDS = 600;
 const STATTIC_RUNTIME_STATIC_ZIP_SNIFF_BYTES = 512;
 
-function _stattic_runtime_static_zip_problem(string $code, string $message, array $details = []): never
-{
-    _stattic_problem_response(
-        str_contains($code, 'too_large') || str_contains($code, 'exceeded') ? 413 : 422,
-        $code,
-        $message,
-        $details === [] ? [] : ['details' => $details],
-    );
-}
-
 function _stattic_runtime_static_zip_path(string $input): ?string
 {
     if (preg_match('//u', $input) !== 1 || preg_match('/%(?![A-Fa-f0-9]{2})/', $input) === 1) {
@@ -119,7 +109,7 @@ function _stattic_runtime_static_zip_caps(array $claims): array
 function _stattic_runtime_static_zip_preflight(ZipArchive $archive, array $caps): array
 {
     if ($archive->numFiles > SPACEFAST_UPLOAD_MAX_FILES) {
-        _stattic_runtime_static_zip_problem(
+        _stattic_runtime_archive_problem(
             'publish_archive_file_count_exceeded',
             'Inline publish archives support up to ' . SPACEFAST_UPLOAD_MAX_FILES . ' entries.',
             ['file_count' => $archive->numFiles, 'limit' => SPACEFAST_UPLOAD_MAX_FILES],
@@ -134,18 +124,18 @@ function _stattic_runtime_static_zip_preflight(ZipArchive $archive, array $caps)
     for ($index = 0; $index < $archive->numFiles; $index++) {
         $stat = $archive->statIndex($index, ZipArchive::FL_UNCHANGED);
         if (!is_array($stat) || !is_string($stat['name'] ?? null)) {
-            _stattic_runtime_static_zip_problem('invalid_publish_archive', 'Publish zip archive contains unreadable entry metadata.');
+            _stattic_runtime_archive_problem('invalid_publish_archive', 'Publish zip archive contains unreadable entry metadata.');
         }
         $name = $stat['name'];
         $kind = _stattic_runtime_static_zip_entry_kind($archive, $index, $name);
         if ($kind === 'directory') {
             if ((int) ($stat['size'] ?? 0) !== 0) {
-                _stattic_runtime_static_zip_problem('invalid_publish_archive', 'Publish zip archive contains a directory with file bytes.');
+                _stattic_runtime_archive_problem('invalid_publish_archive', 'Publish zip archive contains a directory with file bytes.');
             }
             continue;
         }
         if ($kind !== 'file') {
-            _stattic_runtime_static_zip_problem(
+            _stattic_runtime_archive_problem(
                 'publish_archive_entry_unsupported',
                 'Publish zip archive contains a link or another unsupported entry type.',
                 ['path' => $name],
@@ -153,14 +143,14 @@ function _stattic_runtime_static_zip_preflight(ZipArchive $archive, array $caps)
         }
         $fileCount++;
         if ($fileCount > $caps['max_files']) {
-            _stattic_runtime_static_zip_problem(
+            _stattic_runtime_archive_problem(
                 'publish_archive_file_count_exceeded',
                 'Publish archive contains more files than this plan permits.',
                 ['file_count' => $fileCount, 'limit' => $caps['max_files']],
             );
         }
         if ((int) ($stat['encryption_method'] ?? ZipArchive::EM_NONE) !== ZipArchive::EM_NONE) {
-            _stattic_runtime_static_zip_problem(
+            _stattic_runtime_archive_problem(
                 'publish_archive_entry_unsupported',
                 'Publish zip archive contains an encrypted entry.',
                 ['path' => $name],
@@ -168,7 +158,7 @@ function _stattic_runtime_static_zip_preflight(ZipArchive $archive, array $caps)
         }
         $path = _stattic_runtime_static_zip_path($name);
         if ($path === null) {
-            _stattic_runtime_static_zip_problem(
+            _stattic_runtime_archive_problem(
                 'invalid_publish_path',
                 'Publish archive contains an unsafe file path.',
                 ['path' => $name],
@@ -176,7 +166,7 @@ function _stattic_runtime_static_zip_preflight(ZipArchive $archive, array $caps)
         }
         _stattic_runtime_assert_static_upload_path($path);
         if (isset($allPaths[$path])) {
-            _stattic_runtime_static_zip_problem(
+            _stattic_runtime_archive_problem(
                 'manifest_duplicate_path',
                 'Publish archive contains the same canonical path twice.',
                 ['path' => $path],
@@ -186,10 +176,10 @@ function _stattic_runtime_static_zip_preflight(ZipArchive $archive, array $caps)
         $size = (int) ($stat['size'] ?? -1);
         $compressedSize = (int) ($stat['comp_size'] ?? -1);
         if ($size < 0 || $compressedSize < 0) {
-            _stattic_runtime_static_zip_problem('invalid_publish_archive', 'Publish zip archive contains invalid entry sizes.');
+            _stattic_runtime_archive_problem('invalid_publish_archive', 'Publish zip archive contains invalid entry sizes.');
         }
         if ($size > $caps['max_file_bytes']) {
-            _stattic_runtime_static_zip_problem(
+            _stattic_runtime_archive_problem(
                 'manifest_file_too_large',
                 'Publish archive contains a file larger than this plan permits.',
                 ['path' => $path, 'size' => $size, 'limit' => $caps['max_file_bytes']],
@@ -198,7 +188,7 @@ function _stattic_runtime_static_zip_preflight(ZipArchive $archive, array $caps)
         $expandedBytes += $size;
         $compressedBytes += $compressedSize;
         if ($expandedBytes > $caps['max_total_bytes']) {
-            _stattic_runtime_static_zip_problem(
+            _stattic_runtime_archive_problem(
                 'publish_archive_expanded_size_exceeded',
                 'Publish archive expands beyond this plan limit.',
                 ['total_bytes' => $expandedBytes, 'limit' => $caps['max_total_bytes']],
@@ -210,7 +200,7 @@ function _stattic_runtime_static_zip_preflight(ZipArchive $archive, array $caps)
     }
 
     if ($expandedBytes > 0 && ($compressedBytes <= 0 || $expandedBytes / $compressedBytes > STATTIC_RUNTIME_STATIC_ZIP_MAX_COMPRESSION_RATIO)) {
-        _stattic_runtime_static_zip_problem(
+        _stattic_runtime_archive_problem(
             'publish_archive_compression_ratio_exceeded',
             'Publish archive compression ratio is too high.',
             [
@@ -240,7 +230,7 @@ function _stattic_runtime_static_zip_preflight(ZipArchive $archive, array $caps)
                 // top-level wrapper folder (e.g. `site/installer.php`, `site/.spacefast/storage/...`).
                 _stattic_runtime_assert_static_upload_path($path);
                 if (isset($normalizedPaths[$path])) {
-                    _stattic_runtime_static_zip_problem(
+                    _stattic_runtime_archive_problem(
                         'manifest_duplicate_path',
                         'Publish archive contains the same canonical path twice.',
                         ['path' => $path],
@@ -252,14 +242,14 @@ function _stattic_runtime_static_zip_preflight(ZipArchive $archive, array $caps)
         }
     }
     if (!in_array('index.html', array_column($normalized, 'path'), true)) {
-        _stattic_runtime_static_zip_problem(
+        _stattic_runtime_archive_problem(
             'invalid_publish_archive',
             'Static publish zip archive must contain index.html at its normalized root.',
         );
     }
     $serverBundlePath = _stattic_runtime_static_zip_server_bundle_path($normalized);
     if ($serverBundlePath !== null) {
-        _stattic_runtime_static_zip_problem(
+        _stattic_runtime_archive_problem(
             'build_output_contains_server_bundle',
             'The static archive contains a compiled server bundle.',
             ['path' => $serverBundlePath],
@@ -326,7 +316,7 @@ function _stattic_runtime_static_zip_ingest(
     );
     if (($stagedArchive['ok'] ?? false) !== true) {
         if (($stagedArchive['reason'] ?? null) === 'too_large') {
-            _stattic_runtime_static_zip_problem(
+            _stattic_runtime_archive_problem(
                 'publish_archive_too_large',
                 'Inline publish archives must be 128 MiB or smaller.',
                 ['limit' => STATTIC_RUNTIME_STATIC_ZIP_MAX_COMPRESSED_BYTES],
@@ -339,12 +329,12 @@ function _stattic_runtime_static_zip_ingest(
         if (is_file($archivePath)) unlink($archivePath);
     });
     if ((int) ($stagedArchive['size'] ?? 0) === 0) {
-        _stattic_runtime_static_zip_problem('invalid_publish_archive', 'Publish zip archive cannot be empty.');
+        _stattic_runtime_archive_problem('invalid_publish_archive', 'Publish zip archive cannot be empty.');
     }
 
     $archive = new ZipArchive();
     if ($archive->open($archivePath, ZipArchive::RDONLY) !== true) {
-        _stattic_runtime_static_zip_problem('invalid_publish_archive', 'Publish archive must be a valid zip archive.');
+        _stattic_runtime_archive_problem('invalid_publish_archive', 'Publish archive must be a valid zip archive.');
     }
     $preflight = _stattic_runtime_static_zip_preflight($archive, $caps);
     $manifest = [];
@@ -352,7 +342,7 @@ function _stattic_runtime_static_zip_ingest(
     foreach ($preflight['entries'] as $entry) {
         $stream = $archive->getStreamIndex($entry['index'], ZipArchive::FL_UNCHANGED);
         if (!is_resource($stream)) {
-            _stattic_runtime_static_zip_problem(
+            _stattic_runtime_archive_problem(
                 'invalid_publish_archive',
                 'Publish zip archive entry could not be read.',
                 ['path' => $entry['path']],
@@ -366,7 +356,7 @@ function _stattic_runtime_static_zip_ingest(
         );
         if (($staged['ok'] ?? false) !== true || (int) ($staged['size'] ?? -1) !== $entry['size']) {
             if (is_string($staged['tmp_path'] ?? null) && is_file($staged['tmp_path'])) unlink($staged['tmp_path']);
-            _stattic_runtime_static_zip_problem(
+            _stattic_runtime_archive_problem(
                 'invalid_publish_archive',
                 'Publish zip archive entry size does not match its directory metadata.',
                 ['path' => $entry['path']],

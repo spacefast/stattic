@@ -318,7 +318,7 @@ function _stattic_share_oauth_begin(array $serving, string $host, string $return
     _stattic_share_oauth_set_pending($serving, $host, $pending);
     $verifier = hash_hmac('sha256', 'share-oauth-pkce:' . $state, $key);
     $nonce = hash_hmac('sha256', 'share-oauth-nonce:' . $state, $key);
-    $challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+    $challenge = _stattic_base64url_encode(hash('sha256', $verifier, true));
     // The proof names the page this sign-in returns to, cleaned as it is sent:
     // the verifier compares the two, and it never carries a credential.
     $proof = $deniedResource !== null

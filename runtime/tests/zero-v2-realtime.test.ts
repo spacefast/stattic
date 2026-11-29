@@ -18,7 +18,7 @@ async function php(program: string) {
       "-r",
       `require ${JSON.stringify(ENGINE + "shared/context.php")};
        require ${JSON.stringify(ENGINE + "shared/bootstrap-config.php")};
-       require ${JSON.stringify(ENGINE + "runtime/zero-v2-realtime.php")};
+       require ${JSON.stringify(ENGINE + "deprecated/zero-v2/zero-v2-realtime.php")};
        ${program}`,
     ],
     stdout: "pipe",

@@ -626,7 +626,7 @@ foreach ($steps as $step) {
       }
       $renderScript .= '$posts = ' . var_export($posts, true) . '; $meta = ' . var_export($meta, true) . ';';
       $renderScript .= 'require_once ' . var_export('phar://' . ${JSON.stringify(toolkitPhar)} . '/vendor/autoload.php', true) . ';';
-      $renderScript .= 'require_once ' . var_export(${JSON.stringify(path.join(repoRoot, "runtime/engine/runtime/content-page.php"))}, true) . ';';
+      $renderScript .= 'require_once ' . var_export(${JSON.stringify(path.join(repoRoot, "runtime/engine/deprecated/content/content-page.php"))}, true) . ';';
       $renderScript .= 'define("STATTIC_RUNTIME_THEME_STYLESHEET_URL", "/theme.css"); define("STATTIC_RUNTIME_RESPONSE_ENTRY_BLOB", "b"); define("STATTIC_RUNTIME_RESPONSE_ENTRY_LENGTH", "l");';
       $renderScript .= '$snapshotBytes = ' . var_export(json_encode($snapshot), true) . ';';
       $renderScript .= 'require_once ' . var_export(${JSON.stringify(path.join(repoRoot, "runtime/engine/shared/storage.php"))}, true) . ';';

@@ -236,7 +236,7 @@ impl TrafficRuleIssue {
 /// The caps are the ones the zod contract enforces on the API path, and
 /// JavaScript measures a string in UTF-16 code units. Counting anything else
 /// would accept here what the dashboard rejects, or the reverse.
-fn js_len(text: &str) -> usize {
+pub(crate) fn js_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 

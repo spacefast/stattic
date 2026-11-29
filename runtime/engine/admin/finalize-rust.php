@@ -165,7 +165,7 @@ function _stattic_runtime_finalize_with_rust(
     }
     $session = _stattic_runtime_prepare_retained_blobs($canonicalPrivateRoot, $spaceId, $session);
 
-    require_once __DIR__ . '/../shared/zero-v2.php';
+    require_once __DIR__ . '/../deprecated/zero-v2/zero-v2.php';
     // The control plane owns generation and migration intent; the engine owns
     // baseline selection. Upload-session metadata is never authority.
     require_once __DIR__ . '/../shared/spacepress.php';

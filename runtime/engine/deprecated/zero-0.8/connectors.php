@@ -8,10 +8,6 @@ declare(strict_types=1);
 // `/__spacefast/connectors/<role>`. These keep those versions serving with no
 // republish.
 
-const STATTIC_LEGACY_ZERO_CONNECTOR_PATHS = [
-    ['path' => STATTIC_RUNTIME_NAMESPACE_PATH . '/zero/connectors/', 'match' => 'prefix', 'admit' => '_stattic_legacy_zero_connectors_route', 'visitor' => true, 'tenant' => false, 'stage' => 'entry', 'handler' => 'connectors'],
-];
-
 /** The credential an older finalize wrote into the capsule config; '' when it has none. */
 function _stattic_legacy_zero_connectors_token(string $versionRoot): string
 {
@@ -31,7 +27,7 @@ function _stattic_legacy_zero_connectors_token(string $versionRoot): string
  */
 function _stattic_legacy_zero_connectors_route(string $path): ?array
 {
-    if (preg_match('~\A' . STATTIC_RUNTIME_NAMESPACE_PATH . '/zero/connectors/([a-z][a-zA-Z0-9]{0,63})(?:/(connect|callback|disconnect))?\z~D', $path, $matches) !== 1) {
+    if (preg_match(STATTIC_LEGACY_ZERO_CONNECTORS_PATTERN, $path, $matches) !== 1) {
         return null;
     }
     return isset($matches[2])

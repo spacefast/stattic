@@ -166,7 +166,7 @@ export default defineConfig({ name: 'worker-proof', tables: { records }, users: 
         `INSERT INTO ${prefix(a)}zero__outbox (id, job, input, \`key\`, runAt, createdAt) SELECT id, job, input, \`key\`, runAt, createdAt FROM ${prefix(a)}zero__jobs WHERE job='zero.webhook'`,
       );
       const bootstrap = (space: string) =>
-        `require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/context.php"))};require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/storage.php"))};require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/zero-v2.php"))};_stattic_zero_v2_select(${JSON.stringify(rt.storageRoot)},${JSON.stringify(space)},"ver_worker_live",["zero_generation"=>"v2"]);`;
+        `require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/context.php"))};require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/storage.php"))};require_once ${JSON.stringify(path.join(rt.engineRoot, "deprecated/zero-v2/zero-v2.php"))};_stattic_zero_v2_select(${JSON.stringify(rt.storageRoot)},${JSON.stringify(space)},"ver_worker_live",["zero_generation"=>"v2"]);`;
       // A bound request never spawns core's site-wide cron or takes its lock.
       assert.equal(
         wp(

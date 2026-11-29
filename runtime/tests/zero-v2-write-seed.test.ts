@@ -156,7 +156,7 @@ test(
       await publish("ver_write_second", second, counts({ created: 1, skipped_existing: 1 }));
       assert.equal((await records()).length, 2);
       const current = path.join(versionRoot(rt, space, "ver_write_second"), ".zero-compiled");
-      const bootstrap = `require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/context.php"))};require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/storage.php"))};require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/zero-v2.php"))};_stattic_zero_v2_select(${JSON.stringify(rt.storageRoot)},${JSON.stringify(space)},"ver_write_second",["zero_generation"=>"v2"]);`;
+      const bootstrap = `require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/context.php"))};require_once ${JSON.stringify(path.join(rt.engineRoot, "shared/storage.php"))};require_once ${JSON.stringify(path.join(rt.engineRoot, "deprecated/zero-v2/zero-v2.php"))};_stattic_zero_v2_select(${JSON.stringify(rt.storageRoot)},${JSON.stringify(space)},"ver_write_second",["zero_generation"=>"v2"]);`;
       assert.ok(first[0]);
       wp(
         `--exec=${bootstrap}`,

@@ -113,11 +113,6 @@ function _stattic_zero_v2_users_enabled(string $privateRoot, string $spaceId): b
     return (_stattic_zero_v2_space_overlay($privateRoot, $spaceId)['users']['enabled'] ?? false) === true;
 }
 
-function _stattic_zero_v2_space_generation(string $privateRoot, string $spaceId): string
-{
-    return _stattic_zero_generation(_stattic_zero_v2_space_overlay($privateRoot, $spaceId));
-}
-
 function _stattic_zero_v2_mount(): void
 {
     $root = $GLOBALS['SPACEFAST_ZERO_V2_ROOT'] ?? null;

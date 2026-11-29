@@ -42,15 +42,36 @@ const STATTIC_CONNECTORS_RESPONSE_HEADERS = [
     STATTIC_EDGE_CACHE_HEADER => 'no-cache',
 ];
 // Upstream headers a page may read from an HTTP tool: pagination, caching and
-// rate limits only. Mirrors apps/control-plane/src/connectors/response-headers.ts;
-// anything else (`set-cookie`, `x-account-id`, echoed credentials) never reaches a viewer.
+// rate limits only. Anything else (`set-cookie`, `x-account-id`, echoed
+// credentials) never reaches a viewer.
+// BEGIN GENERATED connector response headers — DO NOT EDIT
+// Source: packages/common/src/contracts/connectors.ts.
+// Regenerate: bun --filter @spacefast/control-plane runtime:codegen-policy
 const STATTIC_CONNECTORS_SAFE_UPSTREAM_HEADERS = [
-    'age', 'cache-control', 'content-type', 'date', 'etag', 'last-modified', 'link',
-    'ratelimit-limit', 'ratelimit-policy', 'ratelimit-remaining', 'ratelimit-reset',
-    'retry-after', 'vary', 'x-next-cursor', 'x-page', 'x-per-page',
-    'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset',
-    'x-ratelimit-resource', 'x-ratelimit-used', 'x-total-count',
+    'age',
+    'cache-control',
+    'content-type',
+    'date',
+    'etag',
+    'last-modified',
+    'link',
+    'ratelimit-limit',
+    'ratelimit-policy',
+    'ratelimit-remaining',
+    'ratelimit-reset',
+    'retry-after',
+    'vary',
+    'x-next-cursor',
+    'x-page',
+    'x-per-page',
+    'x-ratelimit-limit',
+    'x-ratelimit-remaining',
+    'x-ratelimit-reset',
+    'x-ratelimit-resource',
+    'x-ratelimit-used',
+    'x-total-count',
 ];
+// END GENERATED connector response headers
 
 function _stattic_connectors_refuse(int $status, string $code, string $message): never
 {

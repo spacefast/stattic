@@ -266,6 +266,24 @@ const STATTIC_ZERO_AUTH_CONTROL_ROUTES = [
     '__spacefast/zero/auth/sign-out' => ['operation' => 'auth_sign_out', 'methods' => ['GET', 'HEAD']],
 ];
 
+// The namespace is private-by-default: a Zero control route missing from this
+// table silently 403s at the front door (init.php). The front door reads it
+// from here so static, Worker and SpacePress requests never load
+// `engine/deprecated/`.
+const STATTIC_ZERO_CONTROL_ROUTES = [
+    '__zero/config' => ['operation' => 'config', 'methods' => ['GET', 'HEAD']],
+    '__zero/run' => ['operation' => 'run', 'methods' => ['POST']],
+    '__zero/realtime/events' => ['operation' => 'realtime_events', 'methods' => ['GET', 'HEAD']],
+    '__spacefast/zero/config' => ['operation' => 'config', 'methods' => ['GET', 'HEAD']],
+    '__spacefast/zero/run' => ['operation' => 'run', 'methods' => ['POST']],
+    '__spacefast/zero/realtime/events' => ['operation' => 'realtime_events', 'methods' => ['GET', 'HEAD']],
+    ...STATTIC_ZERO_AUTH_CONTROL_ROUTES,
+];
+
+// Zero 0.8 visitor account routes, `/__spacefast/zero/connectors/<role>[/op]`:
+// an alias of the connector routes (deprecated/zero-0.8/connectors.php).
+const STATTIC_LEGACY_ZERO_CONNECTORS_PATTERN = '~\A' . STATTIC_RUNTIME_NAMESPACE_PATH . '/zero/connectors/([a-z][a-zA-Z0-9]{0,63})(?:/(connect|callback|disconnect))?\z~D';
+
 // First's own namespace. Reserved ahead of its handlers: until a First release
 // serves routes here, every path under it refuses like an unknown `/__zero/*`.
 const STATTIC_FIRST_NAMESPACE_PATH = '/__first';

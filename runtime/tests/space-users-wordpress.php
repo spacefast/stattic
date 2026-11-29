@@ -18,7 +18,7 @@ Identity::$db->transaction(static fn () => Identity::$accounts->claim($uid, "sec
 $login = Identity::$sessions->create($uid);
 $_COOKIE['sfi_session'] = $login['secret'];
 $subject = spacefast_space_users_subject($uid);
-require_once dirname(__DIR__) . '/engine/runtime/zero.php';
+require_once dirname(__DIR__) . '/engine/deprecated/zero-0.8/runtime.php';
 require_once dirname(__DIR__) . '/engine/runtime/space-users.php';
 $verify = static fn () => _stattic_space_users_verify_session(
     $GLOBALS['SPACEFAST_CONTENT_PRIVATE_ROOT'], $GLOBALS['SPACEFAST_CONTENT_SPACE_ID'], 'localhost:18280',

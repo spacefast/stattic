@@ -63,7 +63,7 @@ function wp_footer() { echo '<footer>WordPress footer</footer>'; }
     router,
     `<?php
 require_once ${JSON.stringify(path.resolve(import.meta.dir, "../engine/shared/storage.php"))};
-require_once ${JSON.stringify(path.resolve(import.meta.dir, "../engine/runtime/content-page.php"))};
+require_once ${JSON.stringify(path.resolve(import.meta.dir, "../engine/deprecated/content/content-page.php"))};
 $snapshotBytes = ${JSON.stringify(seed)};
 $context = ['private_root' => ${JSON.stringify(privateRoot)}, 'space_id' => 'spc_document', 'version_id' => 'ver_document', 'serving' => ['immutable' => isset($_GET['immutable']), 'sdk' => isset($_GET['disabled']) ? null : ['config' => ['tracker' => ['src' => '/__spacefast/t.js', 'endpoint' => 'https://beacon.test', 'key' => 'pk']]], 'inject' => ['bodyEnd' => [${JSON.stringify(baked)}]]]];
 $context['version_dir'] = '/version'; $context['root'] = [];

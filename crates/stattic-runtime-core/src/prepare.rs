@@ -8,7 +8,6 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;
@@ -324,7 +323,7 @@ pub fn resolve_dependency_digest(scopes: &[VariableScope], dependency: &str) -> 
         let value = channel
             .and_then(|channel| variable.channel_values.get(channel))
             .or(variable.value.as_ref())?;
-        return Some(sha256(value));
+        return Some(crate::finalize::sha256(value.as_bytes()));
     }
     None
 }
@@ -667,7 +666,7 @@ fn resolve_variable<'a>(
             .unwrap_or_else(|| name.to_string());
         sink.dependencies
             .entry(dependency)
-            .or_insert_with(|| sha256(value));
+            .or_insert_with(|| crate::finalize::sha256(value.as_bytes()));
         return Some(value);
     }
     sink.diagnostics.push(variable_diagnostic(
@@ -801,10 +800,6 @@ pub(crate) fn variable_pattern() -> &'static Regex {
         Regex::new(r"\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
             .expect("variable reference regex compiles")
     })
-}
-
-fn sha256(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 
 fn invalid_format(operation: &str, actual: &str) -> AnalyzeOutput {

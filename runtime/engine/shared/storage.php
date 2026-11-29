@@ -341,50 +341,6 @@ function _stattic_marker_stamp(string $markerPath, int $at): void
     touch($markerPath, $at);
 }
 
-// Concurrent callers racing a stale marker may both run: every throttled job
-// must be idempotent.
-function _stattic_marker_throttle(string $markerPath, int $intervalSeconds, ?int $now = null): bool
-{
-    $now ??= time();
-    if (!_stattic_marker_due($markerPath, $intervalSeconds, $now)) {
-        return false;
-    }
-    _stattic_marker_stamp($markerPath, $now);
-    return true;
-}
-
-// ADVANCE_ALWAYS stamps before running. ADVANCE_ON_COMPLETE stamps only when
-// $sweep reports a whole pass, at the time that pass FINISHED.
-const STATTIC_SWEEP_ADVANCE_ALWAYS = 'always';
-const STATTIC_SWEEP_ADVANCE_ON_COMPLETE = 'complete';
-
-function _stattic_sweep_throttled(
-    string $markerPath,
-    int $intervalSeconds,
-    callable $sweep,
-    string $advance = STATTIC_SWEEP_ADVANCE_ALWAYS,
-    ?int $now = null,
-    ?callable $clock = null
-): bool {
-    $now ??= time();
-    if ($advance === STATTIC_SWEEP_ADVANCE_ALWAYS) {
-        if (!_stattic_marker_throttle($markerPath, $intervalSeconds, $now)) {
-            return false;
-        }
-        $sweep();
-        return true;
-    }
-    if (!_stattic_marker_due($markerPath, $intervalSeconds, $now)) {
-        return false;
-    }
-    if ($sweep() !== true) {
-        return false;
-    }
-    $clock ??= static fn (): int => time();
-    _stattic_marker_stamp($markerPath, max($now, (int) $clock()));
-    return true;
-}
-
 // THE atomic private-write primitive: every private-root write goes through it,
 // do not open-code the tmp+rename idiom at call sites.
 function _stattic_runtime_write_private_string(string $path, string $content, bool $throwOnFailure = false): void
@@ -1518,38 +1474,6 @@ function _stattic_runtime_assert_private_path(string $path): void
     if ($candidate === null || !_stattic_runtime_path_is_inside($candidate, $root)) {
         _stattic_problem_response(500, 'runtime_path_escape', 'Runtime path escaped private storage.');
     }
-}
-
-// Fail closed per entry: a symlink inside the tree that resolves outside
-// private storage is skipped and never reaches the caller. The private root is
-// resolved once; it cannot change between entries of one walk.
-function _stattic_runtime_walk_private_files(string $root): Generator
-{
-    if (!is_dir($root)) {
-        return;
-    }
-    $realRoot = _stattic_runtime_real_private_root($root);
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::LEAVES_ONLY
-    );
-    foreach ($iterator as $file) {
-        if (!$file instanceof SplFileInfo || !$file->isFile()) {
-            continue;
-        }
-        $real = $file->getRealPath();
-        if (!is_string($real) || !_stattic_runtime_path_is_inside(str_replace('\\', '/', $real), $realRoot)) {
-            continue;
-        }
-        yield $real;
-    }
-}
-
-// Purely lexical: no realpath, no private-root anchoring. The caller must have
-// already validated the root.
-function _stattic_runtime_relative_to(string $root, string $path): string
-{
-    return ltrim(substr(str_replace('\\', '/', $path), strlen(rtrim(str_replace('\\', '/', $root), '/'))), '/');
 }
 
 function _stattic_runtime_real_private_root(string $path): string

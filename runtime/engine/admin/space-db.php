@@ -356,7 +356,7 @@ function _stattic_space_db_rows_delete_route(string $privateRoot, string $spaceI
 /**
  * Bind the box's database and name the Space's WordPress table prefixes: the
  * site's own `$table_prefix`, and the Space's Zero v2 binding (the formula
- * shared/zero-v2-scope.php binds WordPress to).
+ * deprecated/zero-v2/zero-v2-scope.php binds WordPress to).
  *
  * @return array{prefixes:list<string>, zeroV2:string}
  */

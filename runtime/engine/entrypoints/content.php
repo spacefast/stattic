@@ -203,7 +203,7 @@ if (!defined('DISALLOW_FILE_MODS')) {
 // Space Users management on a Zero v2 Space reads and writes the Space's own
 // tables: bind its current version first, as the REST door and the worker do.
 // Every other content operation keeps the content kernel on the site tables.
-require_once $engineRoot . '/shared/zero-v2.php';
+require_once $engineRoot . '/deprecated/zero-v2/zero-v2.php';
 $zeroUsers = ($request['operation'] ?? null) === 'rest.request' && is_string($request['path'] ?? null)
     && preg_match('#\A/wp-abilities/v1/abilities/zero/wp-users-(?:account-list|account-get|sessions-list|sessions-revoke|suspend|deletion-complete)/run(?:\?|\z)#', $request['path']) === 1;
 $zeroOverlay = _stattic_zero_v2_space_overlay($privateRoot, $spaceId);

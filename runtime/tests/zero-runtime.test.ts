@@ -2263,7 +2263,7 @@ test("declared Zero pages serve the shell while unknown paths use the normal 404
     Bun.which("php") ?? "/usr/bin/php",
     "-r",
     `require $argv[1]; $paths = json_decode($argv[3], true); echo json_encode(array_map(fn($path) => _stattic_page_resolve($argv[2], $path), $paths));`,
-    path.resolve(import.meta.dir, "../engine/runtime/zero.php"),
+    path.resolve(import.meta.dir, "../engine/deprecated/zero-0.8/runtime.php"),
     versionRoot(rt, "spc_zero_pages", "ver_zero_pages"),
     JSON.stringify([
       "/issues/new",

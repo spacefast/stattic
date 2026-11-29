@@ -20,7 +20,7 @@ declare(strict_types=1);
 // - what the control plane may ask: the bridge runs named abilities only, and
 //   `spacefast/runtime-report` answers the service identity alone.
 //
-// Table bindings stay in shared/zero-v2-scope.php. Background work is stock
+// Table bindings stay in deprecated/zero-v2/zero-v2-scope.php. Background work is stock
 // WP-Cron and Action Scheduler; this plugin schedules nothing.
 
 require_once __DIR__ . '/../shared/wordpress-scope.php';

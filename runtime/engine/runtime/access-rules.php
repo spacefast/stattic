@@ -1680,8 +1680,12 @@ function _stattic_grant_valid(mixed $grant): bool
     return true;
 }
 
-// Must match packages/common's runtime contract.
+// BEGIN GENERATED authorization limits — DO NOT EDIT
+// Source: packages/common/src/contracts/runtime-api.ts.
+// Regenerate: bun --filter @spacefast/control-plane runtime:codegen-policy
 const STATTIC_AUTHORIZATION_GRANT_LIMIT = 1024;
+const STATTIC_AUTHORIZATION_ENDED_SESSION_LIMIT = 1024;
+// END GENERATED authorization limits
 const STATTIC_AUTHORIZATION_COMPILED_VERSION = 5;
 
 // The segment list the matcher runs against: runs of '**' collapse ('**/**' ==
@@ -2036,9 +2040,6 @@ function _stattic_ended_session_ids(mixed $value): ?array
     }
     return $ids;
 }
-
-// RUNTIME_AUTHORIZATION_ENDED_SESSION_LIMIT in packages/common/src/contracts/runtime-api.ts.
-const STATTIC_AUTHORIZATION_ENDED_SESSION_LIMIT = 1024;
 
 function _stattic_compile_authorization_projection(mixed $value): ?array
 {
@@ -6215,7 +6216,7 @@ function _stattic_access_identity_comments(?array $identity): ?array
     ];
 }
 
-// The seam runtime/zero.php, runtime/serve.php and runtime/spacefast-sdk.php
+// The seam deprecated/zero-0.8/runtime.php, runtime/serve.php and runtime/spacefast-sdk.php
 // resolve a cookie identity through.
 function _stattic_verify_cookie_identity(array $serving, string $requestHost): ?array
 {

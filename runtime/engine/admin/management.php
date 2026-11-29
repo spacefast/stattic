@@ -22,7 +22,7 @@ require_once __DIR__ . '/upload.php';
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/jobs.php';
 require_once __DIR__ . '/retention.php';
-require_once __DIR__ . '/zero-db.php';
+require_once __DIR__ . '/../deprecated/zero-0.8/database-admin.php';
 require_once __DIR__ . '/space-db.php';
 require_once __DIR__ . '/storage.php';
 require_once __DIR__ . '/build-source.php';
@@ -465,7 +465,7 @@ function _stattic_runtime_finalize_version(string $privateRoot, string $spaceId,
         _stattic_runtime_generated_files($privateRoot, $spaceId, $body['generated_files'] ?? null),
     );
     _stattic_runtime_publish_session_require_complete($session);
-    require_once __DIR__ . '/../shared/zero-v2.php';
+    require_once __DIR__ . '/../deprecated/zero-v2/zero-v2.php';
     $functionsFinalize = is_array($body['functions'] ?? null) ? $body['functions'] : null;
     // A version finalized without activating production is a preview: its D1
     // migrations run on its own scope. Promotion migrates the live scope.
@@ -482,7 +482,7 @@ function _stattic_runtime_finalize_version(string $privateRoot, string $spaceId,
         $finalized = _stattic_runtime_finalize_with_rust($privateRoot, $spaceId, $versionId, $uploadId, $session, $body);
         try {
             _stattic_zero_v2_write_variables($privateRoot, $spaceId, $versionId, $body['zero_v2']['variableValues'] ?? [], $body['zero_v2']['previewVariableValues'] ?? null);
-            require_once __DIR__ . '/../runtime/zero-v2-realtime.php';
+            require_once __DIR__ . '/../deprecated/zero-v2/zero-v2-realtime.php';
             _stattic_zero_v2_write_realtime($privateRoot, $spaceId, $versionId, $body['zero_v2']['realtime'] ?? null);
             require_once __DIR__ . '/../shared/spacepress.php';
             $compiled = _stattic_spacepress_version_root(_stattic_version_root($privateRoot, $spaceId, $versionId));
@@ -603,7 +603,7 @@ function _stattic_runtime_activation_route_name(array $activation): string
  */
 function _stattic_runtime_finalize_ready_response(string $privateRoot, string $spaceId, string $versionId, string $versionRoot, ?string $activationEventId = null, ?array $metadata = null, ?array $purge = null, ?array $telemetry = null): never
 {
-    require_once __DIR__ . '/../shared/zero-v2.php';
+    require_once __DIR__ . '/../deprecated/zero-v2/zero-v2.php';
     $metadata ??= _stattic_runtime_read_json($versionRoot . '/metadata.json');
     require_once __DIR__ . '/../shared/spacepress-preview.php';
     // A SpacePress version published as a preview is servable once finalized:
@@ -1450,7 +1450,7 @@ function _stattic_runtime_route_updated_event(string $spaceId, string $routeName
  */
 function _stattic_runtime_spacepress_promote_initialize(string $privateRoot, string $spaceId, string $versionId, array $body): void
 {
-    require_once __DIR__ . '/../shared/zero-v2.php';
+    require_once __DIR__ . '/../deprecated/zero-v2/zero-v2.php';
     require_once __DIR__ . '/../shared/spacepress.php';
     require_once __DIR__ . '/../shared/lock.php';
     $values = is_array($body['zero_v2'] ?? null) && array_key_exists('variableValues', $body['zero_v2']) ? $body['zero_v2']['variableValues'] : null;
@@ -1542,7 +1542,7 @@ function _stattic_runtime_write_route_pointer(string $privateRoot, string $space
     $configDigest = is_string($body['config_digest'] ?? null) && $body['config_digest'] !== ''
         ? $body['config_digest']
         : null;
-    require_once __DIR__ . '/../shared/zero-v2.php';
+    require_once __DIR__ . '/../deprecated/zero-v2/zero-v2.php';
     require_once __DIR__ . '/../shared/spacepress-preview.php';
     $versionRoot = _stattic_version_root($privateRoot, $spaceId, $versionId);
     $spacepressRoot = _stattic_spacepress_version_root($versionRoot);

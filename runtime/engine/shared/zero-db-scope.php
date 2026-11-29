@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 /**
- * Mirror of `apps/control-plane/src/zero/db-scope.ts`. The formula is baked into
+ * Mirror of `apps/control-plane/src/deprecated/zero-0.8/db-scope.ts`. The formula is baked into
  * the capsule's own DDL: changing it is a data migration, not an edit.
  */
 function _stattic_zero_db_expected_physical_name(string $spaceId, string $tableName): string

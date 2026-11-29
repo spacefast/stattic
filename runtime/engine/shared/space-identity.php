@@ -33,11 +33,6 @@ const STATTIC_SPACE_IDENTITY_TOKEN_SKEW_SECONDS = 60;
 const STATTIC_SPACE_IDENTITY_RETRY_SECONDS = 30;
 const STATTIC_SPACE_IDENTITY_ASSERTION_SECONDS = 60;
 
-function _stattic_space_identity_root(string $privateRoot, string $spaceId): string
-{
-    return _stattic_space_root($privateRoot, $spaceId) . '/identity';
-}
-
 function _stattic_space_identity_key_valid(mixed $key): bool
 {
     return is_array($key)

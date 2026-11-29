@@ -12,7 +12,6 @@ import {
   referralChipScript,
 } from "../../apps/control-plane/src/tags/platform-tags.ts";
 import { canonicalPagePath, commentRoomKey } from "../../packages/collab-sdk/src/core.ts";
-import { ICON_PATHS } from "../../packages/collab-sdk/src/theme/icons.ts";
 import { SPACEFAST_MARK_PATH } from "../../packages/common/src/brand-assets.ts";
 import { collabManifestSchema } from "../../packages/common/src/contracts/collab-manifest.ts";
 import type { RouteInjectionPlan } from "../../packages/common/src/contracts/injection.ts";
@@ -114,7 +113,7 @@ function runSdk(
     host?: string;
     pathname?: string;
     storedPlacement?: string;
-    background?: string;
+    background?: [number, number, number];
     cookie?: string;
     cookieThrows?: boolean;
     secondTagCookie?: string;
@@ -135,6 +134,7 @@ function runSdk(
     },
     CustomEvent,
   };
+  const background = options.background && `rgb(${options.background.join(", ")})`;
   const fakeDocument = {
     get cookie(): string {
       // A sandboxed frame throws on reading document.cookie.
@@ -146,7 +146,20 @@ function runSdk(
         body.push(node);
       },
     },
-    createElement: (tagName: string): FakeElement => {
+    documentElement: {},
+    createElement: (tagName: string) => {
+      if (tagName === "canvas") {
+        let color: [number, number, number] = [255, 255, 255];
+        return {
+          getContext: () => ({
+            fillStyle: "",
+            fillRect() {
+              if (options.background && this.fillStyle === background) color = options.background;
+            },
+            getImageData: () => ({ data: color }),
+          }),
+        };
+      }
       const element: FakeElement = {
         async: false,
         attributes: {},
@@ -196,9 +209,7 @@ function runSdk(
       900,
       (element: typeof fakeDocument.body) => ({
         backgroundColor:
-          element === fakeDocument.body && options.background
-            ? options.background
-            : "rgba(0, 0, 0, 0)",
+          element === fakeDocument.body && background ? background : "rgba(0, 0, 0, 0)",
       }),
     );
   runOnce();
@@ -1019,17 +1030,16 @@ test("same-host Spacefast SDK route restores the in-page Comments module", async
   expect(placeholderOrb?.id).toBe("sf-collab-boot-orb");
   expect(placeholderOrb?.style.cssText).toContain("position:fixed");
   expect(placeholderOrb?.style.cssText).toContain("z-index:2147483000");
-  expect(placeholderOrb?.style.cssText).toContain("width:44px");
+  expect(placeholderOrb?.style.cssText).toContain("width:40px");
   expect(placeholderOrb?.style.cssText).toContain("left:16px");
-  expect(placeholderOrb?.style.cssText).toContain("top:275px");
-  expect(placeholderOrb?.style.cssText).toContain("background:#1d1d22");
-  expect(placeholderOrb?.style.cssText).not.toContain("#4f46e5");
-  expect(placeholderOrb?.innerHTML).toContain("sf-boot-pulse");
-  expect(placeholderOrb?.innerHTML).toContain(ICON_PATHS.comment);
-  expect(placeholderOrb?.innerHTML).toContain('stroke="#ffffff"');
-  const onDark = runSdk(body, { storedPlacement, background: "rgb(20, 18, 16)" }).body[0];
-  expect(onDark?.style.cssText).toContain("background:#f4f4f6");
-  expect(onDark?.innerHTML).toContain('stroke="#16161b"');
+  expect(placeholderOrb?.style.cssText).toContain("top:277px");
+  expect(placeholderOrb?.style.cssText).toContain("background:#141414");
+  expect(placeholderOrb?.style.cssText).toContain("color:#fff");
+  expect(placeholderOrb?.innerHTML).not.toContain("animation");
+  expect(placeholderOrb?.innerHTML).toContain('stroke="currentColor"');
+  const onDark = runSdk(body, { storedPlacement, background: [20, 18, 16] }).body[0];
+  expect(onDark?.style.cssText).toContain("background:#fff");
+  expect(onDark?.style.cssText).toContain("color:#141414");
 
   run.head[1]?.onerror?.();
   expect(run.body).toHaveLength(0);
@@ -1230,7 +1240,7 @@ test("same-host Spacefast SDK route restores the in-page Comments module", async
   const hostileRun = runSdk(await hostileSdk.text(), { host: "hostile-accent.site.test" });
   const hostileOrb = hostileRun.body[0];
   expect(hostileOrb?.id).toBe("sf-collab-boot-orb");
-  expect(hostileOrb?.style.cssText).toContain("background:#1d1d22");
+  expect(hostileOrb?.style.cssText).toContain("background:#141414");
   for (const painted of [hostileOrb?.style.cssText, hostileOrb?.innerHTML]) {
     expect(painted).not.toContain("<img");
     expect(painted).not.toContain("onerror");

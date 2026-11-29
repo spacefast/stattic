@@ -19,7 +19,7 @@ import {
   RUNTIME_SPACE_CLIENT_PATH,
   RUNTIME_SPACE_CLIENT_TYPES_PATH,
 } from "../../packages/common/src/utils/runtime-paths.ts";
-import { buildCdnModules } from "../../packages/space-client/scripts/browser.mjs";
+import { buildCdnClient } from "../../packages/space-client/scripts/browser.mjs";
 import {
   deploy,
   get,
@@ -279,7 +279,7 @@ test("the public Space client re-exports Cast's client, and that module is execu
   // (packages/collab-sdk/scripts/build.mjs), never read from a local build.
   const root = mkdtempSync(path.join(os.tmpdir(), "spacefast-client-http-"));
   try {
-    await buildCdnModules({ outdir: root });
+    await buildCdnClient({ outdir: root });
     writeFileSync(
       path.join(root, "shim.mjs"),
       body.replace("https://cast.example.test/sdk/v1/client.js", "./client.js"),

@@ -1,7 +1,7 @@
 {
-  "revision": "8c2406ff357abd43cc62c8260a5e8f334beeb52f",
+  "revision": "07302962fa5a60e6eb320faa114da3722a6cf836",
   "sourceHash": "731a55a6fcb4bfb01d999ad25ee9d5a94f6ead74337560fc362c9cc86254cc96",
-  "manifestSha256": "83f15e42d8b995a9cc0596d0778b73bdaa3e645fb8623c3b375e6ecb9a4e0c6c",
+  "manifestSha256": "dd925d6f6fac583179e78e9d7626bd91b9e451dc4c73cede0684ff558b8ce064",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "4eaf80e1f40b86f279e628a603d172292d7999e0535eb6fd0d33334a0fb78b69"
+      "sha256": "66917b4a8e9011dcfc05b9c5e0ed42281cabab3a1a39792ed43ad901e7aa4bbd"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "f5299dcf6604f5c647ba61678a7e635e1b46d537d610252572ead6504abcb09a"
+      "sha256": "ff10fd176bdc53dbe32bc6dcbbc71d5450b4aa559f13c84e35fa95a3cf41f309"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -29777,7 +29777,7 @@
     },
     {
       "path": "runtime/browser-specs/sign-in-flow-fixture-main.ts",
-      "sha256": "babd7dcb1be0f95dfc1dae9d95b65b53ace4a3b3b33fb3429317b53b85cfa1bc"
+      "sha256": "180f56c888b407d3e2a9a2208a89615520d3dd1b99d2fd38071eff72347bfc64"
     },
     {
       "path": "runtime/browser-specs/sign-in-flow-fixture.ts",
@@ -30641,7 +30641,7 @@
     },
     {
       "path": "runtime/tests/connectors.test.ts",
-      "sha256": "df83571a26fcdf446607b0cef7331a0c874467824063b8c350f29e34dd4481e6"
+      "sha256": "7f1553ac086c74bd992378f3c87ab467129ffdd167985500c3c47d964a62be35"
     },
     {
       "path": "runtime/tests/content-access.test.ts",

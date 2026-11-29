@@ -108,7 +108,7 @@ export async function main(): Promise<void> {
     { verifyCollaborationBearer },
     { parseCommentRoomKey },
     { subscribeInternal },
-    { buildCdnModules },
+    { buildCdnBar, buildCdnClient },
     { buildCollabOverlay },
     harness,
   ] = await Promise.all([
@@ -334,7 +334,8 @@ export async function main(): Promise<void> {
     // matching Cast's own build.
     castSdkDirectory = mkdtempSync(path.join(tmpdir(), "sign-in-flow-cast-sdk-"));
     await Promise.all([
-      buildCdnModules({ outdir: castSdkDirectory }),
+      buildCdnBar({ outdir: castSdkDirectory }),
+      buildCdnClient({ outdir: castSdkDirectory }),
       buildCollabOverlay({ outdir: castSdkDirectory }),
     ]);
 

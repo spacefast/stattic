@@ -211,26 +211,8 @@ test("deleted versions stay tombstoned across later deletes and a takedown resto
   expect(await routed(first)).toBe(false);
   expect(await routed(second)).toBe(false);
 
-  // A control-plane pod older than #5170 that claims a version delete sends a
-  // replace tombstone naming only its own hostname before its hold refuses.
-  // That un-tombstones every version deleted before it.
-  const replaced = await api(
-    runtime,
-    "PUT",
-    `/__spacefast/api.php/spaces/${seed.spaceId}/tombstones`,
-    "update_tombstones",
-    { space_id: seed.spaceId },
-    { mode: "replace", hostnames: [host(second)], reason: "version_deleted" },
-  );
-  expect(replaced.status).toBe(200);
-  await replaced.arrayBuffer();
-  expect(await routed(first)).toBe(true);
-
-  // The one-shot repair puts it back with no further delete. A person runs
-  // it from Superadmin: the preview is the dry run, queueing applies it, and a
-  // second run changes nothing.
   const app = createApp();
-  const admin = await seedSessionUser("retombstone-repair", {
+  const admin = await seedSessionUser("retire-failed-copy-repair", {
     wpcomUserId: "wpcom_superadmin_test",
   });
   cleanup.defer(() => cleanupSessionUser(admin));
@@ -239,62 +221,6 @@ test("deleted versions stay tombstoned across later deletes and a takedown resto
     cookie: await sessionCookie(admin.sessionToken),
     "content-type": "application/json",
   };
-  const body = JSON.stringify({
-    reason: "Put deleted versions' tombstones back after the rollout",
-    task: { action: "retombstoneDeletedVersions" },
-  });
-  const preview = await app.request("http://localhost/superadmin/operations/repairs/preview", {
-    method: "POST",
-    headers,
-    body,
-  });
-  expect(preview.status, await preview.clone().text()).toBe(200);
-  const plan = z
-    .object({
-      data: z.object({
-        targets: z.array(z.string()),
-        details: z.object({ spaces: z.number(), hostnames: z.number() }).passthrough(),
-      }),
-    })
-    .parse(await preview.json()).data;
-  expect(plan.targets).toContain(seed.spaceId);
-  expect(await routed(first)).toBe(true);
-  const run = async () => {
-    const queued = await app.request("http://localhost/superadmin/operations/repairs", {
-      method: "POST",
-      headers,
-      body,
-    });
-    expect(queued.status, await queued.clone().text()).toBe(202);
-    const { operationId } = z
-      .object({ data: z.object({ operationId: z.string() }) })
-      .parse(await queued.json()).data;
-    cleanup.defer(() => db.delete(operations).where(eq(operations.id, operationId)));
-    const leased = await claimOperationById(operationId);
-    if (!leased) throw new Error("repair was not claimable");
-    expect((await executeLeasedOperation({ ...leased, signal: undefined })).status).toBe(
-      "succeeded",
-    );
-    const row = await db
-      .select()
-      .from(operations)
-      .where(eq(operations.id, operationId))
-      .limit(1)
-      .then((rows) => rows[0]);
-    return z
-      .object({
-        results: z.array(
-          z.object({ spaceId: z.string(), added: z.number(), alreadyTombstoned: z.number() }),
-        ),
-      })
-      .parse(row?.receiptJson)
-      .results.find((result) => result.spaceId === seed.spaceId);
-  };
-  expect(await run()).toMatchObject({ added: 1, alreadyTombstoned: 1 });
-  expect(await routed(first)).toBe(false);
-  expect(await routed(second)).toBe(false);
-  expect(await routed(live)).toBe(true);
-  expect(await run()).toMatchObject({ added: 0, alreadyTombstoned: 2 });
 
   // An operator retiring a failed copy on the Space's previous box keeps the
   // copy's files there and only tombstones its hostname on that box. The

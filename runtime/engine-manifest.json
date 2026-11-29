@@ -40,7 +40,6 @@
     "engine/entrypoints/management.php",
     "engine/entrypoints/upload.php",
     "engine/init.php",
-    "engine/runtime/access-legacy-account-flow.php",
     "engine/runtime/access-legacy-compat.php",
     "engine/runtime/access-legacy-redeem.php",
     "engine/runtime/access-rules.php",

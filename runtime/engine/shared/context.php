@@ -207,8 +207,9 @@ const STATTIC_ACCESS_QUERY_TOKEN_FRAME_SESSION_PREFIX = 'sff_';
 const STATTIC_ACCESS_IN_PREFIX = STATTIC_RUNTIME_NAMESPACE_PATH . '/in/';
 // Where a control plane older than `runtime.access.in.v1` sends the same
 // handoff (`?sf_token=<handoff>&return=<path>`). An old control-plane image can
-// still reach a new engine during a deploy, so this stays a thin alias of the
-// handoff half of `/__spacefast/in/`. See compat/old-engine.ts S12.
+// still reach a new engine during a deploy, and the current one sends a handoff
+// too long for an engine without short links here, so this stays a thin alias
+// of the handoff half of `/__spacefast/in/`.
 const STATTIC_ACCESS_LEGACY_REDEEM_PATH = '/__sf/redeem';
 // The six canonical Space-host paths: `/__spacefast/sign-in`, `/callback`,
 // `/unlock`, `/session`, `/sdk.js`, and the `/__` share-link trampoline (the
@@ -1928,6 +1929,11 @@ function _stattic_leaving_return(string $page, bool $continuation = true): strin
     }
     if (_stattic_control_path_row($canonical) === null) {
         return _stattic_return_page($safe);
+    }
+    // Space Users native sign-in/link completion carries its state in its own
+    // host-only cookie (`sfi_native_start`), with no query params of its own.
+    if ($continuation && $canonical === '/__zero/auth/native') {
+        return '/__zero/auth/native';
     }
     $carried = $continuation ? _stattic_continuation_field($canonical) : null;
     if ($carried === null) {

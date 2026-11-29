@@ -732,7 +732,6 @@ function anonCommentsConfig(commentsEnabled: boolean): Record<string, unknown> {
     accessPage: {
       displayName: "Anon storage",
       accountUrl: null,
-      connections: [],
       exchange: {
         passwordUrl: "http://127.0.0.1:1/acquire/password",
         tokenUrl: "http://127.0.0.1:1/acquire/token",

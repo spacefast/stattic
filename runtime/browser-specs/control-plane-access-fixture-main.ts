@@ -25,9 +25,10 @@ export async function main(): Promise<void> {
     { env },
     { db },
     { authMembers },
-    { domains, spaces },
+    { domains, runtimeBoxes, runtimeReleases, spaces },
     { accessRequests },
     { createId },
+    { buildRuntimeComponentInventory },
     { ensureSpaceDefaultHostname },
     { runtimeRouteConfigForSpace },
     { runtimeRouteIntentForSpace },
@@ -45,6 +46,7 @@ export async function main(): Promise<void> {
     import("../../apps/control-plane/src/db/schema/core.ts"),
     import("../../apps/control-plane/src/db/schema/policy.ts"),
     import("../../apps/control-plane/src/lib/ids.ts"),
+    import("../../apps/control-plane/src/runtime/component-lock.ts"),
     import("../../apps/control-plane/src/runtime/hostname-identity.ts"),
     import("../../apps/control-plane/src/runtime/route-config.ts"),
     import("../../apps/control-plane/src/runtime/runtime-api-routes.ts"),
@@ -81,6 +83,7 @@ export async function main(): Promise<void> {
     "</body></html>";
 
   const seed = await seedSpaceWithKey("origin-null-browser", { providerPlacement: "unplaced" });
+  const boxId = createId("box");
   let stopExchange: (() => void) | undefined;
   let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
   // One cleanup, shared: a second signal (the launcher's stop, then the spec's
@@ -343,6 +346,34 @@ export async function main(): Promise<void> {
     });
     const linkToken = new URL(link.url).searchParams.get("__");
     if (!linkToken) throw new Error("share link fixture produced no branded URL token");
+
+    // Record the checkout's engine on a box row linked via `spaces.boxId` so
+    // route projection sees the running engine's capabilities (Sign in with
+    // Spacefast) while keeping `runtimeBoxes.spaceId` null so access
+    // transitions do not try to dial a remote box host (this fixture pushes
+    // routes directly with `putRoute`).
+    const revision = `origin-null-${boxId}`;
+    await db.insert(runtimeReleases).values({
+      revision,
+      promotedAt: new Date().toISOString(),
+      zipUrl: `https://example.test/${revision}.zip`,
+      md5: "c".repeat(32),
+      nativeSha256: "c".repeat(64),
+      componentInventoryJson: buildRuntimeComponentInventory({
+        revision,
+        nativeSha256: "c".repeat(64),
+      }),
+    });
+    await db.insert(runtimeBoxes).values({
+      id: boxId,
+      tenantId: MAIN_TENANT_ID,
+      boxHostname: `${boxId.toLowerCase().replace("_", "-")}.box.test`,
+      providerRef: `sim-site-${seed.spaceId}`,
+      status: "ready",
+      spaceId: null,
+      engineRevision: revision,
+    });
+    await db.update(spaces).set({ boxId }).where(eq(spaces.id, seed.spaceId));
 
     const space = await db
       .select()

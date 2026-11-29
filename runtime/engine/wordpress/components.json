@@ -2,7 +2,7 @@
   "format": "spacefast.wordpress-components",
   "version": 1,
   "platformRelease": "source-tree",
-  "digest": "sha256:0554b467cbdd0814a5937258385ed4d2a6b8136343c6d3fe8569328720a419f4",
+  "digest": "sha256:a27d535b86be6ae42ab7754aa9c7420241adb4e6430ab3f0f651fb3f20b59b6c",
   "components": [
     {
       "id": "spacefast-identity",
@@ -40,7 +40,6 @@
       },
       "provides": [
         "runtime.access.browser-state.v1",
-        "runtime.access.account-hint.v1",
         "runtime.siws.v1",
         "runtime.real-authority-sessions.v1",
         "runtime.platform-jwks.v1",

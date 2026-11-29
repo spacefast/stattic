@@ -156,7 +156,6 @@ function accessConfig(
       accessPage: {
         displayName: null,
         accountUrl: null,
-        connections: [],
         exchange: {
           passwordUrl: "https://access.spacefast.test/acquire/opaque/password",
           tokenUrl: "https://access.spacefast.test/acquire/opaque/token",

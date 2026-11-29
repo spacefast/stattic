@@ -13,9 +13,8 @@
 // as packages/collab-sdk's browser proofs do, and the control plane's session
 // drops go to a receiver here that accepts every drop, as Cast does.
 //
-// The switch is flipped the way the operator route flips it (`mutateOverrides`
-// + `setFeatureOverride`), and the route syncs that queues are run by the
-// control plane's own operation worker in this process.
+// The route syncs a write queues are run by the control plane's own operation
+// worker in this process.
 //
 // Nothing leaves this machine: the whole run is in a loopback-only network
 // namespace (confined.sh). The PHP engines reach the production names through
@@ -62,8 +61,6 @@ export async function main(): Promise<void> {
 
   // Production's names, so cookies, Origin and Fetch Metadata behave as they do
   // for a person: the API and the dashboard share a site; a Space is another.
-  // `share.sign_in` stays off by default; the spec turns it on per team.
-  delete process.env.SPACEFAST_FLAG_SHARE_SIGN_IN;
   Object.assign(process.env, {
     SPACEFAST_ENV_DOMAIN: "spacefast.com",
     SPACEFAST_API_URL: API_ORIGIN,
@@ -105,8 +102,6 @@ export async function main(): Promise<void> {
     { runtimeRouteIntentForSpace },
     { ensureSpaceDefaultHostname },
     seed,
-    { mutateOverrides },
-    { setFeatureOverride, teamFeatureScope },
     { startOperationRunner, stopOperationRunner, waitForOperation },
     { spaceSubjectUserId },
     { setRuntimeConnectAddressDependenciesForTests },
@@ -131,8 +126,6 @@ export async function main(): Promise<void> {
     import("../../apps/control-plane/src/runtime/runtime-api-routes.ts"),
     import("../../apps/control-plane/src/runtime/hostname-identity.ts"),
     import("../../apps/control-plane/src/test/seed.ts"),
-    import("../../apps/control-plane/src/superadmin/features.ts"),
-    import("../../apps/control-plane/src/features/overrides.ts"),
     import("../../apps/control-plane/src/operations/runner.ts"),
     import("../../apps/control-plane/src/access/space-subject.ts"),
     import("../../apps/control-plane/src/runtime/runtime-connect-address.ts"),
@@ -543,6 +536,15 @@ export async function main(): Promise<void> {
             '<button id="page-sign-out" type="button">Sign out</button><script type="module">import { space } from "/__spacefast/client.js";document.getElementById("page-sign-out").addEventListener("click",()=>space.access.signOut());</script>',
           ),
         },
+        serving: {
+          config: {
+            inject: {
+              bodyEnd: [
+                '<script async src="/__spacefast/sdk.js" data-spacefast-sdk="v1"></script>',
+              ],
+            },
+          },
+        },
         activate: {
           route_name: "production",
           config: await runtimeRouteConfigForSpace(space),
@@ -615,11 +617,6 @@ export async function main(): Promise<void> {
       [docs.spaceId, docs.authHeaders],
       [notes.spaceId, notes.authHeaders],
     ]);
-    const teams = new Map([
-      [docs.spaceId, docs.teamId],
-      [notes.spaceId, notes.teamId],
-      [open.spaceId, open.teamId],
-    ]);
     /**
      * Waits for exactly these operations to succeed; one that fails throws.
      * `staged` maps each Space to the operation the action staged for it,
@@ -661,7 +658,6 @@ export async function main(): Promise<void> {
         const body = z
           .object({
             spaceId: z.string().optional(),
-            state: z.string().optional(),
             email: z.string().optional(),
             role: z.enum(["viewer", "commenter"]).optional(),
           })
@@ -670,25 +666,6 @@ export async function main(): Promise<void> {
               ? await request.clone().json()
               : {},
           );
-        if (pathname === "/switch") {
-          // Exactly what `PUT /superadmin/features/overrides` runs. Each write
-          // returns the serving-state apply it staged for each of its Spaces.
-          const teamIds = [...new Set(teams.values())];
-          const state = z.enum(["enabled", "kill_switch"]).parse(body.state);
-          const staged = new Map<string, string>();
-          for (const teamId of teamIds) {
-            const scope = teamFeatureScope(teamId);
-            const applies = await mutateOverrides(
-              { keys: ["share.sign_in"], scope },
-              async (tx) => {
-                await setFeatureOverride({ key: "share.sign_in", scope, state }, tx);
-              },
-            );
-            for (const [spaceId, operationId] of applies) staged.set(spaceId, operationId);
-          }
-          await awaitStaged(staged, [...teams.keys()]);
-          return new Response(null, { status: 204 });
-        }
         if (pathname === "/account") {
           // Which account a Space's session principal names, read the way the
           // control plane reads it: an account id, or a per-Space id looked up.

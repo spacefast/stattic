@@ -62,7 +62,6 @@ function accessProjection() {
       accessPage: {
         displayName: null,
         accountUrl: null,
-        connections: [],
         exchange: {
           passwordUrl: "https://access.spacefast.test/acquire/admission/password",
           tokenUrl: "https://access.spacefast.test/acquire/admission/token",

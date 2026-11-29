@@ -44,8 +44,6 @@ const EXPECTED_REACHABLE_STATES = {
 const UNREACHABLE_IN_THIS_FIXTURE = {
   checked: "requires a signed-out central account probe",
   "no-grant": "requires a signed-in central account with no matching Grant",
-  "request-pending": "requires an older control plane answering the request lane `pending`",
-  "request-confirm": "requires an older control plane that mails a request confirmation",
   "link-expired": "requires an expired central Link credential",
   "link-revoked": "requires a revoked central Link credential",
   "link-invalid": "requires a centrally rejected live Link credential",

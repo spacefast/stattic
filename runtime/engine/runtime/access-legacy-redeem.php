@@ -3,9 +3,9 @@ declare(strict_types=1);
 
 // Legacy access redemption entry points kept for backwards compatibility.
 //
-// Retirement milestone: `retire_legacy_surfaces` / S12 (`/__sf/redeem` and
+// Retirement milestone: `retire_legacy_surfaces` (`/__sf/redeem` and
 // `/__/<token>`). Tracked in `apps/control-plane/src/compat/old-engine.ts`
-// (S12 redeem) and `GET /superadmin/product-analytics/share-retirement`.
+// (long handoff paths) and `GET /superadmin/product-analytics/share-retirement`.
 
 // The credential lives in one reserved path for one request only: exchange it,
 // set the host-only session cookie, then move to the clean landing URL. Customer
@@ -23,12 +23,15 @@ function _stattic_access_handle_link_entry(
 }
 
 // `/__sf/redeem`: the handoff address of a control plane that predates
-// `/__spacefast/in/`, with every shape it sends there. A browser follows
-// `GET ?sf_token=<handoff>&return=<path>` (with `silent=1` on a renewal nobody
-// clicked for, or `display=popup` from a popup), and a released CLI posts the
-// JSON handoff's `token` and `return` as a same-origin form. Same consumption
-// and session as `/__spacefast/in/`. Delete with compat/old-engine.ts S12 once
-// no control plane image or CLI release that sends it can reach a box.
+// `/__spacefast/in/`, with every shape it sends there, and where the current
+// one sends a handoff whose `/__spacefast/in/` path an engine without short
+// links would refuse (`oldEngineLongHandoffUrl` in compat/old-engine.ts). A
+// browser follows `GET ?sf_token=<handoff>&return=<path>` (with `silent=1` on
+// a renewal nobody clicked for, or `display=popup` from an older control
+// plane's popup), and a released CLI posts the JSON handoff's `token` and
+// `return` as a same-origin form. Same consumption and session as
+// `/__spacefast/in/`. Delete once no control plane image or CLI release that
+// sends it can reach a box.
 function _stattic_access_handle_legacy_redeem(array $serving, string $requestHost): never
 {
     $method = _stattic_runtime_request_method();

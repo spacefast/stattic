@@ -221,7 +221,6 @@ add_action('rest_api_init', static function () {
                 displayName: null,
                 accountUrl: "https://api.spacefast.com/v1/auth/oauth2/authorize",
                 issuer: "https://api.spacefast.com/v1/auth",
-                connections: [],
                 exchange: {
                   passwordUrl: "https://access.spacefast.test/acquire/tp-role/password",
                   tokenUrl: "https://access.spacefast.test/acquire/tp-role/token",

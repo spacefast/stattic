@@ -168,6 +168,23 @@ type ProjectionInput = {
   };
 };
 
+// The access page a projection carries: its exchange lanes, and the logout
+// lane unless the projection is a stale one written before it existed.
+function accessPage(stale: boolean) {
+  const logout = `${logoutOrigin}/runtime/collaboration-sessions/revoke`;
+  return {
+    displayName: null,
+    accountUrl: null,
+    exchange: {
+      passwordUrl: `${logoutOrigin}/acquire/runtime-test/password`,
+      tokenUrl: `${logoutOrigin}/acquire/runtime-test/token`,
+      requestUrl: `${logoutOrigin}/acquire/runtime-test/request`,
+      logoutUrl: stale ? undefined : logout,
+      credential: EXCHANGE_CREDENTIAL,
+    },
+  };
+}
+
 function projection(input: ProjectionInput = {}) {
   const grants: Array<Record<string, unknown>> = [];
   const resource = (scope: string) => (scope === "/" ? "/**" : `${scope}/**`);
@@ -309,24 +326,7 @@ function projection(input: ProjectionInput = {}) {
       sessionVersion: input.sessionVersion ?? 0,
       fence: input.accessFence ?? "none",
       acquireUrl: "https://access.spacefast.test/acquire/runtime-test",
-      ...(exchange === false
-        ? {}
-        : {
-            accessPage: {
-              displayName: null,
-              accountUrl: null,
-              connections: [],
-              exchange: {
-                passwordUrl: `${logoutOrigin}/acquire/runtime-test/password`,
-                tokenUrl: `${logoutOrigin}/acquire/runtime-test/token`,
-                requestUrl: `${logoutOrigin}/acquire/runtime-test/request`,
-                ...(exchange === "stale"
-                  ? {}
-                  : { logoutUrl: `${logoutOrigin}/runtime/collaboration-sessions/revoke` }),
-                credential: EXCHANGE_CREDENTIAL,
-              },
-            },
-          }),
+      accessPage: exchange === false ? undefined : accessPage(exchange === "stale"),
       spaceClaimed: input.spaceClaimed ?? true,
       ...teamEnvelope,
       grants,

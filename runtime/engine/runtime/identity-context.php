@@ -81,32 +81,27 @@ function _stattic_zero_send_auth_redirect(
         // cookie. There is no Zero-specific cookie.
         $redirect = 'https://' . $requestHost . STATTIC_ACCESS_LOGOUT_PATH . '?return=' . rawurlencode($returnPath);
     } else {
-        $browserState = _stattic_access_browser_state_begin();
-        $descriptor = _stattic_access_page_descriptor($serving);
-        $accountUrl = is_array($descriptor) && is_string($descriptor['accountUrl'] ?? null)
-            ? $descriptor['accountUrl']
-            : '';
-        if ($accountUrl !== '') {
-            $separator = str_contains($accountUrl, '?') ? '&' : '?';
-            $redirect = $accountUrl
-                . $separator . 'host=' . rawurlencode(_stattic_zero_hostname_without_port($requestHost))
-                . '&return=' . rawurlencode($returnPath)
-                . '&browserState=' . rawurlencode($browserState)
-                . (($_GET['provider'] ?? '') === 'google' ? '&provider=google' : '');
-        } else {
-            $target = is_string($auth['signInUrl'] ?? null) ? trim((string) $auth['signInUrl']) : '';
-            if (!_stattic_platform_destination_allowed($target)) {
-                _stattic_problem_refused(404, 'zero_auth_unavailable', 'Zero hosted auth is not configured.');
-            }
-            // The capsule's own sign-in URL takes an absolute return; it is
-            // the page already cleaned for leaving the Space.
-            $redirect = _stattic_zero_auth_url_with_return_to(
-                $target,
-                $returnToParam,
-                'https://' . $requestHost . ($leavingPage ?? $returnPath),
-                $browserState
+        // A claimed Space signs its visitors in with its own sign-in.
+        if (_stattic_share_oauth_url($serving) !== null) {
+            _stattic_share_oauth_begin(
+                $serving,
+                _stattic_canonicalize_host($requestHost),
+                $returnPath,
+                false
             );
         }
+        $target = is_string($auth['signInUrl'] ?? null) ? trim((string) $auth['signInUrl']) : '';
+        if (!_stattic_platform_destination_allowed($target)) {
+            _stattic_problem_refused(404, 'zero_auth_unavailable', 'Zero hosted auth is not configured.');
+        }
+        // The capsule's own sign-in URL takes an absolute return; it is
+        // the page already cleaned for leaving the Space.
+        $redirect = _stattic_zero_auth_url_with_return_to(
+            $target,
+            $returnToParam,
+            'https://' . $requestHost . ($leavingPage ?? $returnPath),
+            _stattic_access_browser_state_begin()
+        );
     }
     http_response_code(302);
     header('Location: ' . $redirect, true, 302);

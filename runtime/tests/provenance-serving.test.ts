@@ -177,20 +177,6 @@ test("the hostname root names its version for released CLI domain waits", async 
   expectRuntime(posted);
 });
 
-test("the production probe answers before any route action, with runtime identity only", async () => {
-  const redirected = await get(rt, PROBE_HOST, "/spacefast-readiness/*");
-  expect(redirected.status).toBe(302);
-  expect(redirected.headers.get("location")).toBe("/elsewhere");
-  expectRuntime(redirected);
-
-  const probe = await get(rt, PROBE_HOST, "/__stattic_probe", { method: "HEAD" });
-  expect(probe.status).toBe(204);
-  // The probe proves the route pointer itself, so it terminates before the host
-  // entry and overlay are resolved.
-  expectRuntime(probe);
-  expect((await probe.arrayBuffer()).byteLength).toBe(0);
-});
-
 type HealthBody = {
   ok: boolean;
   engine_revision: string;

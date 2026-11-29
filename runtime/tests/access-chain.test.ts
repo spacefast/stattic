@@ -92,7 +92,6 @@ function accessConfig(accessGeneration: number, sessionVersion: number) {
       accessPage: {
         displayName: null,
         accountUrl: null,
-        connections: [],
         exchange: {
           passwordUrl: "https://access.spacefast.test/acquire/opaque/password",
           tokenUrl: "https://access.spacefast.test/acquire/opaque/token",
@@ -958,12 +957,13 @@ test("control-plane mint and JWKS drive a real private runtime session", async (
   expect((await get(runtime, HOST, "/docs/", { headers: { cookie } })).status).toBe(200);
 });
 
-test("an old control plane's /__sf/redeem handoff signs the person in on this engine", async () => {
-  // The URL a control plane that predates /__spacefast/in/ builds (S12). An old
-  // image can still reach this engine during a deploy.
-  const { oldEngineHandoffUrl } = await import("../../apps/control-plane/src/compat/old-engine.ts");
+test("a /__sf/redeem handoff signs the person in on this engine", async () => {
+  // The URL the control plane builds for a handoff path too long for an engine
+  // without short links, and an older control plane builds for every handoff.
+  const { oldEngineLongHandoffUrl } =
+    await import("../../apps/control-plane/src/compat/old-engine.ts");
   const token = await mintCallbackToken();
-  const legacy = oldEngineHandoffUrl(true, { host: HOST, token, returnTo: "/docs/" });
+  const legacy = oldEngineLongHandoffUrl({ host: HOST, token, returnTo: "/docs/" });
   expect(legacy.pathname).toBe("/__sf/redeem");
   const callback = await get(runtime, HOST, `${legacy.pathname}${legacy.search}`);
   expect(callback.status).toBe(303);
@@ -974,7 +974,7 @@ test("an old control plane's /__sf/redeem handoff signs the person in on this en
   expect((await get(runtime, HOST, "/docs/", { headers: { cookie } })).status).toBe(200);
 
   expect((await redeemHandoff(runtime, HOST, token, "/docs/")).status).toBe(404);
-  const silent = oldEngineHandoffUrl(true, { host: HOST, token, returnTo: "/docs/", silent: true });
+  const silent = oldEngineLongHandoffUrl({ host: HOST, token, returnTo: "/docs/", silent: true });
   const bounced = await get(runtime, HOST, `${silent.pathname}${silent.search}`);
   expect(bounced.status).toBe(303);
   expect(bounced.headers.get("location")).toBe("/docs/");

@@ -181,14 +181,6 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
             break;
     }
 
-    // Proves the production pointer itself, so it terminates before visitor
-    // access and redirects can remap the request.
-    if ((_stattic_control_path_row($originalRequestPath)['handler'] ?? null) === 'probe') {
-        http_response_code(204);
-        header('cache-control: no-store, no-cache, must-revalidate');
-        exit;
-    }
-
     $resolved = _stattic_v4_resolve_host($privateRoot, $requestHost, $routesResult['routes']);
     switch ($resolved['kind']) {
         case 'unavailable':

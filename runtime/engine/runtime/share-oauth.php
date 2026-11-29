@@ -4,8 +4,8 @@ declare(strict_types=1);
 const STATTIC_SHARE_OAUTH_ISSUER_PATH = '/v1/auth';
 
 // Sign-in is the standard authorization code flow against Spacefast's OpenID
-// Connect server. Only new engines receive this account URL, its authorization
-// endpoint. Old projections keep account acquisition.
+// Connect server. The account URL a claimed Space is projected is its
+// authorization endpoint.
 function _stattic_share_oauth_url(array $serving): ?string
 {
     $url = _stattic_access_page_descriptor($serving)['accountUrl'] ?? null;

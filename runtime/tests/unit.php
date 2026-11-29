@@ -4762,6 +4762,20 @@ check(
     _stattic_redact_access_secrets('/a#token=x') === '/a#token=[redacted]' && _stattic_redact_access_secrets('/plain/path') === '/plain/path',
     'a fragment alone is scrubbed and a URL with no pairs is unchanged'
 );
+// Space Users native sign-in/link completion returns to `/__zero/auth/native`
+// with no query params, and never rides nested inside another continuation.
+check(
+    _stattic_sign_in_return('/__zero/auth/native') === '/__zero/auth/native',
+    'Space Users native completion path survives SIWS return sanitization'
+);
+check(
+    _stattic_sign_in_return('/__zero/auth/native?extra=1#frag') === '/__zero/auth/native',
+    'Space Users native completion path strips forged query and fragment'
+);
+check(
+    _stattic_leaving_return('/__spacefast/unlock?return=%2F__zero%2Fauth%2Fnative') === '/__spacefast/unlock?return=%2F',
+    'Space Users native completion path cannot be nested inside another continuation'
+);
 // The static lane decides from the version's record alone: a page it lists as
 // undecorated gets the engine's tag, any other page and any version without
 // the record get none, and nothing is read to find out.

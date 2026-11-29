@@ -69,14 +69,13 @@ const requests: string[] = [];
 const castJoins: { resource: string; room: string; token: string; verified: boolean }[] = [];
 
 type ControlBody = {
-  state?: "enabled" | "kill_switch";
   spaceId?: string;
   email?: string;
   role?: "viewer" | "commenter";
 };
 
 /** Asks the fixture to do what an operator or a Space's manager does outside this browser. */
-async function control(path: "/switch" | "/invite", body: ControlBody) {
+async function control(path: "/invite", body: ControlBody) {
   // Not a ticket check: those go through verifyTicket.
   const response = await fetch(`${fixture.controlUrl}${path}`, {
     method: "POST",
@@ -361,16 +360,8 @@ afterAll(async () => {
   await browser?.close();
 });
 
-test("one person signs in, uses the bar, switches and signs out, and the switch turns it all off", async () => {
+test("one person signs in, uses the bar, switches and signs out", async () => {
   const context = await newContext();
-  // 0. The switch goes on for both teams, and the route sync each write
-  //    staged for each Space succeeds. That the new route reached a Space is
-  //    shown where the journey first needs it: the docs gate in step 1, the
-  //    notes bar in step 4.
-  await checkpoint("0 the switch on, its route syncs succeeded", async () => {
-    await control("/switch", { state: "enabled" });
-  });
-
   // 1. A signed-out visitor, and an anonymous visitor on a public Space, load
   //    no bar frame/module and make no session or bar request; the public Space
   //    shows its page as its author made it, with no Sign in of ours.
@@ -624,93 +615,4 @@ test("one person signs in, uses the bar, switches and signs out, and the switch 
     await page.close();
   });
   await context.close();
-
-  // 8. After the kill switch, the same Space serves the older sign-in, which
-  //    signs a person in, and no bar.
-  await checkpoint("8 kill switch serves the older sign-in", async () => {
-    await control("/switch", { state: "kill_switch" });
-    const before = barRequests().length;
-    // A fresh profile holding only Robin's dashboard session: no Space cookie.
-    const fresh = await newContext();
-    await signedInToSpacefast(fresh, fixture.robin);
-    // Every request this profile makes, by origin, method and path, recorded
-    // from before the first navigation: a request that fails or is canceled
-    // before any answer is still here.
-    const sent: { origin: string; method: string; pathname: string }[] = [];
-    fresh.on("request", (request) => {
-      const url = new URL(request.url());
-      sent.push({ origin: url.origin, method: request.method(), pathname: url.pathname });
-    });
-    // The engine's handoff that set the Space session, and the redirect chain
-    // that led to it.
-    const handoff = new Promise<{ chain: { url: URL; status: number }[] }>((resolve) => {
-      fresh.on("response", (response) => {
-        const url = new URL(response.url());
-        if (
-          url.host !== fixture.docs.host ||
-          !(url.pathname === "/__sf/redeem" || url.pathname.startsWith("/__spacefast/in/")) ||
-          response.status() !== 303
-        )
-          return;
-        void response.allHeaders().then(async (headers) => {
-          if (!/__Host-spacefast_session=/.test(headers["set-cookie"] ?? "")) return;
-          const chain: { url: URL; status: number }[] = [];
-          for (let step = response.request().redirectedFrom(); step; step = step.redirectedFrom()) {
-            // oxlint-disable-next-line no-await-in-loop -- walk the chain back, one hop at a time.
-            const answer = await step.response();
-            chain.unshift({ url: new URL(step.url()), status: answer?.status() ?? 0 });
-          }
-          resolve({ chain });
-        });
-      });
-    });
-
-    const page = await fresh.newPage();
-    await page.goto(docsUrl());
-    // The older gate either admits a known account silently, or shows its
-    // account sign-in for a click. Wait for one of the two before choosing.
-    const signIn = page.getByRole("link", { name: "Continue with Spacefast", exact: true });
-    const docsHeading = page.getByRole("heading", { name: "flow-docs docs" });
-    await expectUi(signIn.or(docsHeading)).toBeVisible();
-    if (await signIn.isVisible()) {
-      await expectUi(signIn).toBeEnabled();
-      await signIn.click();
-    }
-    await expectUi(docsHeading).toBeVisible();
-    await signedInAs(page, fixture.docs.spaceId, fixture.robin);
-    // It was the older sign-in: the API's account acquire answered 303, and
-    // that redirect is the one that led to the engine's handoff that set the
-    // Space session.
-    const { chain } = await Promise.race([
-      handoff,
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("no engine handoff set the Space session")), 30_000),
-      ),
-    ]);
-    const acquire = chain.findLast(
-      ({ url }) =>
-        url.origin === fixture.apiOrigin && url.pathname.startsWith("/v1/access/acquire/"),
-    );
-    expect(acquire?.status).toBe(303);
-    expect(chain.at(-1)).toBe(acquire);
-    // And no request of the new sign-in was even sent.
-    expect(
-      sent.filter(
-        ({ origin, method, pathname }) =>
-          (origin === fixture.apiOrigin && pathname === "/v1/auth/oauth2/authorize") ||
-          (origin === fixture.apiOrigin && method === "POST" && pathname === "/oauth/authorize") ||
-          (origin === `https://${fixture.docs.host}` &&
-            (pathname === "/__spacefast/sign-in" || pathname === "/__spacefast/callback")) ||
-          (origin === fixture.apiOrigin && pathname === "/oauth/authorize") ||
-          (origin === fixture.apiOrigin && pathname === "/v1/door/page") ||
-          (origin === fixture.apiOrigin && method === "POST" && pathname === "/v1/door") ||
-          (origin === fixture.apiOrigin && pathname === "/v1/space-sign-in/page") ||
-          (origin === fixture.apiOrigin && method === "POST" && pathname === "/v1/space-sign-in") ||
-          (origin === fixture.dashboardOrigin && pathname === "/sign-in"),
-      ),
-    ).toEqual([]);
-    expect(await page.locator("spacefast-bar").count()).toBe(0);
-    expect(barRequests().slice(before)).toEqual([]);
-    await fresh.close();
-  });
 });

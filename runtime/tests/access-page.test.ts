@@ -52,9 +52,6 @@ const PUBLIC_AUTHORITY = `external:grant.${PUBLIC_GRANT}`;
 const CHAIN_HOST = "chain.access-page.test";
 const CHAIN_SPACE = "spc_access_page_chain";
 const CHAIN_VERSION = "ver_access_page_chain";
-const SOLE_SSO_HOST = "sole-sso.access-page.test";
-const SOLE_SSO_SPACE = "spc_access_page_sole_sso";
-const SOLE_SSO_VERSION = "ver_access_page_sole_sso";
 const CUSTOM_HOST = "custom.access-page.test";
 const CUSTOM_SPACE = "spc_access_page_custom";
 const CUSTOM_VERSION = "ver_access_page_custom";
@@ -83,10 +80,8 @@ const CHAIN_LINK_TOKEN = `${LINK_PREFIX}chain-shareLink_0123456789`;
 let linkRevoked = false;
 // What the request lane answers: `sent` today; an older control plane answers
 // `pending` and still mails an unhinted visitor a confirmation link.
-let requestLaneStatus: "sent" | "pending" = "sent";
-const ACCOUNT_URL = "https://api.access-page.test/v1/access/acquire/runtime-page";
-const SSO_START_URL =
-  "https://access.access-page.test/identity/acn_okta/start?spaceId=spc_access_page_lanes";
+const SIGN_IN_ISSUER = "https://api.access-page.test/v1/auth";
+const ACCOUNT_URL = `${SIGN_IN_ISSUER}/oauth2/authorize`;
 
 const RECORDED_SESSION_PREFIX = "sfv2_";
 const STATELESS_SESSION_PREFIX = "sfa1_";
@@ -178,15 +173,6 @@ function accountHandoff(host: string, spaceId: string, authority: string): strin
     principal: "account:usr_returning_editor",
     profile: { name: "Returning Editor" },
   });
-}
-
-function browserStateCookie(response: Response): string {
-  return (
-    response.headers
-      .getSetCookie()
-      .find((cookie) => cookie.startsWith("__Host-spacefast_access_state_"))
-      ?.split(";")[0] ?? ""
-  );
 }
 
 function handoffToken(
@@ -371,11 +357,11 @@ function grant(
   };
 }
 
-function lanesAccessPage(): Record<string, unknown> {
+function lanesAccessPage() {
   return {
     displayName: "Design Handbook",
     accountUrl: ACCOUNT_URL,
-    connections: [{ id: "acn_okta", label: "Okta", startUrl: SSO_START_URL }],
+    issuer: SIGN_IN_ISSUER,
     exchange: {
       passwordUrl: `${exchangeOrigin}/acquire/runtime-page/password`,
       linkUrl: `${exchangeOrigin}/acquire/runtime-page/link`,
@@ -550,7 +536,7 @@ beforeAll(async () => {
         if (request.headers.get("spacefast-runtime-exchange") !== EXCHANGE_CREDENTIAL) {
           return problem(404, "not_found");
         }
-        return Response.json({ data: { status: requestLaneStatus } }, { status: 202 });
+        return Response.json({ data: { status: "sent" } }, { status: 202 });
       }
       return new Response("not found", { status: 404 });
     },
@@ -582,7 +568,7 @@ beforeAll(async () => {
       accessPage: {
         displayName: null,
         accountUrl: ACCOUNT_URL,
-        connections: [],
+        issuer: SIGN_IN_ISSUER,
         exchange: {
           passwordUrl: `${exchangeOrigin}/acquire/runtime-page/password`,
           tokenUrl: `${exchangeOrigin}/acquire/runtime-page/token`,
@@ -627,7 +613,7 @@ beforeAll(async () => {
       accessPage: {
         displayName: "Chain Handbook",
         accountUrl: ACCOUNT_URL,
-        connections: [],
+        issuer: SIGN_IN_ISSUER,
         exchange: {
           passwordUrl: `${exchangeOrigin}/acquire/runtime-page/password`,
           linkUrl: `${exchangeOrigin}/acquire/runtime-page/link`,
@@ -635,24 +621,6 @@ beforeAll(async () => {
           requestUrl: `${exchangeOrigin}/acquire/runtime-page/request`,
           credential: EXCHANGE_CREDENTIAL,
         },
-      },
-    },
-    {
-      spaceId: SOLE_SSO_SPACE,
-      versionId: SOLE_SSO_VERSION,
-      host: SOLE_SSO_HOST,
-      grants: [
-        grant("grt_page_sso", {
-          kind: "external",
-          issuer: "https://identity.example/oidc",
-          subject: "user@example.com",
-        }),
-      ],
-      accessPage: {
-        displayName: null,
-        accountUrl: null,
-        connections: [{ id: "acn_sole", label: "Acme SSO", startUrl: SSO_START_URL }],
-        exchange: null,
       },
     },
     {
@@ -664,7 +632,6 @@ beforeAll(async () => {
       accessPage: {
         displayName: "Escaped Filter",
         accountUrl: null,
-        connections: [],
         exchange: {
           passwordUrl: `${exchangeOrigin}/acquire/runtime-page/password`,
           linkUrl: `${exchangeOrigin}/acquire/runtime-page/link`,
@@ -686,7 +653,6 @@ beforeAll(async () => {
       accessPage: {
         displayName: "Fenced Space",
         accountUrl: null,
-        connections: [],
         exchange: null,
       },
     },
@@ -754,7 +720,6 @@ beforeAll(async () => {
         accessPage: {
           displayName: "Acme",
           accountUrl: null,
-          connections: [],
           exchange: {
             passwordUrl: `${exchangeOrigin}/acquire/runtime-page/password`,
             tokenUrl: `${exchangeOrigin}/acquire/runtime-page/token`,
@@ -1307,9 +1272,7 @@ test("the deny surface renders the access page with every configured lane", asyn
   expect(html).toContain(
     'id="sf-account-help" style="margin:0 0 8px;color:var(--sf-dim);font-size:13px">We&#039;ll use your Spacefast account to check whether you have access to this site.',
   );
-  expect(html).toContain('href="/__spacefast/access/account?return=%2Fdocs%2F"');
-  expect(html).not.toContain("Continue with Okta");
-  expect(html).not.toContain("/identity/acn_okta/start");
+  expect(html).toContain('href="/__spacefast/sign-in?return=%2Fdocs%2F"');
   expect(html).toContain('action="/__spacefast/unlock"');
   expect(html).toMatch(/name="csrf" value="[a-f0-9]{32}"/);
   expect(html).toContain('name="password"');
@@ -1717,12 +1680,6 @@ test("the request-invite lane relays centrally and remembers only the requested 
   expect(await statusLine("request-sent")).toBe(
     "Request sent. We&#039;ll email you if the owner lets you in.",
   );
-  expect(await statusLine("request-confirm")).toBe(
-    "<strong>Check your email to finish your request.</strong> Open the confirmation link we sent. It expires in 30 minutes.",
-  );
-  expect(await statusLine("request-pending")).toBe(
-    "Request sent. If we emailed you a confirmation link, open it. We&#039;ll email you if the owner lets you in.",
-  );
 
   const rendered = await get(runtime, LANES_HOST, "/docs/guide/", {
     headers: { cookie: requested },
@@ -1747,7 +1704,6 @@ test("the request-invite lane relays centrally and remembers only the requested 
   );
   expect(call?.form.get("email")).toBe("visitor@example.com");
   expect(call?.form.get("message")).toBe("It's me");
-  expect(call?.form.has("accountHint")).toBe(false);
   const browser = call?.headers["spacefast-visitor-browser"];
   expect(browser).toMatch(/^anon_[a-f0-9]{32}$/);
 
@@ -1769,52 +1725,6 @@ test("the request-invite lane relays centrally and remembers only the requested 
     headers: { cookie: sessionCookie(rootRequest) },
   });
   expect(await rootPage.text()).toContain(`Access requested for ${LANES_HOST}.`);
-});
-
-test("the request-invite lane forwards only this browser's hint for the posted address", async () => {
-  const start = await get(runtime, LANES_HOST, "/__spacefast/access/account?return=%2Fdocs%2F");
-  const stateCookie = browserStateCookie(start);
-  const browserState = stateCookie.slice(stateCookie.indexOf("=") + 1);
-  const hint = accountHintToken(browserState);
-  const forwarded = async (body: Record<string, string>, cookie = stateCookie) => {
-    const submitted = await get(runtime, LANES_HOST, "/__spacefast/access/request", {
-      method: "POST",
-      headers: {
-        "content-type": "application/x-www-form-urlencoded",
-        origin: `https://${LANES_HOST}`,
-        cookie,
-      },
-      body: new URLSearchParams({ return: "/docs/", ...body }),
-    });
-    expect(submitted.status).toBe(303);
-    const call = exchangeRequests.findLast(
-      (request) => request.pathname === "/acquire/runtime-page/request",
-    );
-    expect(call?.form.get("email")).toBe(body.email);
-    const forwardedHint = call?.form.get("accountHint") ?? null;
-    expect(submitted.headers.get("location")).toBe(
-      `/docs/?sf_access=${
-        requestLaneStatus === "sent"
-          ? "request-sent"
-          : forwardedHint === null
-            ? "request-confirm"
-            : "request-pending"
-      }`,
-    );
-    return forwardedHint;
-  };
-
-  expect(await forwarded({ email: "anne@example.com", account_hint: hint })).toBe(hint);
-  expect(await forwarded({ email: "mallory@example.com", account_hint: hint })).toBeNull();
-  requestLaneStatus = "pending";
-  try {
-    expect(await forwarded({ email: "anne@example.com", account_hint: hint })).toBe(hint);
-    expect(await forwarded({ email: "mallory@example.com" })).toBeNull();
-  } finally {
-    requestLaneStatus = "sent";
-  }
-  expect(await forwarded({ email: "anne@example.com", account_hint: hint }, "")).toBeNull();
-  expect(await forwarded({ email: "mallory@example.com", account_hint: hint })).toBeNull();
 });
 
 test("an invalid email never leaves this host", async () => {
@@ -1839,8 +1749,7 @@ test("identity-bound spaces probe the account session silently, once per browser
   expect(probe.status).toBe(302);
   const location = probe.headers.get("location") ?? "";
   expect(location.startsWith(ACCOUNT_URL)).toBe(true);
-  expect(location).toContain("silent=1");
-  expect(location).toContain(`host=${SILENT_HOST}`);
+  expect(location).toContain("prompt=none");
   expect(location).toContain("return=%2Fdocs%2F");
   const guard = sessionCookie(probe);
   expect(guard).toStartWith(`__Host-spacefast_session=${STATELESS_SESSION_PREFIX}`);
@@ -1856,72 +1765,13 @@ test("identity-bound spaces probe the account session silently, once per browser
     headers: { cookie: guard, "sec-fetch-dest": "document" },
   });
   expect(replayed.status).toBe(302);
-  expect(replayed.headers.get("location") ?? "").toContain("silent=1");
+  expect(replayed.headers.get("location") ?? "").toContain("prompt=none");
 
   const tokened = await get(runtime, SILENT_HOST, `/docs/?__=${LINK_TOKEN}`, {
     headers: { "sec-fetch-dest": "document" },
   });
   expect(tokened.status).toBe(302);
-  expect(tokened.headers.get("location") ?? "").toContain("silent=1");
-
-  // The legacy account handoff, a tenant's handoff host included, gets the
-  // page as a return page: a tag preview never leaves, the page's own query
-  // and a Comments deep link do.
-  const preview = await get(
-    runtime,
-    SILENT_HOST,
-    "/docs/?spacefast_tag_preview=tp_0123456789abcdef&code=SKU-42",
-    { headers: { "sec-fetch-dest": "document" } },
-  );
-  expect(preview.status).toBe(302);
-  const handoff = new URL(preview.headers.get("location") ?? "");
-  expect(handoff.searchParams.get("silent")).toBe("1");
-  expect(handoff.searchParams.get("return")).toBe("/docs/?code=SKU-42");
-  expect(handoff.href).not.toContain("spacefast_tag_preview");
-  // The legacy handoff takes a return as long as it always did: no hosted
-  // cookie budget cuts a long filter to its path.
-  const filter = `/docs/?q=${"f".repeat(600)}`;
-  const long = await get(runtime, SILENT_HOST, filter, {
-    headers: { "sec-fetch-dest": "document" },
-  });
-  expect(long.status).toBe(302);
-  expect(new URL(long.headers.get("location") ?? "").searchParams.get("return")).toBe(filter);
-  // An alias of a continuation's page field is cleaned before the legacy
-  // handoff too.
-  for (const [sent, expected] of [
-    [
-      "/__spacefast/connectors/inbox/connect?return.to=%2Fr%3Fspacefast_tag_preview%3Dtp_1%26q%3D1",
-      "/__spacefast/connectors/inbox/connect?return_to=%2Fr%3Fq%3D1",
-    ],
-    [
-      "/__spacefast/unlock?%20return=%2Fdocs%3Fspacefast_tag_preview%3Dtp_1",
-      "/__spacefast/unlock?return=%2Fdocs",
-    ],
-    ["/__spacefast/unlock?return[]=%2Fdocs", "/"],
-  ] as const) {
-    const aliased = await get(
-      runtime,
-      SILENT_HOST,
-      `/__spacefast/access/account?return=${encodeURIComponent(sent)}`,
-    );
-    expect(new URL(aliased.headers.get("location") ?? "").searchParams.get("return"), sent).toBe(
-      expected,
-    );
-  }
-  const longStart = await get(
-    runtime,
-    SILENT_HOST,
-    `/__spacefast/access/account?return=${encodeURIComponent(filter)}`,
-  );
-  expect(new URL(longStart.headers.get("location") ?? "").searchParams.get("return")).toBe(filter);
-  const start = await get(
-    runtime,
-    SILENT_HOST,
-    `/__spacefast/access/account?return=${encodeURIComponent("/docs/?spacefast_tag_preview=tp_1#spacefastCommentThread=thr_1")}`,
-  );
-  expect(new URL(start.headers.get("location") ?? "").searchParams.get("return")).toBe(
-    "/docs/#spacefastCommentThread=thr_1",
-  );
+  expect(tokened.headers.get("location") ?? "").toContain("prompt=none");
 });
 
 test("a session that expired still explains itself on the next navigation", async () => {
@@ -1960,13 +1810,13 @@ test("a bounced silent probe renders the page instead of looping", async () => {
   expect(noGrantHtml).not.toContain(">Continue with Spacefast</a>");
   expect(noGrantHtml).not.toContain("Already signed in?");
   expect(noGrantHtml).toContain(
-    'href="/__spacefast/access/account?return=%2Fdocs%2F">Check access again</a>',
+    'href="/__spacefast/sign-in?return=%2Fdocs%2F">Check access again</a>',
   );
   expect(noGrantHtml).not.toContain("data-sf-access-popup");
   expect(noGrantHtml).not.toContain("/__spacefast/access/client.js");
   expect(noGrantHtml).toContain('type="submit">Request access<svg');
   const switchHref = noGrantHtml.match(/href="([^"]+)">Use another account<\/a>/)?.[1];
-  expect(switchHref).toBe("/__spacefast/access/account?return=%2Fdocs%2F&amp;addAccount=1");
+  expect(switchHref).toBe("/__spacefast/sign-in?return=%2Fdocs%2F&amp;prompt=select_account");
   expect(noGrantHtml).toContain(
     `<a class="sf-button sf-button-quiet sf-access-dashboard" href="${DASHBOARD_ORIGIN}/">Open dashboard<svg`,
   );
@@ -1974,9 +1824,8 @@ test("a bounced silent probe renders the page instead of looping", async () => {
   expect(switchStart.status).toBe(302);
   const switchLocation = new URL(switchStart.headers.get("location") ?? "");
   expect(`${switchLocation.origin}${switchLocation.pathname}`).toBe(ACCOUNT_URL);
-  expect(switchLocation.searchParams.get("addAccount")).toBe("1");
+  expect(switchLocation.searchParams.get("prompt")).toBe("select_account");
   expect(switchLocation.searchParams.get("return")).toBe("/docs/");
-  expect(switchLocation.searchParams.get("browserState")).toMatch(/^[a-f0-9]{64}$/);
   const barSwitch = await get(
     runtime,
     SILENT_HOST,
@@ -1985,7 +1834,7 @@ test("a bounced silent probe renders the page instead of looping", async () => {
   expect(barSwitch.status).toBe(302);
   const barSwitchLocation = new URL(barSwitch.headers.get("location") ?? "");
   expect(`${barSwitchLocation.origin}${barSwitchLocation.pathname}`).toBe(ACCOUNT_URL);
-  expect(barSwitchLocation.searchParams.get("addAccount")).toBe("1");
+  expect(barSwitchLocation.searchParams.get("prompt")).toBe("select_account");
   expect(barSwitchLocation.searchParams.get("return")).toBe("/docs/");
 
   const lanesNoGrant = await get(runtime, LANES_HOST, "/docs/?sf_access=no-grant");
@@ -2013,122 +1862,6 @@ test("a bounced silent probe renders the page instead of looping", async () => {
   );
   expect(noGrantHtml).toContain('id="sf-access-request-message"');
   expect(noGrantHtml).not.toContain('class="sf-access-or"');
-});
-
-type AccountHintClaims = {
-  purpose: string;
-  generation: number;
-  email: string;
-};
-
-function accountHintToken(
-  browserState: string,
-  overrides: Partial<AccountHintClaims> = {},
-): string {
-  const now = Math.floor(Date.now() / 1000);
-  return signEd25519Jwt(keyPair.privateKey, issuer.kid, {
-    purpose: "account-hint",
-    iss: "spacefast-api",
-    aud: LANES_SPACE,
-    host: LANES_HOST,
-    spaceId: LANES_SPACE,
-    generation: 0,
-    browserState,
-    email: "anne@example.com",
-    iat: now,
-    nbf: now,
-    exp: now + 600,
-    ...overrides,
-  });
-}
-
-test("a no-grant bounce names the signed-in account and asks for no email", async () => {
-  const start = await get(runtime, LANES_HOST, "/__spacefast/access/account?return=%2Fdocs%2F");
-  const stateCookie = browserStateCookie(start);
-  const browserState = stateCookie.slice(stateCookie.indexOf("=") + 1);
-  const page = (token: string, cookie = stateCookie) =>
-    get(
-      runtime,
-      LANES_HOST,
-      `/docs/?sf_access=no-grant&sf_access_as=${encodeURIComponent(token)}`,
-      {
-        headers: { cookie },
-      },
-    );
-
-  const hinted = await page(accountHintToken(browserState));
-  expect(hinted.status).toBe(403);
-  const html = await hinted.text();
-  expect(html).toContain("You&#039;re signed in as <strong>anne@example.com</strong>");
-  expect(html).not.toContain('type="email"');
-  expect(html).toContain('<input type="hidden" name="email" value="anne@example.com">');
-  expect(html).toContain('<input type="hidden" name="account_hint" value="');
-  expect(html).toContain('name="return" value="/docs/"');
-  expect(html).not.toContain("sf_access_as");
-  expect(browserStateCookie(hinted)).toBe(stateCookie);
-  const different = html.match(/<a href="([^"]+)">Use a different email<\/a>/)?.[1];
-  expect(different).toBe("/docs/?sf_access=no-grant");
-  const plain = await (
-    await get(runtime, LANES_HOST, different ?? "", { headers: { cookie: stateCookie } })
-  ).text();
-  expect(plain).toContain('type="email" name="email" required');
-  expect(plain).not.toContain('name="account_hint"');
-  const asked = await get(runtime, LANES_HOST, "/__spacefast/access/request", {
-    method: "POST",
-    headers: {
-      "content-type": "application/x-www-form-urlencoded",
-      origin: `https://${LANES_HOST}`,
-    },
-    body: new URLSearchParams({ email: "anne@example.com", return: "/docs/" }),
-  });
-  const askedHtml = await (
-    await page(accountHintToken(browserState), `${stateCookie}; ${sessionCookie(asked)}`)
-  ).text();
-  expect(askedHtml).toMatch(
-    /class="sf-access-or"[^]*You&#039;ve asked from this browser before\.[^]*name="account_hint"/,
-  );
-  expect(askedHtml).toContain('<input type="hidden" name="account_hint" value="');
-  expect(askedHtml).not.toContain("confirmation link");
-  expect(askedHtml).not.toContain("Request again</summary>");
-  expect(sessionCookie(hinted)).toBe("");
-  const redeemed = await landHandoff(
-    runtime,
-    LANES_HOST,
-    accountHintToken(browserState),
-    "/docs/",
-    stateCookie,
-  );
-  expect(redeemed.status).not.toBe(303);
-  expect(sessionCookie(redeemed)).toBe("");
-
-  const ignored = [
-    ["another browser", accountHintToken(browserState), ""],
-    ["a different browser binding", accountHintToken("b".repeat(64)), stateCookie],
-    ["a session handoff", accountHintToken(browserState, { purpose: "handoff" }), stateCookie],
-    ["a stale generation", accountHintToken(browserState, { generation: 1 }), stateCookie],
-    ["a non-email", accountHintToken(browserState, { email: "<b>x</b>" }), stateCookie],
-  ] as const;
-  for (const [, token, cookie] of ignored) {
-    const rendered = await (await page(token, cookie)).text();
-    expect(rendered).toContain("You&#039;re signed in, but this space hasn&#039;t let you in yet.");
-    expect(rendered).not.toContain("anne@example.com");
-    expect(rendered).not.toContain(' value="<');
-    expect(rendered).toContain('type="email" name="email" required');
-    expect(rendered).not.toContain('name="account_hint"');
-  }
-});
-
-test("a Space whose only lane would be its team's SSO never sends the visitor there", async () => {
-  const probe = await get(runtime, SOLE_SSO_HOST, "/", {
-    headers: { "sec-fetch-dest": "document" },
-  });
-  expect(probe.status).toBe(403);
-  expect(probe.headers.get("location")).toBeNull();
-  expect(sessionCookie(probe)).toBe("");
-  expect(sessionRecords(SOLE_SSO_SPACE)).toEqual([]);
-  const html = await probe.text();
-  expect(html).not.toContain("Continue with Acme SSO");
-  expect(html).not.toContain(SSO_START_URL);
 });
 
 test("only a positively identified top-level document gets the silent redirect", async () => {
@@ -2181,7 +1914,6 @@ test("a gate hidden on private links names neither the Space nor its logo", asyn
         accessPage: {
           displayName: hidden ? null : "Acme",
           accountUrl: null,
-          connections: [],
           exchange: {
             passwordUrl: `${exchangeOrigin}/acquire/runtime-page/password`,
             tokenUrl: `${exchangeOrigin}/acquire/runtime-page/token`,
@@ -2209,49 +1941,21 @@ test("a gate hidden on private links names neither the Space nor its logo", asyn
 test("the account lane lands its handoff at /__spacefast/in, bound to the browser that started it", async () => {
   const start = await get(runtime, LANES_HOST, "/__spacefast/access/account?return=%2Fdocs%2F");
   expect(start.status).toBe(302);
-  const stateCookie = browserStateCookie(start);
-  expect(stateCookie).toMatch(/^__Host-spacefast_access_state_[a-f0-9]{16}=[a-f0-9]{64}$/);
-  const browserState = stateCookie.slice(stateCookie.indexOf("=") + 1);
-  expect(start.headers.get("location")).toContain(`browserState=${browserState}`);
+  const accountLocation = new URL(start.headers.get("location") ?? "");
+  expect(accountLocation.origin + accountLocation.pathname).toBe(ACCOUNT_URL);
+  expect(accountLocation.searchParams.get("return")).toBe("/docs/");
+  expect(accountLocation.searchParams.has("prompt")).toBe(false);
+  expect(accountLocation.searchParams.has("display")).toBe(false);
 
+  // A handoff naming `browserState` redeems only beside the matching cookie.
+  const stateCookieFor = (state: string) =>
+    `__Host-spacefast_access_state_${state.slice(0, 16)}=${state}`;
+  const browserState = "a".repeat(64);
+  const stateCookie = stateCookieFor(browserState);
+  const otherBrowserCookie = stateCookieFor("b".repeat(64));
   const token = handoffToken(LANES_HOST, LANES_SPACE, ["password:pwd_page_test"], {
     browserState,
   });
-  const otherBrowserStart = await get(
-    runtime,
-    LANES_HOST,
-    "/__spacefast/access/account?return=%2Fdocs%2F",
-  );
-  expect(otherBrowserStart.status).toBe(302);
-  expect(otherBrowserStart.headers.get("location")).not.toContain("addAccount");
-  const accountLocation = new URL(otherBrowserStart.headers.get("location") ?? "");
-  expect(accountLocation.origin + accountLocation.pathname).toBe(ACCOUNT_URL);
-  expect(accountLocation.searchParams.get("return")).toBe("/docs/");
-  expect(accountLocation.searchParams.has("display")).toBe(false);
-  const otherBrowserCookie = browserStateCookie(otherBrowserStart);
-  expect(otherBrowserCookie).toMatch(/^__Host-spacefast_access_state_[a-f0-9]{16}=[a-f0-9]{64}$/);
-  expect(otherBrowserCookie).not.toBe(stateCookie);
-  expect(otherBrowserStart.headers.get("location") ?? "").toContain(
-    `browserState=${otherBrowserCookie.slice(otherBrowserCookie.indexOf("=") + 1)}`,
-  );
-
-  const [parallelStartA, parallelStartB] = await Promise.all([
-    get(runtime, LANES_HOST, "/__spacefast/access/account?return=%2Fdocs%2F"),
-    get(runtime, LANES_HOST, "/__spacefast/access/account?return=%2Fdocs%2F"),
-  ]);
-  const parallelCookieA = browserStateCookie(parallelStartA);
-  const parallelCookieB = browserStateCookie(parallelStartB);
-  expect(parallelCookieA).not.toBe(parallelCookieB);
-  const parallelStateA = parallelCookieA.slice(parallelCookieA.indexOf("=") + 1);
-  const parallelStateB = parallelCookieB.slice(parallelCookieB.indexOf("=") + 1);
-  const parallelJar = `${parallelCookieA}; ${parallelCookieB}`;
-  for (const parallelState of [parallelStateA, parallelStateB]) {
-    const parallelToken = handoffToken(LANES_HOST, LANES_SPACE, ["password:pwd_page_test"], {
-      browserState: parallelState,
-    });
-    const completed = await landHandoff(runtime, LANES_HOST, parallelToken, "/docs/", parallelJar);
-    expect(completed.status).toBe(303);
-  }
 
   const swapped = await landHandoff(runtime, LANES_HOST, token, "/docs/", otherBrowserCookie);
   expect(swapped.status).toBe(404);
@@ -2325,7 +2029,7 @@ test("a public Grant retains a signed-in account identity without team membershi
   expect(await anotherHost.json()).toEqual({ data: { state: "anonymous" } });
 });
 
-test("a returning account's silent start spends its marker and goes nowhere without the Space's sign-in", async () => {
+test("a returning account's silent start spends its marker and renews only through the Space's sign-in", async () => {
   const marker = `${RETURNING_MARKER}=1`;
   const start = await get(
     runtime,
@@ -2333,11 +2037,16 @@ test("a returning account's silent start spends its marker and goes nowhere with
     "/__spacefast/access/account?silent=1&return=%2Fdocs%2F%3Fq%3Da%2520b%26__%3Dsfl_secret%26sf_access%3Dchecked",
     { headers: { cookie: marker } },
   );
-  expect(start.status).toBe(303);
-  expect(start.headers.get("location")).toBe("/docs/?q=a%20b");
+  expect(start.status).toBe(302);
+  const renewal = new URL(start.headers.get("location") ?? "");
+  expect(`${renewal.origin}${renewal.pathname}`).toBe(ACCOUNT_URL);
+  expect(renewal.searchParams.get("prompt")).toBe("none");
+  expect(renewal.searchParams.get("return")).toBe("/docs/?q=a%20b");
   expect(returningAccountSetCookie(start)).toContain("Max-Age=0");
   const manifest = await get(runtime, PUBLIC_HOST, RUNTIME_COLLAB_MANIFEST_PATH);
-  expect(collabManifestSchema.parse(await manifest.json()).returningAccountCookie).toBeNull();
+  expect(collabManifestSchema.parse(await manifest.json()).returningAccountCookie).toBe(
+    RETURNING_MARKER,
+  );
 
   const asked = await get(
     runtime,
@@ -2510,7 +2219,7 @@ test("a link holder is never silently probed into an account", async () => {
     headers: { "sec-fetch-dest": "document" },
   });
   expect(bare.status).toBe(302);
-  expect(bare.headers.get("location") ?? "").toContain("silent=1");
+  expect(bare.headers.get("location") ?? "").toContain("prompt=none");
 });
 
 test("X-SF-Authorization admits access, owner API, and centrally exchanged machine tokens", async () => {
@@ -2611,7 +2320,6 @@ test("X-SF-Authorization admits access, owner API, and centrally exchanged machi
     ],
     accessPage: {
       accountUrl: null,
-      connections: [],
       exchange: {
         passwordUrl: `${centralExchange.url}acquire/${encodeURIComponent(brokerTarget)}/password`,
         tokenUrl: `${centralExchange.url}acquire/${encodeURIComponent(brokerTarget)}/token`,

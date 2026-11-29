@@ -1141,7 +1141,6 @@ test("signed-in requests to SpacePress /wp-admin/new and sub-screens resolve the
           displayName: "Private SpacePress",
           accountUrl: `${authIssuer}/oauth2/authorize`,
           issuer: authIssuer,
-          connections: [],
           exchange: {
             passwordUrl: "https://access.spacefast.test/acquire/sp-private/password",
             tokenUrl: "https://access.spacefast.test/acquire/sp-private/token",

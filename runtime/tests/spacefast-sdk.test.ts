@@ -889,8 +889,7 @@ test("same-host Spacefast SDK route restores the in-page Comments module", async
   }
   const accessPage = {
     displayName: "Local SDK",
-    accountUrl: "https://api.spacefast.com/acquire/opaque-comments-target/account",
-    connections: [],
+    accountUrl: "https://api.spacefast.com/v1/auth/oauth2/authorize",
     exchange: {
       passwordUrl: "https://api.spacefast.com/acquire/opaque-comments-target/password",
       tokenUrl: "https://api.spacefast.com/acquire/opaque-comments-target/token",
@@ -958,7 +957,7 @@ test("same-host Spacefast SDK route restores the in-page Comments module", async
     mentionableUrl: "http://local-sdk.site.test/__spacefast/comments/mentionable",
     apiBase: "https://api.example.test",
     accountUrl: "http://local-sdk.site.test/__spacefast/access/account",
-    returningAccountCookie: null,
+    returningAccountCookie: "spacefast_returning_dev",
     features: { picker: true, drawing: true, capture: false, attachments: true },
     uploads: {
       base: "http://local-sdk.site.test/__spacefast/storage/u/",
@@ -1058,7 +1057,7 @@ test("same-host Spacefast SDK route restores the in-page Comments module", async
     sdk: { config: Record<string, unknown> };
   };
   claimedConfig.authorization.accessPage.accountUrl =
-    "https://api.spacefast.com/v1/access/acquire/opaque-comments-target";
+    "https://api.spacefast.com/v1/auth/oauth2/authorize";
   claimedConfig.sdk.config = {
     cast_api_base: "https://cast.sf.localhost",
     cast_ws_url: "wss://cast.sf.localhost/socket/websocket",
@@ -1346,7 +1345,6 @@ test("Comments configuration stays on-origin while the runtime authenticates ups
       accessPage: {
         displayName: "Local SDK exchange",
         accountUrl: null,
-        connections: [],
         exchange: {
           passwordUrl: `${central.url}acquire/runtime-comments/password`,
           tokenUrl: `${central.url}acquire/runtime-comments/token`,
@@ -1777,7 +1775,6 @@ test("a promote repoints the room key the overlay derives on a version host", as
       accessPage: {
         displayName: "Promote",
         accountUrl: null,
-        connections: [],
         exchange: {
           commentsTicketUrl: "https://api.example.test/runtime/comments/opaque/ticket",
           credential: "runtime-comments-credential-0000000000000000000000000000",
@@ -1863,7 +1860,6 @@ test("a secure runtime reports the https published origin to the exchange", asyn
       accessPage: {
         displayName: "Secure exchange",
         accountUrl: null,
-        connections: [],
         exchange: {
           passwordUrl: `${central.url}acquire/runtime-comments/password`,
           tokenUrl: `${central.url}acquire/runtime-comments/token`,
@@ -2007,7 +2003,6 @@ test("private SDK bytes require admission before any body", async () => {
     accessPage: {
       displayName: "Private SDK",
       accountUrl: null,
-      connections: [],
       exchange: {
         passwordUrl: `${central.url}acquire/private-sdk/password`,
         tokenUrl: `${central.url}acquire/private-sdk/token`,
@@ -2377,8 +2372,7 @@ test("sdk.js loads the Space bar only where the bar is projected and the Space i
   runtimes.push(runtime);
   const accessPage = {
     displayName: "Bar",
-    accountUrl: "https://api.spacefast.com/acquire/bar/account",
-    connections: [],
+    accountUrl: "https://api.spacefast.com/v1/auth/oauth2/authorize",
     exchange: {
       passwordUrl: "https://api.spacefast.com/acquire/bar/password",
       tokenUrl: "https://api.spacefast.com/acquire/bar/token",
@@ -2567,21 +2561,6 @@ test("on a public Space the bar loads only behind the sign-in marker, and only a
     audience: { kind: "link", linkId: "lnk_open_bar" },
     source: { kind: "system", reference: "test:open-bar-link" },
   };
-  const consentGrant = (consent: string, from: { id: string }) => ({
-    ...from,
-    id: `grt_${createHash("sha256").update(`${consent}\0${from.id}`).digest("hex")}`,
-    audience: { kind: "external", issuer: "spacefast-share", subject: consent },
-    source: { kind: "system", reference: `share-consent:${consent}:${from.id}` },
-  });
-  const consentAuthority = (consent: string) =>
-    `external:${createHash("sha256").update(`spacefast-share\0${consent}`).digest("hex")}`;
-  const consentGrants = [
-    consentGrant("cns_member", memberGrant),
-    consentGrant("cns_member", publicGrant),
-    consentGrant("cns_stranger", publicGrant),
-    consentGrant("cns_scheduled", publicGrant),
-    consentGrant("cns_scheduled", scheduledGrant),
-  ];
   const bar = {
     frame_url: "https://access.example.test/bar/spc_open_bar",
     dashboard_url: "https://my.example.test/spaces/spc_open_bar",
@@ -2610,19 +2589,10 @@ test("on a public Space the bar loads only behind the sign-in marker, and only a
       spaceClaimed: true,
       teamId: "team_open_bar",
       membershipEpoch: 1,
-      grants: [
-        publicGrant,
-        memberGrant,
-        personGrant,
-        domainGrant,
-        scheduledGrant,
-        linkGrant,
-        ...consentGrants,
-      ],
+      grants: [publicGrant, memberGrant, personGrant, domainGrant, scheduledGrant, linkGrant],
       accessPage: {
         displayName: "Open bar",
-        accountUrl: "https://api.spacefast.com/acquire/open-bar/account",
-        connections: [],
+        accountUrl: "https://api.spacefast.com/v1/auth/oauth2/authorize",
         exchange: {
           passwordUrl: "https://api.spacefast.com/acquire/open-bar/password",
           tokenUrl: "https://api.spacefast.com/acquire/open-bar/token",
@@ -2752,9 +2722,6 @@ test("on a public Space the bar loads only behind the sign-in marker, and only a
     "https://cast.example.test/sdk/v2/collab.js",
   ]);
   expect(strangerPage.barState).toBeNull();
-  expect((await sessionFor(consentAuthority("cns_member"))).body.data.bar).toBe(true);
-  expect((await sessionFor(consentAuthority("cns_stranger"))).body.data.bar).toBe(false);
-  expect((await sessionFor(consentAuthority("cns_scheduled"))).body.data.bar).toBe(false);
   const laterAuthority = `external:${createHash("sha256").update("spacefast-email-domain\0later.test").digest("hex")}`;
   expect((await sessionFor(laterAuthority)).body.data.bar).toBe(false);
   const domainAuthority = `external:${createHash("sha256").update("spacefast-email-domain\0bakecrew.test").digest("hex")}`;
@@ -3054,7 +3021,6 @@ test("Comments boots only while the plan has it on", async () => {
   const accessPage = {
     displayName: "Plan comments",
     accountUrl: null,
-    connections: [],
     exchange: {
       passwordUrl: "https://api.spacefast.com/acquire/plan-comments/password",
       requestUrl: "https://api.spacefast.com/acquire/plan-comments/request",
@@ -3276,7 +3242,6 @@ test("broadly public protected Space keeps shared edge caching for anonymous SDK
     accessPage: {
       displayName: "Broad Public SDK",
       accountUrl: null,
-      connections: [],
       exchange: null,
     },
   };

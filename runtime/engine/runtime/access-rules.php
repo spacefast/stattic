@@ -4,7 +4,6 @@ declare(strict_types=1);
 require_once __DIR__ . "/../shared/request-origin.php";
 require_once __DIR__ . "/share-oauth.php";
 require_once __DIR__ . "/access-legacy-compat.php";
-require_once __DIR__ . "/access-legacy-account-flow.php";
 require_once __DIR__ . "/access-legacy-redeem.php";
 
 require_once __DIR__ . "/../shared/security-telemetry.php";
@@ -16,6 +15,80 @@ require_once __DIR__ . '/../shared/egress.php';
 require_once __DIR__ . '/../shared/lock.php';
 require_once __DIR__ . '/../shared/record-store.php';
 require_once __DIR__ . '/../shared/space-roles.php';
+
+// The browser-state cookie: a host-only nonce a browser holds while a sign-in
+// it started is under way. A handoff naming `browserState` redeems only in the
+// browser holding the matching cookie, so a copied callback installs no session
+// elsewhere.
+const STATTIC_ACCESS_BROWSER_STATE_COOKIE_PREFIX = '__Host-spacefast_access_state_';
+const STATTIC_ACCESS_BROWSER_STATE_DEV_COOKIE_PREFIX = 'spacefast_access_state_dev_';
+const STATTIC_ACCESS_BROWSER_STATE_SECONDS = 600;
+
+function _stattic_access_browser_state_cookie_prefix(): string
+{
+    return _stattic_config_value('SPACEFAST_INSECURE_COOKIES') === '1'
+        ? STATTIC_ACCESS_BROWSER_STATE_DEV_COOKIE_PREFIX
+        : STATTIC_ACCESS_BROWSER_STATE_COOKIE_PREFIX;
+}
+
+function _stattic_access_browser_state_cookie_name(string $state): string
+{
+    return _stattic_access_browser_state_cookie_prefix() . substr($state, 0, 16);
+}
+
+function _stattic_access_browser_state_from_request(?string $expected = null): string
+{
+    if ($expected !== null) {
+        $value = $_COOKIE[_stattic_access_browser_state_cookie_name($expected)] ?? '';
+        return is_string($value) && hash_equals($expected, $value) ? $value : '';
+    }
+    $prefix = _stattic_access_browser_state_cookie_prefix();
+    foreach ($_COOKIE as $name => $value) {
+        if (
+            is_string($name)
+            && is_string($value)
+            && str_starts_with($name, $prefix)
+            && preg_match('/\A[a-f0-9]{64}\z/D', $value) === 1
+            && hash_equals($name, _stattic_access_browser_state_cookie_name($value))
+        ) {
+            return $value;
+        }
+    }
+    return '';
+}
+
+// Each nonce gets its own short-lived cookie name, so concurrent first-time
+// starts cannot overwrite each other before their callbacks return. Sequential
+// starts reuse an existing nonce and avoid growing the cookie jar.
+function _stattic_access_browser_state_begin(): string
+{
+    static $state = null;
+    if (is_string($state)) {
+        return $state;
+    }
+    $state = _stattic_access_browser_state_from_request();
+    if ($state !== '') {
+        return $state;
+    }
+    $state = bin2hex(random_bytes(32));
+    _stattic_set_cookie(
+        _stattic_access_browser_state_cookie_name($state),
+        $state,
+        STATTIC_ACCESS_BROWSER_STATE_SECONDS
+    );
+    return $state;
+}
+
+// The token's browserState claim when this browser holds the matching state
+// cookie, else ''.
+function _stattic_access_claims_browser_state(array $claims): string
+{
+    $tokenState = $claims['browserState'] ?? null;
+    if (!is_string($tokenState) || preg_match('/\A[a-f0-9]{64}\z/D', $tokenState) !== 1) {
+        return '';
+    }
+    return _stattic_access_browser_state_from_request($tokenState);
+}
 
 // Country and IP come ONLY from values a client cannot set (contracts §16, live
 // probe 2026-08-07). Every header the edge was assumed to own reaches PHP
@@ -1905,22 +1978,14 @@ function _stattic_compile_authorization_grant_index(array $projection): ?array
  * The authority references that admit an account as someone who belongs to
  * the Space: a Grant to its team or parent team, an invitation, an email
  * domain or a company sign-in. Not the public Grant, a share link, a password,
- * a machine token or a claim preview. A consent from the Space's own sign-in
- * (`share-consent:<consent>:<Grant>`) counts only when projected from a Grant
- * that is not public. A Grant with a start time (`notBefore`) never counts:
- * this list is compiled once per route sync, so it can't tell when that Grant
- * starts to admit anyone.
+ * a machine token or a claim preview. A Grant with a start time (`notBefore`)
+ * never counts: this list is compiled once per route sync, so it can't tell
+ * when that Grant starts to admit anyone.
  *
  * @return array<string, true>
  */
 function _stattic_grant_index_belonging(array $grants): array
 {
-    $publicGrantIds = [];
-    foreach ($grants as $grant) {
-        if (is_array($grant) && ($grant['audience']['kind'] ?? null) === 'public') {
-            $publicGrantIds[(string) ($grant['id'] ?? '')] = true;
-        }
-    }
     $belonging = [];
     foreach ($grants as $grant) {
         if (!is_array($grant) || !is_array($grant['audience'] ?? null)) {
@@ -1930,9 +1995,6 @@ function _stattic_grant_index_belonging(array $grants): array
         if (!in_array($kind, ['team', 'person', 'external'], true)
             || ($grant['audience']['issuer'] ?? null) === 'claim-preview'
             || isset($grant['constraints']['notBefore'])) {
-            continue;
-        }
-        if (_stattic_grant_index_is_legacy_public_consent($grant, $publicGrantIds)) {
             continue;
         }
         $reference = _stattic_grant_audience_reference($grant['audience']);
@@ -3424,7 +3486,9 @@ function _stattic_access_page_descriptor(array $serving): ?array
         return $memo[$memoKey] = null;
     }
     $displayName = is_string($raw['displayName'] ?? null) ? trim($raw['displayName']) : '';
-    $accountUrl = is_string($raw['accountUrl'] ?? null)
+    // Sign in with Spacefast's authorize URL. Nothing else is an account lane: a
+    // projection naming another account URL (the retired account acquire) has none.
+    $accountUrl = _stattic_share_oauth_is_account_url($raw['accountUrl'] ?? null)
         && _stattic_platform_destination_allowed($raw['accountUrl'])
         ? $raw['accountUrl']
         : null;
@@ -3554,7 +3618,7 @@ function _stattic_access_page_lanes(array $serving): ?array
 
 const STATTIC_ACCESS_STATUS_CODES = [
     'checked', 'no-grant', 'invalid-password', 'email-sent', 'email-failed',
-    'request-sent', 'request-confirm', 'request-pending', 'request-failed', 'link-expired', 'link-revoked',
+    'request-sent', 'request-failed', 'link-expired', 'link-revoked',
     'link-invalid', 'open-used', 'session-expired', 'rate-limited',
     'exchange-unavailable',
 ];
@@ -3675,23 +3739,12 @@ function _stattic_access_return_without_flow_params(string $returnPath): string
         . $fragment;
 }
 
-function _stattic_access_status_fragment(string $status, ?string $accountEmail = null): string
+function _stattic_access_status_fragment(string $status): string
 {
-    if ($status === 'no-grant' && $accountEmail !== null) {
-        return '<p class="sf-copy sf-access-status" role="status">You&#039;re signed in as <strong>'
-            . _stattic_html_escape($accountEmail)
-            . '</strong>, but this space hasn&#039;t let you in yet. Ask for an invite below.</p>';
-    }
-    // The visitor still has to act on an email link, so these lead with the
-    // action instead of reading like a passing notice. Only an older control
-    // plane mails a request confirmation (it answers the request lane
-    // `pending`); its link lasts 30 minutes.
+    // The visitor still has to act on an email link, so this leads with the
+    // action instead of reading like a passing notice.
     $actions = [
         'email-sent' => ['Check your email.', 'Use the confirmation link we sent to finish opening this page.'],
-        'request-confirm' => [
-            'Check your email to finish your request.',
-            'Open the confirmation link we sent. It expires in 30 minutes.',
-        ],
     ];
     if (isset($actions[$status])) {
         return '<p class="sf-copy sf-access-status sf-access-status-action" role="status"><strong>'
@@ -3704,9 +3757,6 @@ function _stattic_access_status_fragment(string $status, ?string $accountEmail =
         // The request is with the owner and nothing is left to confirm. Only
         // an approval is mailed: a denied unverified address hears nothing.
         'request-sent' => "Request sent. We'll email you if the owner lets you in.",
-        // An older control plane, with this account's hint: it skips the
-        // confirmation unless the account's address is unverified.
-        'request-pending' => "Request sent. If we emailed you a confirmation link, open it. We'll email you if the owner lets you in.",
         'request-failed' => "That request didn't go through. Try again in a moment.",
         'link-expired' => 'That link has expired. Ask whoever sent it for a fresh one — or use another way in.',
         'link-revoked' => 'That link was turned off. Use another way in, or ask for a new one.',
@@ -3726,8 +3776,7 @@ function _stattic_access_status_fragment(string $status, ?string $accountEmail =
 function _stattic_access_request_form(
     string $returnPath,
     string $summary,
-    bool $open = false,
-    ?array $accountHint = null
+    bool $open = false
 ): string {
     // Custom and older published access templates carry no icon CSS; without
     // intrinsic dimensions the SVG renders at the 300x150 replaced-element default.
@@ -3741,39 +3790,25 @@ function _stattic_access_request_form(
             : '<details class="sf-access-request"><summary>' . $lock . _stattic_html_escape($summary) . '</summary>')
         . '<form method="post" action="' . _stattic_html_escape(STATTIC_ACCESS_REQUEST_PATH) . '">'
         . '<input type="hidden" name="return" value="' . _stattic_html_escape($returnPath) . '">'
-        // A signed-in account is named in the status line; its address and
-        // the signed hint ride along so the owner sees the address verified.
-        . ($accountHint !== null
-            ? '<input type="hidden" name="email" value="' . _stattic_html_escape($accountHint['email']) . '">'
-                . '<input type="hidden" name="account_hint" value="' . _stattic_html_escape($accountHint['token']) . '">'
-            : '<label class="sf-access-field-label" for="sf-access-request-email">Email address</label>'
-                . '<input id="sf-access-request-email" class="sf-input" type="email" name="email" required autocomplete="email" placeholder="you@example.com">')
+        . '<label class="sf-access-field-label" for="sf-access-request-email">Email address</label>'
+        . '<input id="sf-access-request-email" class="sf-input" type="email" name="email" required autocomplete="email" placeholder="you@example.com">'
         . '<label class="sf-access-field-label" for="sf-access-request-message">Note to the owner (optional)</label>'
         . '<textarea id="sf-access-request-message" class="sf-input" name="message" maxlength="280" placeholder="A little context goes a long way."></textarea>'
         . '<button class="sf-button sf-button-accent" type="submit">Request access' . _stattic_access_arrow() . '</button>'
         . '<p class="sf-access-hint">The owner will review your request.</p>'
         . '</form>'
-        // Another address (a work one, say) drops the hint and reaches the owner unverified.
-        . ($accountHint !== null
-            ? '<p class="sf-sub"><a href="'
-                . _stattic_html_escape(_stattic_access_url_with_params($returnPath, ['sf_access' => 'no-grant']))
-                . '">Use a different email</a></p>'
-            : '')
         . ($open ? '</div>' : '</details>');
 }
 
 // A refused account needs a way to become a different one, same tab (an
 // embedded browser can lose both windows to a popup), keeping the refused
-// account signed in. With Sign in with Spacefast that is this Space's own
-// sign-in asking which account (`prompt=select_account`), so the door shows
-// its account chooser. The older account lane takes its add-account sign-in.
-function _stattic_access_switch_account_button(string $returnPath, bool $shareOAuth): string
+// account signed in: this Space's own sign-in asking which account
+// (`prompt=select_account`), so the door shows its account chooser.
+function _stattic_access_switch_account_button(string $returnPath): string
 {
     $switchHref = _stattic_access_url_with_params(
-        $shareOAuth ? STATTIC_SHARE_OAUTH_START_PATH : STATTIC_ACCESS_ACCOUNT_START_PATH,
-        $shareOAuth
-            ? ['return' => $returnPath, 'prompt' => 'select_account']
-            : ['return' => $returnPath, 'addAccount' => '1']
+        STATTIC_SHARE_OAUTH_START_PATH,
+        ['return' => $returnPath, 'prompt' => 'select_account']
     );
     return '<a class="sf-button sf-button-quiet sf-access-switch" href="'
         . _stattic_html_escape($switchHref) . '">Use another account</a>';
@@ -3806,8 +3841,7 @@ function _stattic_access_lanes_fragment(
     string $returnPath,
     string $status,
     ?string $emailContinuation,
-    ?string $requestedScope,
-    ?array $accountHint = null
+    ?string $requestedScope
 ): string
 {
     $html = '<div class="sf-access-lanes">';
@@ -3815,10 +3849,7 @@ function _stattic_access_lanes_fragment(
     $secondary = '';
     $dashboardLink = '';
     if (is_string($lanes['account'])) {
-        $shareOAuth = _stattic_share_oauth_is_account_url($lanes['account']);
-        $accountHref = _stattic_access_url_with_params($shareOAuth
-            ? STATTIC_SHARE_OAUTH_START_PATH
-            : STATTIC_ACCESS_ACCOUNT_START_PATH, [
+        $accountHref = _stattic_access_url_with_params(STATTIC_SHARE_OAUTH_START_PATH, [
             'return' => $returnPath,
         ]);
         if ($status === 'no-grant') {
@@ -3829,7 +3860,7 @@ function _stattic_access_lanes_fragment(
             // alone would keep showing this page. Neither re-check nor switch can
             // let this account in today, so both sit quietly under the invite.
             $secondary = '<div class="sf-actions sf-access-more">'
-                . _stattic_access_switch_account_button($returnPath, $shareOAuth)
+                . _stattic_access_switch_account_button($returnPath)
                 . '<a class="sf-button sf-button-quiet sf-access-account" href="'
                 . _stattic_html_escape($accountHref) . '">Check access again</a>'
                 . '</div>';
@@ -3901,7 +3932,7 @@ function _stattic_access_lanes_fragment(
             is_string($returnPathOnly) && $returnPathOnly !== '' ? $returnPathOnly : '/'
         );
         $markedScope = $requestedScope;
-        $justRequested = in_array($status, ['request-sent', 'request-pending', 'request-confirm'], true);
+        $justRequested = $status === 'request-sent';
         $marked = $status !== 'request-failed'
             && $markedScope !== null
             && $currentScope !== null
@@ -3933,8 +3964,7 @@ function _stattic_access_lanes_fragment(
             $html .= _stattic_access_request_form(
                 $returnPath,
                 'Request access',
-                $status === 'no-grant',
-                $accountHint
+                $status === 'no-grant'
             );
         }
     }
@@ -4048,8 +4078,9 @@ function _stattic_render_access_gate(array $serving, string $requestHost, array 
         )
         && _stattic_platform_bearer_token_from_request() === null
     ) {
-        if ($lanes['silent'] && _stattic_share_oauth_is_account_url($lanes['account'])) {
-            // Same rule as below: the probe is recorded before the browser leaves.
+        if ($lanes['silent'] && is_string($lanes['account'])) {
+            // Win or lose, the probe runs: recording it before the browser
+            // leaves is what stops a sign-in that finds nothing from looping.
             // Only the gate drawn for the very page this visitor asked for and
             // could not open, on a navigation the person started themselves,
             // carries the gate's proof (share-oauth.php `_stattic_share_gate_proof`).
@@ -4068,43 +4099,19 @@ function _stattic_render_access_gate(array $serving, string $requestHost, array 
                     : null
             );
         }
-        if ($lanes['silent'] && is_string($lanes['account'])) {
-            _stattic_access_legacy_silent_sso_redirect(
-                $serving,
-                $requestHost,
-                $host,
-                $lanes['account'],
-                $returnPath,
-                $identity,
-                $expired
-            );
-        }
     }
     if ($status === '' && $expired) {
         $status = 'session-expired';
     }
     $descriptor = $lanes['descriptor'];
-    $accountHint = $status === 'no-grant'
-        ? _stattic_access_account_hint($serving, $host, $_GET[STATTIC_ACCESS_ACCOUNT_HINT_PARAM] ?? null)
-        : null;
-    if ($accountHint !== null) {
-        // The state cookie may date from an earlier gate render; the invite
-        // request re-checks it, so keep it alive as long as the page can be sent.
-        _stattic_set_cookie(
-            _stattic_access_browser_state_cookie_name($accountHint['browserState']),
-            $accountHint['browserState'],
-            STATTIC_ACCESS_BROWSER_STATE_SECONDS
-        );
-    }
-    $statusFragment = _stattic_access_status_fragment($status, $accountHint['email'] ?? null);
+    $statusFragment = _stattic_access_status_fragment($status);
     $lanesFragment = _stattic_access_lanes_fragment(
         $lanes,
         $host,
         $returnPath,
         $status,
         $emailContinuation,
-        _stattic_access_identity_requested_path($identity),
-        $accountHint
+        _stattic_access_identity_requested_path($identity)
     );
     $title = is_string($descriptor['displayName'])
         ? $descriptor['displayName'] . ' is private'
@@ -4330,10 +4337,7 @@ function _stattic_access_handle_account_start(array $serving, string $requestHos
     // only an account sign-in at the callback writes it again, so a renewal
     // that comes back without one never repeats.
     $silent = ($_GET['silent'] ?? null) === '1';
-    $descriptor = _stattic_access_page_descriptor($serving);
-    $accountUrl = is_array($descriptor) && is_string($descriptor['accountUrl'] ?? null)
-        ? $descriptor['accountUrl']
-        : '';
+    $signIn = _stattic_share_oauth_url($serving) !== null;
     if ($silent) {
         _stattic_access_forget_returning_account();
         // Nobody asked to see this trip, so it never dead-ends, and it never
@@ -4344,30 +4348,23 @@ function _stattic_access_handle_account_start(array $serving, string $requestHos
             ? _stattic_current_session_identity($serving, $requestHost)
             : null;
         if (
-            _stattic_share_oauth_url($serving) === null
+            !$signIn
             || _stattic_access_principal_is_account(_stattic_access_identity_principal($identity))
         ) {
             _stattic_access_redirect($returnPath, 303);
         }
     }
-    if ($accountUrl === '') {
+    if (!$signIn) {
         _stattic_render_access_route_not_found();
     }
-    if (_stattic_share_oauth_url($serving) !== null) {
-        _stattic_share_oauth_begin(
-            $serving,
-            _stattic_canonicalize_host($requestHost),
-            $returnPath,
-            $silent,
-            // Nobody waits in a browser for a silent start, so it is never an app's.
-            desktopPort: $silent ? null : _stattic_share_oauth_desktop_port_asked(),
-            mobileTarget: $silent ? null : _stattic_share_oauth_mobile_target_asked()
-        );
-    }
-    _stattic_access_legacy_account_start_redirect(
-        $accountUrl,
+    _stattic_share_oauth_begin(
+        $serving,
         _stattic_canonicalize_host($requestHost),
-        $returnPath
+        $returnPath,
+        $silent,
+        // Nobody waits in a browser for a silent start, so it is never an app's.
+        desktopPort: $silent ? null : _stattic_share_oauth_desktop_port_asked(),
+        mobileTarget: $silent ? null : _stattic_share_oauth_mobile_target_asked()
     );
 }
 
@@ -4609,11 +4606,7 @@ function _stattic_access_handle_request_invite(array $serving, string $requestHo
     if ($email === '' || strlen($email) > 320 || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
         _stattic_access_gate_after_post($serving, $requestHost, $returnPath, 'request-failed');
     }
-    // A verified hint marks the address verified for the owner, so only
-    // forward one this browser was handed, for exactly the posted address.
     $host = _stattic_canonicalize_host($requestHost);
-    $postedHint = _stattic_access_account_hint($serving, $host, $_POST['account_hint'] ?? null);
-    $accountHint = $postedHint !== null && $postedHint['email'] === $email ? $postedHint['token'] : '';
     // The exchange meters requests per browser, never by the address this
     // runtime sees (the provider's proxy). A first request names its browser,
     // and the session below keeps the name for the next one.
@@ -4633,8 +4626,7 @@ function _stattic_access_handle_request_invite(array $serving, string $requestHo
                 'email' => $email,
                 'requestedRole' => 'viewer',
             ],
-            $message !== '' ? ['message' => $message] : [],
-            $accountHint !== '' ? ['accountHint' => $accountHint] : []
+            $message !== '' ? ['message' => $message] : []
         ),
         _stattic_access_exchange_headers($lanes['exchange'], $context, 'application/json')
     );
@@ -4654,12 +4646,7 @@ function _stattic_access_handle_request_invite(array $serving, string $requestHo
             ...($presentedBrowser === null ? ['anonymousId' => $browser] : []),
         ]
     );
-    _stattic_access_gate_after_post(
-        $serving,
-        $requestHost,
-        $returnPath,
-        _stattic_access_legacy_request_invite_status($result['body'] ?? null, $accountHint)
-    );
+    _stattic_access_gate_after_post($serving, $requestHost, $returnPath, 'request-sent');
 }
 
 function _stattic_callback_authorities(array $verified): array
@@ -6056,7 +6043,7 @@ function _stattic_access_handle_session(array $serving, string $requestHost): ne
         ];
         // Whether this session gets the Space bar, decided here from what the
         // session holds and never by page script. Said only where the control
-        // plane projected a bar (its capability and `share.sign_in` on).
+        // plane projected a bar (its box declares the capability).
         require_once __DIR__ . '/../shared/bootstrap-config.php';
         require_once __DIR__ . '/space-bar.php';
         if (_stattic_spacefast_bar_projected($serving)) {

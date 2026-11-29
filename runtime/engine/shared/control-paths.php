@@ -95,8 +95,8 @@ const SPACEFAST_CONTROL_PATHS = [
     ['path' => STATTIC_UPLOADS_PUBLIC_URL_PREFIX, 'match' => 'prefix', 'visitor' => true, 'tenant' => false, 'stage' => 'entry', 'handler' => 'uploads_object'],
 
     // Legacy access aliases under `/__spacefast/access/*`, `/__/<token>`, and
-    // `/__sf/redeem` (old-engine compat S12), kept for links, CLIs, and older
-    // control-plane images in the wild.
+    // `/__sf/redeem`, kept for links, CLIs, and older control-plane images in
+    // the wild.
     ['path' => STATTIC_ACCESS_ACCOUNT_START_PATH, 'match' => 'exact', 'visitor' => true, 'tenant' => false, 'stage' => 'entry', 'handler' => 'access_account_start'],
     ['path' => STATTIC_ACCESS_SESSION_PATH, 'match' => 'exact', 'visitor' => true, 'tenant' => false, 'stage' => 'entry', 'handler' => 'access_session'],
     ['path' => STATTIC_ACCESS_LOGOUT_PATH, 'match' => 'exact', 'visitor' => true, 'tenant' => false, 'stage' => 'entry', 'handler' => 'access_logout'],
@@ -123,12 +123,6 @@ const SPACEFAST_CONTROL_PATHS = [
     ['path' => STATTIC_RUNTIME_NAMESPACE_PATH . '/zero/connectors/', 'match' => 'prefix', 'admit' => '_stattic_control_path_admit_legacy_zero_connectors', 'visitor' => true, 'tenant' => false, 'stage' => 'entry', 'handler' => 'connectors'],
     ['path' => STATTIC_ZERO_CANONICAL_NAMESPACE_PATH, 'match' => 'namespace', 'fold' => true, 'admit' => '_stattic_control_path_admit_zero_route', 'visitor' => true, 'tenant' => false, 'stage' => 'route-index', 'handler' => 'invoke_zero'],
     ['path' => STATTIC_RUNTIME_NAMESPACE_PATH . '/zero', 'match' => 'namespace', 'fold' => true, 'admit' => '_stattic_control_path_admit_zero_route', 'visitor' => true, 'tenant' => false, 'stage' => 'route-index', 'handler' => 'invoke_zero'],
-
-    // Legacy readiness probe fallback for engines older than
-    // `runtime.health.serving.v1` (`compat/old-engine.ts` S26). Remove after
-    // `LEGACY_PROBE_PATH` is deleted from control-plane `runtime-health.ts` and
-    // no older control-plane image can reach a box.
-    ['path' => '/__stattic_probe', 'match' => 'exact', 'visitor' => true, 'tenant' => true, 'stage' => 'probe', 'handler' => 'probe'],
 
     // =========================================================================
     // 3. Namespace catch-alls (private-by-default & reserved from tenant code)

@@ -127,12 +127,12 @@ function routeConfig() {
       spaceClaimed: true,
       accessPage: {
         displayName: "Connectors",
-        accountUrl: "https://api.spacefast.test/v1/access/acquire/connectors",
-        connections: [],
+        accountUrl: "https://api.spacefast.test/v1/auth/oauth2/authorize",
+        issuer: "https://api.spacefast.test/v1/auth",
         exchange: {
-          passwordUrl: "https://api.spacefast.test/v1/access/acquire/connectors/password",
-          tokenUrl: "https://api.spacefast.test/v1/access/acquire/connectors/token",
-          requestUrl: "https://api.spacefast.test/v1/access/acquire/connectors/request",
+          passwordUrl: "https://access.spacefast.test/acquire/connectors/password",
+          tokenUrl: "https://access.spacefast.test/acquire/connectors/token",
+          requestUrl: "https://access.spacefast.test/acquire/connectors/request",
           credential: EXCHANGE_CREDENTIAL,
         },
       },

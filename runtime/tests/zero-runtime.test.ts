@@ -49,9 +49,9 @@ function zeroAction(entry: ResponseEntry | null): Record<string, unknown> | null
 // access-page exchange can mint no session at all and every handoff denies.
 const EXCHANGE_CREDENTIAL = "runtime-zero-exchange-credential-0123456789";
 const ACCESS_EXCHANGE = {
-  passwordUrl: "https://api.spacefast.test/v1/access/acquire/zero/password",
-  tokenUrl: "https://api.spacefast.test/v1/access/acquire/zero/token",
-  requestUrl: "https://api.spacefast.test/v1/access/acquire/zero/request",
+  passwordUrl: "https://access.spacefast.test/acquire/zero/password",
+  tokenUrl: "https://access.spacefast.test/acquire/zero/token",
+  requestUrl: "https://access.spacefast.test/acquire/zero/request",
   credential: EXCHANGE_CREDENTIAL,
 };
 
@@ -552,8 +552,8 @@ test("Zero identity uses the canonical access session (guest fallback, then memb
         acquireUrl: "https://access.spacefast.test/acquire/zero",
         accessPage: {
           displayName: "Zero Identity",
-          accountUrl: "https://api.spacefast.test/v1/access/acquire/opaque-zero",
-          connections: [],
+          accountUrl: "https://api.spacefast.test/v1/auth/oauth2/authorize",
+          issuer: "https://api.spacefast.test/v1/auth",
           exchange: ACCESS_EXCHANGE,
         },
         spaceClaimed: true,
@@ -603,29 +603,25 @@ test("Zero identity uses the canonical access session (guest fallback, then memb
     // The canonical spelling and the frozen-client alias reach the same
     // auth_start operation with byte-identical results. A capsule built
     // against the SDK always names its provider here; a Space that never
-    // enabled Users still has to serve those buttons through the hosted
-    // account flow rather than refusing them.
+    // enabled Users still has to serve those buttons through the Space's own
+    // sign-in rather than refusing them.
     for (const startPath of [
       "/__zero/auth/start?returnTo=%2Faccount%3Ftab%3Dprofile&provider=google",
       "/__zero/auth/start?returnTo=%2Faccount%3Ftab%3Dprofile&provider=gravatar",
       "/__spacefast/zero/auth/gravatar/start?returnTo=%2Faccount%3Ftab%3Dprofile",
     ]) {
       const signIn = await get(idRuntime, host, startPath);
-      expect({ status: signIn.status, body: await signIn.clone().text() }).toEqual({
-        status: 302,
-        body: "Redirecting.\n",
-      });
+      expect(signIn.status).toBe(302);
       const signInUrl = new URL(signIn.headers.get("location") ?? "");
       expect(signInUrl.origin + signInUrl.pathname).toBe(
-        "https://api.spacefast.test/v1/access/acquire/opaque-zero",
+        "https://api.spacefast.test/v1/auth/oauth2/authorize",
       );
-      expect(signInUrl.searchParams.get("provider")).toBe(
-        startPath.includes("provider=google") ? "google" : null,
+      expect(signInUrl.searchParams.get("client_id")).toBe("spacefast-share:spc_zero_identity");
+      expect(signInUrl.searchParams.get("redirect_uri")).toBe(
+        `https://${host}/__spacefast/callback`,
       );
-      expect(signInUrl.searchParams.get("host")).toBe(host);
       expect(signInUrl.searchParams.get("return")).toBe("/account?tab=profile");
-      expect(signInUrl.searchParams.get("browserState")).toMatch(/^[a-f0-9]{64}$/);
-      expect(signIn.headers.get("set-cookie")).toContain("spacefast_access_state_dev_");
+      expect(signInUrl.searchParams.get("code_challenge_method")).toBe("S256");
     }
     // The capsule's start is an account start too: the page leaves the Space
     // as a return page (the shared corpus), never with a tag preview, and
@@ -2130,7 +2126,6 @@ test("an access-protected Zero endpoint pins private revalidation over a runner-
         accessPage: {
           displayName: "Zero Cache Private",
           accountUrl: null,
-          connections: [],
           exchange: ACCESS_EXCHANGE,
         },
         spaceClaimed: true,

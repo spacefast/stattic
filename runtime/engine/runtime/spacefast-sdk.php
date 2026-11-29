@@ -270,7 +270,6 @@ function _stattic_spacefast_sdk_page_config(
         ? _stattic_spacefast_bar_tried($serving, $requestHost)
         : null;
     if ($bar !== null && $collabBase !== null) {
-        require_once __DIR__ . '/share-oauth.php';
         $config['bar'] = [
             'frame' => $bar['frame'],
             ...($bar['dashboard'] !== null ? ['dashboard' => $bar['dashboard']] : []),
@@ -279,19 +278,11 @@ function _stattic_spacefast_sdk_page_config(
             ...(is_string($bar['brand_name'] ?? null) ? ['brandName' => $bar['brand_name']] : []),
             ...(is_string($bar['brand_logo'] ?? null) ? ['brandLogo' => $bar['brand_logo']] : []),
             // A Space anyone may open: only a browser with the returning-account
-            // marker asks the session, so a visitor without one costs nothing,
-            // and anyone it does not draw the frame for gets the mark: Sign in
-            // on this Space, and the Space on Spacefast.
+            // marker asks the session, so a visitor without one costs nothing.
+            // Everyone the session gives no bar sees the page as its author made
+            // it: a visitor Sign in is the author's button (`space.access.signIn()`).
             ...(($bar['public'] ?? false) === true
-                ? [
-                    'public' => ['marker' => _stattic_returning_account_cookie_name() . '='],
-                    'mark' => [
-                        'links' => [],
-                        ...(_stattic_share_oauth_url($serving) !== null
-                            ? ['signIn' => STATTIC_SHARE_OAUTH_START_PATH]
-                            : []),
-                    ],
-                ]
+                ? ['public' => ['marker' => _stattic_returning_account_cookie_name() . '=']]
                 : []),
         ];
     }

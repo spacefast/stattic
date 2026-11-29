@@ -247,12 +247,14 @@ test("native finalize publishes and serves a site end to end", async () => {
 // The space card addresses this path on the version's own public URL, so it
 // must be a path the version SERVES publicly. The finalizer picks it once from
 // the catalog; the control plane stores what it is told.
-test("finalize names the version's first public served image for the space card", async () => {
+test("finalize names the public card image and the favicon shown on sign-in", async () => {
   const files = {
     ".hidden/cover.png": "private cover bytes\n",
+    "favicon.ico": "authored icon bytes\n",
     "assets/logo.png": "public logo bytes\n",
     "assets/zzz.png": "second image\n",
-    "index.html": "<h1>gallery</h1>\n",
+    "index.html":
+      '<html><head><base href="/assets/"><link rel="icon" href="zzz.png?v=2&amp;locale=en"></head><body>gallery</body></html>',
   };
   const session = await createDeclaredSession(rt, "spc_preview", "ver_preview_1", files);
   await uploadSessionBlobs(rt, session, files);
@@ -266,21 +268,26 @@ test("finalize names the version's first public served image for the space card"
   // Not `.hidden/cover.png`, which sorts first but is never served, and not
   // `assets/zzz.png`, which is an image but not the first one.
   expect(body.preview_image_path).toBe("assets/logo.png");
+  expect(body.favicon).toBe("/assets/zzz.png?v=2&locale=en");
   // Stage telemetry describes the RUN, so it cannot be read back from immutable
   // metadata. It rides the native finalizer's envelope through PHP untouched.
   expect(body.telemetry?.stagedFiles).toBe(Object.keys(files).length);
   expect(body.telemetry?.skippedFiles).toBe(0);
 
-  const textOnly = { "index.html": "<h1>no pictures</h1>\n" };
+  const textOnly = {
+    "index.html": "<h1>no public pictures</h1>\n",
+    "favicon.ico": "private artwork",
+  };
   const plain = await createDeclaredSession(rt, "spc_preview", "ver_preview_2", textOnly);
   await uploadSessionBlobs(rt, plain, textOnly);
   const plainResponse = await finalize(rt, "spc_preview", "ver_preview_2", {
     upload_id: plain.uploadId,
+    serving: { config: {}, private_sources: ["favicon.ico"] },
   });
   expect(plainResponse.status).toBe(200);
-  expect(
-    ((await plainResponse.json()) as { preview_image_path: string | null }).preview_image_path,
-  ).toBeNull();
+  const privateReceipt = runtimeVersionFinalizeResponseSchema.parse(await plainResponse.json());
+  expect(privateReceipt.preview_image_path).toBeNull();
+  expect(privateReceipt.favicon).toBeNull();
 });
 
 test("missing binary fails closed with 503 and builds nothing", async () => {

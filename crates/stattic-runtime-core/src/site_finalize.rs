@@ -27,8 +27,8 @@ use crate::config::diagnostics::DiagnosticSeverity;
 use crate::config::jsonc::parse as parse_jsonc;
 use crate::content::{
     advertised_image_file, advertised_image_host, is_pipeline_source, materialize_html_pipeline,
-    HtmlPipelineContext, HtmlPipelineOutcome, ShareImageSource, IMPLICIT_FAVICON_PATH,
-    PIPELINE_SOURCE_MAX_BYTES,
+    published_favicon, HtmlPipelineContext, HtmlPipelineOutcome, ShareImageSource,
+    IMPLICIT_FAVICON_PATH, PIPELINE_SOURCE_MAX_BYTES,
 };
 use crate::csp::PlatformCspSources;
 use crate::finalize::{
@@ -1255,6 +1255,22 @@ fn run_finalize_pipeline(
     catalog.hygiene_scan_policy_digest = scan_output.hygiene_scan_policy_digest;
     catalog.decompression_scan_policy_digest = scan_output.decompression_scan_policy_digest;
     let diagnostics = runtime_diagnostics(diagnostics);
+    let homepage = route_tables
+        .get("production")
+        .unwrap_or(&table)
+        .get("/")
+        .filter(|entry| entry.status == 200 && entry.html && entry.action.is_none())
+        .and_then(|entry| entry.blob.as_ref())
+        .map(|sha| blob_path(&blobs, sha));
+    let favicon = published_favicon(
+        homepage.as_deref(),
+        serving_config
+            .get("meta")
+            .and_then(|meta| meta.get("favicon"))
+            .and_then(Value::as_str),
+        &public_set,
+        &assigned_hostnames,
+    );
     let preview_image = preview_image_path(&catalog);
 
     let debug_json = json!({
@@ -1307,6 +1323,7 @@ fn run_finalize_pipeline(
         routing: &'a RS,
         route_inventory: &'a RI,
         preview_image_path: Option<&'a str>,
+        favicon: Option<&'a str>,
         readiness_target: &'a Value,
         root: &'a str,
         tables: &'a BTreeMap<String, String>,
@@ -1348,6 +1365,7 @@ fn run_finalize_pipeline(
         routing: &routing_summary,
         route_inventory: &route_inventory,
         preview_image_path: preview_image,
+        favicon: favicon.as_deref(),
         readiness_target: &readiness_target,
         root: &published.root_file,
         tables: &published.tables,
@@ -2920,6 +2938,7 @@ export default defineConfig({{ name: "hosted", admin: false }});"#
             .is_file());
 
         let metadata = finalized_metadata(&private);
+        assert_eq!(metadata["favicon"], "/favicon.svg");
         let routes = metadata["routeInventory"]["routes"].as_array().unwrap();
         assert!(routes
             .iter()

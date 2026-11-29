@@ -578,6 +578,120 @@ fn source_head(path: &Path) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+// lol_html preserves character references in attributes; the URL a browser requests
+// has them decoded. Only an escaped href needs a tokenized copy of its start tag.
+#[cfg(not(target_family = "wasm"))]
+fn favicon_href(html: &str, element: &lol_html::html_content::Element<'_, '_>) -> Option<String> {
+    let href = element.get_attribute("href")?;
+    if !href.contains('&') {
+        return Some(href);
+    }
+    let tag_html = html.get(element.source_location().bytes())?;
+    html5gum::Tokenizer::new(tag_html)
+        .flatten()
+        .find_map(|token| {
+            let html5gum::Token::StartTag(tag) = token else {
+                return None;
+            };
+            let value = tag.attributes.get(b"href".as_slice())?;
+            std::str::from_utf8(&value.value).ok().map(str::to_string)
+        })
+}
+
+/// Read the completed live homepage, including adopted and template-substituted HTML.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn published_favicon(
+    homepage: Option<&Path>,
+    configured: Option<&str>,
+    public_files: &BTreeSet<String>,
+    assigned_hostnames: &[String],
+) -> Option<String> {
+    let html = homepage.map(source_head).unwrap_or_default();
+    let mut base_href = None;
+    let mut references = Vec::new();
+    let _ = scan_html(
+        &html,
+        RewriteStrSettings::new()
+            .append_element_content_handler(element!("head > base[href]", |el| {
+                if base_href.is_none() {
+                    base_href = favicon_href(&html, el);
+                }
+                Ok(())
+            }))
+            .append_element_content_handler(element!("head > link[href][rel]", |el| {
+                if el
+                    .get_attribute("rel")
+                    .is_some_and(|rel| rel.split_ascii_whitespace().any(is_icon_rel_token))
+                {
+                    if let Some(href) = favicon_href(&html, el) {
+                        references.push(href);
+                    }
+                }
+                Ok(())
+            })),
+    );
+    let home = url::Url::parse("https://local.invalid/").ok()?;
+    let resolve = |reference: &str, base: Option<&str>| {
+        if reference.trim().is_empty() {
+            return None;
+        }
+        let base_url = base
+            .and_then(|href| home.join(href).ok())
+            .unwrap_or_else(|| home.clone());
+        let resolved = base_url.join(reference.trim()).ok()?;
+        if resolved.scheme() != "https"
+            || !resolved.username().is_empty()
+            || resolved.password().is_some()
+            || resolved.as_str().len() > 2000
+        {
+            return None;
+        }
+        let local_path = advertised_image_file_with_base(reference, "", assigned_hostnames, base);
+        if let Some(path) = local_path {
+            // A local path beginning with // would turn into a different host when returned as a URL.
+            if resolved.path().starts_with("//") {
+                return None;
+            }
+            let source_path = path
+                .strip_suffix(";sf-icon")
+                .filter(|p| provider_reserved_icon_path(&format!("/{p}")))
+                .unwrap_or(&path);
+            if !public_files.contains(source_path) {
+                return None;
+            }
+            return Some(if resolved.origin() == home.origin() {
+                resolved[url::Position::BeforePath..].to_string()
+            } else {
+                resolved.to_string()
+            });
+        }
+        let host = resolved.host_str()?;
+        if host == "local.invalid"
+            || assigned_hostnames
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(host))
+        {
+            return None;
+        }
+        Some(resolved.to_string())
+    };
+    references
+        .iter()
+        .find_map(|href| resolve(href, base_href.as_deref()))
+        .or_else(|| configured.and_then(|href| resolve(href, None)))
+        .or_else(|| {
+            [
+                "favicon.ico",
+                "favicon.svg",
+                "favicon.png",
+                "apple-touch-icon.png",
+            ]
+            .into_iter()
+            .find(|path| public_files.contains(*path))
+            .map(|path| format!("/{path}"))
+        })
+}
+
 /// The files one served HTML document at `page_path` advertises as its link
 /// preview image.
 fn advertised_image_files(

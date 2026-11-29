@@ -373,7 +373,7 @@ test("one person signs in, uses the bar, switches and signs out, and the switch 
 
   // 1. A signed-out visitor, and an anonymous visitor on a public Space, load
   //    no bar frame/module and make no session or bar request; the public Space
-  //    draws only the zero-network anonymous mark.
+  //    shows its page as its author made it, with no Sign in of ours.
   await checkpoint("1 signed-out and public visitors load no bar", async () => {
     const page = await context.newPage();
     await page.goto(docsUrl());
@@ -393,7 +393,7 @@ test("one person signs in, uses the bar, switches and signs out, and the switch 
     expect(
       page.frames().filter((frame) => frame.url().startsWith(`${fixture.accessOrigin}/bar/`)),
     ).toEqual([]);
-    await expectUi(page.locator('spacefast-bar[data-sf-bar="anonymous_mark"]')).toHaveCount(1);
+    await expectUi(page.locator("spacefast-bar")).toHaveCount(0);
     await page.close();
   });
 
@@ -551,7 +551,9 @@ test("one person signs in, uses the bar, switches and signs out, and the switch 
     await page.waitForURL(
       (url) => url.origin === fixture.apiOrigin && url.pathname === "/oauth/authorize",
     );
-    await expectUi(page.getByRole("heading", { name: "Choose an account" })).toBeVisible();
+    await expectUi(
+      page.getByRole("heading", { name: /^Choose a Spacefast account to continue to / }),
+    ).toBeVisible();
     await continueOnDoor(page, /Sam Second/);
     // Sam's first sign-in on this Space: the door asks once.
     await continueOnDoor(page, /^Continue as Sam$/);

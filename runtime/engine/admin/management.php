@@ -660,6 +660,9 @@ function _stattic_runtime_finalize_ready_response(string $privateRoot, string $s
         ...(is_array($metadata['zeroV2']['summary'] ?? null) ? ['zero_v2_app' => $metadata['zeroV2']['summary']] : []),
         'manifest' => _stattic_runtime_catalog_manifest($catalog),
         'preview_image_path' => $previewImagePath,
+        // Older native finalizers did not record the published icon. Omission keeps
+        // their receipts distinguishable from versions known to have no favicon.
+        ...(array_key_exists('favicon', $metadata) ? ['favicon' => $metadata['favicon']] : []),
         'readiness_target' => $readinessTarget,
         ...($digests !== null ? ['catalog_digests' => $digests] : []),
         ...($delta !== null ? ['delta' => [

@@ -229,13 +229,8 @@ const bootConfigSchema = z
         brandName: z.string().optional(),
         brandLogo: z.string().optional(),
         public: z.object({ marker: z.string() }).optional(),
-        mark: z
-          .object({
-            links: z.array(z.object({ label: z.string(), href: z.string() })),
-            signIn: z.string().optional(),
-          })
-          .optional(),
       })
+      .strict()
       .optional(),
     scripts: z.array(z.object({ src: z.string() }).loose()).optional(),
     runtime: z.object({ live: z.boolean(), brand: z.string() }).optional(),
@@ -2722,7 +2717,6 @@ test("on a public Space the bar loads only behind the sign-in marker, and only a
   }
   expect(anonymous.cacheControl).toContain("public");
   expect(bootConfig(anonymous.body)?.bar?.public).toEqual({ marker: "spacefast_returning_dev=" });
-  expect(bootConfig(anonymous.body)?.bar?.mark).toEqual({ links: [] });
 
   const page = (documentCookie: string, sessionCookie: string) =>
     bootSdkInPage(anonymous.body, {
@@ -2735,9 +2729,11 @@ test("on a public Space the bar loads only behind the sign-in marker, and only a
         }),
     });
   const withoutMarker = await page("", "");
+  // A visitor sees the page as its author made it, with no Sign in of ours:
+  // only the Comments this Space turned on.
   expect(withoutMarker.sessionReads).toBe(0);
-  expect(withoutMarker.barState).toBe("anonymous_mark");
-  expect(withoutMarker.added).not.toContain("https://cast.example.test/sdk/v2/collab.js");
+  expect(withoutMarker.barState).toBeNull();
+  expect(withoutMarker.added).toContain("https://cast.example.test/sdk/v2/collab.js");
   expect(withoutMarker.added).not.toContain("https://cast.example.test/sdk/v2/bar.js");
   const memberPage = await page(member.documentCookie, member.cookie);
   expect(memberPage.sessionReads).toBe(1);
@@ -2751,8 +2747,11 @@ test("on a public Space the bar loads only behind the sign-in marker, and only a
 
   const strangerPage = await page(stranger.documentCookie, stranger.cookie);
   expect(strangerPage.sessionReads).toBe(1);
-  expect(strangerPage.added).toEqual([`https://${host}${RUNTIME_TRACKER_SCRIPT_PATH}`]);
-  expect(strangerPage.barState).toBe("anonymous_mark");
+  expect(strangerPage.added).toEqual([
+    `https://${host}${RUNTIME_TRACKER_SCRIPT_PATH}`,
+    "https://cast.example.test/sdk/v2/collab.js",
+  ]);
+  expect(strangerPage.barState).toBeNull();
   expect((await sessionFor(consentAuthority("cns_member"))).body.data.bar).toBe(true);
   expect((await sessionFor(consentAuthority("cns_stranger"))).body.data.bar).toBe(false);
   expect((await sessionFor(consentAuthority("cns_scheduled"))).body.data.bar).toBe(false);
@@ -2814,7 +2813,7 @@ async function bootSdkInPage(
     script.textContent = sdkBody;
     view.document.head.appendChild(script);
     const settled = () =>
-      scripts().some((src) => /\/sdk\/v1\/(?:collab|bar)\.js$/.test(src)) ||
+      scripts().some((src) => /\/sdk\/v\d+\/(?:collab|bar)\.js$/.test(src)) ||
       view.document.querySelector("spacefast-bar[data-sf-bar]") !== null;
     const deadline = Date.now() + 5_000;
     while (!settled() && Date.now() < deadline) {
@@ -3229,7 +3228,6 @@ test("sdk.js applies per-Space brand override and white-label Space Bar config w
     brandName: "Acme Cloud",
     brandLogo: "https://cdn.acme.example/logo.svg",
     public: { marker: "spacefast_returning_dev=" },
-    mark: { links: [] },
   });
 });
 

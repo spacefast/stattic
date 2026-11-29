@@ -1,7 +1,7 @@
 {
-  "revision": "97e75515ed39690596a1dc801c6bdbcc2f111acb",
+  "revision": "b9856453e831d64c959d2dd213c3fc1982a72796",
   "sourceHash": "c5fc5fe8f997efdf1cb40634967e1bb68b21608f96abf3551557ecbc6e721d21",
-  "manifestSha256": "50afab147739a789075fbb9ddbe17da80bd6ff0cd1bdda52ff92529b4e456c74",
+  "manifestSha256": "1edffe73788cba4c448371976e45deae958f2a4c8558eecd831bfe9aa7418627",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "ce8613f3d26be1a74488f75c432646f211e8e2b62b7bd44458b674ff22041ad3"
+      "sha256": "c8243ee675ec3e131ff52d4deebab423561e81506461fe8ee862359bddb8e7b1"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "87c0916574e1b582a5c63b22ce33ed34fc4f8ec251aeabacbdcb13c5fe2f18f7"
+      "sha256": "a74ca2cb363b04e3f47df947e78c2851ef5d15d5064901cfb4726cb28a13c2e4"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -29741,7 +29741,7 @@
     },
     {
       "path": "runtime/browser-specs/control-plane-access-fixture-main.ts",
-      "sha256": "fc05563fe5f03ebb4e738293a2eb315f33ab904682e1d064a5fd6743aaca9600"
+      "sha256": "daed1dca09ff40867e1f3e79d2383826c91fc5823f915f14472c10fa08b183de"
     },
     {
       "path": "runtime/browser-specs/control-plane-access-fixture.ts",
@@ -29777,7 +29777,7 @@
     },
     {
       "path": "runtime/browser-specs/sign-in-flow-fixture-main.ts",
-      "sha256": "36cc6659dc541fc42c11bc19c0cceea75642e585378c1dd970aece9a4d0d6a3c"
+      "sha256": "2a940e28e3642e9b2b0d8748f70d463e4e3503cc1a5856a40127d25d7c070d0a"
     },
     {
       "path": "runtime/browser-specs/sign-in-flow-fixture.ts",
@@ -30585,7 +30585,7 @@
     },
     {
       "path": "runtime/tests/access-page.test.ts",
-      "sha256": "42d8393067be78bc27ecdc1150b39ef9f0bea17a3435f0ee0d8a460fe7ade1db"
+      "sha256": "4612a0ae6ff5a89401842e5a37707ddcc59667c4ef17a8eb490c3884c889ab85"
     },
     {
       "path": "runtime/tests/access-rules-digest-parity.test.ts",
@@ -30641,7 +30641,7 @@
     },
     {
       "path": "runtime/tests/connectors-publish.test.ts",
-      "sha256": "96b664f9e05e8155b96b312a4614d5d12290e1e6e631fd6ab19c85e1e4298101"
+      "sha256": "e46394f688e71c31b61b25c60985aefa3d1e78b5bb803f0172e017818b7cb22a"
     },
     {
       "path": "runtime/tests/connectors.test.ts",
@@ -30965,7 +30965,7 @@
     },
     {
       "path": "runtime/tests/poppy-publish.test.ts",
-      "sha256": "132561a31b546b542ee2da17aded6bfd65b5193b86c69c4a0897b52b1c21368c"
+      "sha256": "384c3dec931694447856aad67bb7999fa1549eaa3ab7986f3cfb1ba55f69126d"
     },
     {
       "path": "runtime/tests/prepare-ci.sh",
@@ -31125,7 +31125,7 @@
     },
     {
       "path": "runtime/tests/version-delete-tombstones.test.ts",
-      "sha256": "9f44df90d0e7de983a31f4259619df94bb2d9b1e9d5b6ff0ae7ad5b6beae1a33"
+      "sha256": "7d0a784201e49c083471241d43f0d4d25be490b5a689c8c50e259ed58e041b9c"
     },
     {
       "path": "runtime/tests/version-files.test.ts",

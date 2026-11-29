@@ -44,9 +44,7 @@ test("deleted versions stay tombstoned across later deletes and a takedown resto
     );
     cleanup.defer(() => dropTestDatabases({ adminUrl, runId, workerCount: 1 }));
   }
-  const runtimeBinary = process.env.SPACEFAST_RUNTIME_BIN;
   await import("../../apps/control-plane/src/test-env.js");
-  if (runtimeBinary !== undefined) process.env.SPACEFAST_RUNTIME_BIN = runtimeBinary;
   const { eq } = await import("drizzle-orm");
   const { db } = await import("../../apps/control-plane/src/db/client.js");
   const { channels, runtimeBoxes, spaces, versions } =

@@ -48,10 +48,7 @@ export async function main(): Promise<void> {
   // run's database. No network here but loopback (confined.sh). run.ts has
   // checked that the engine's pinned WordPress toolkit and the hosted dashboard
   // build are on disk.
-  const runtimeBin = process.env.SPACEFAST_RUNTIME_BIN;
   await import("../../apps/control-plane/src/test-env.ts");
-  if (runtimeBin === undefined) delete process.env.SPACEFAST_RUNTIME_BIN;
-  else process.env.SPACEFAST_RUNTIME_BIN = runtimeBin;
 
   const API_ORIGIN = "https://api.spacefast.com";
   // The platform hostnames the fixture serves.

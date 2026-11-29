@@ -15,13 +15,7 @@ export async function main(): Promise<void> {
 
   // Loaded by control-plane-access-fixture.ts once it has checked the namespace
   // and the run's database.
-  const runtimeBin = process.env.SPACEFAST_RUNTIME_BIN;
   await import("../../apps/control-plane/src/test-env.ts");
-  if (runtimeBin === undefined) {
-    delete process.env.SPACEFAST_RUNTIME_BIN;
-  } else {
-    process.env.SPACEFAST_RUNTIME_BIN = runtimeBin;
-  }
 
   const [
     { deliveryExchangeContractRoutes },

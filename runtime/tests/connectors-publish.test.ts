@@ -43,9 +43,7 @@ test("a published config role reads once for every viewer and writes only for a 
     );
     cleanup.defer(() => dropTestDatabases({ adminUrl, runId, workerCount: 1 }));
   }
-  const runtimeBinary = process.env.SPACEFAST_RUNTIME_BIN;
   await import("../../apps/control-plane/src/test-env.js");
-  if (runtimeBinary !== undefined) process.env.SPACEFAST_RUNTIME_BIN = runtimeBinary;
   const { createApp } = await import("../../apps/control-plane/src/app.js");
   const { db } = await import("../../apps/control-plane/src/db/client.js");
   const { authMembers } = await import("../../apps/control-plane/src/db/schema/auth.js");

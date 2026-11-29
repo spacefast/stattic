@@ -270,22 +270,26 @@ async function continueOnDoor(page: Page, button: RegExp) {
   expect((await door).status()).toBe(303);
 }
 
-/** Opens the account menu after the Bar exchanges its popup's authorization code. */
+/** Opens the account menu without forcing sign-in, then loads account details on demand. */
 async function openAccountMenu(page: Page) {
   const frame = await barFrame(page);
-  // The sign-in window can open and close before Playwright reports it as a page.
-  const [exchange] = await Promise.all([
-    page.waitForResponse(
-      (response) =>
-        response.url() === `${fixture.apiOrigin}/v1/auth/oauth2/token` &&
-        response.request().method() === "POST",
-    ),
-    frame.getByRole("button", { name: "Account and options" }).click(),
-  ]);
-  expect(exchange.status()).toBe(200);
+  await frame.getByRole("button", { name: "Account and options" }).click();
   const menu = frame.getByRole("region", { name: "Account and options", exact: true });
   await expectUi(menu).toBeVisible();
-  await expectUi.poll(() => page.context().pages().length).toBe(1);
+  const showAccount = menu.getByRole("menuitem", { name: "Show My Account" });
+  if (await showAccount.isVisible()) {
+    // The sign-in window can open and close before Playwright reports it as a page.
+    const [exchange] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url() === `${fixture.apiOrigin}/v1/auth/oauth2/token` &&
+          response.request().method() === "POST",
+      ),
+      showAccount.click(),
+    ]);
+    expect(exchange.status()).toBe(200);
+    await expectUi.poll(() => page.context().pages().length).toBe(1);
+  }
   return menu;
 }
 

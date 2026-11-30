@@ -283,6 +283,51 @@ test("serves and proves the chroot revision the site selected", async () => {
   }
 });
 
+test("a chroot engine serves the loader version it ships and the one before it", async () => {
+  // A site keeps its loader copies until its next install, so the engine a
+  // channel moves to meets the previous loader as well as its own. The golden
+  // record keeps both versions' bytes and the paths each was copied to.
+  // SAFETY: scripts/check-runtime-loader-version.mjs writes and validates this record.
+  const record = JSON.parse(
+    readFileSync(path.join(import.meta.dir, "fixtures/loaders/versions.json"), "utf8"),
+  ) as { current: number; versions: Record<string, { copies: string[] }> };
+  const served = [record.current, record.current - 1].filter(
+    (version) => record.versions[String(version)] !== undefined,
+  );
+  expect(served).toContain(record.current);
+  const copiesOf = (version: number) => record.versions[String(version)]?.copies ?? [];
+  const currentCopies = copiesOf(record.current);
+  const original = new Map(
+    currentCopies.map((copy) => [copy, readFileSync(path.join(rt.root, copy))]),
+  );
+  try {
+    for (const version of served) {
+      const bytes = readFileSync(path.join(import.meta.dir, `fixtures/loaders/v${version}.php`));
+      const copies = copiesOf(version);
+      for (const copy of currentCopies) {
+        if (!copies.includes(copy)) rmSync(path.join(rt.root, copy), { force: true });
+      }
+      for (const copy of copies) {
+        mkdirSync(path.dirname(path.join(rt.root, copy)), { recursive: true });
+        writeFileSync(path.join(rt.root, copy), bytes);
+      }
+      await expectSelection({
+        engine_revision: CHROOT_REVISION,
+        engine_source: "chroot",
+        chroot_revision: CHROOT_REVISION,
+        loader_version: version,
+        site_state: "configured",
+      });
+      // A visitor reaches the engine, which answers for the unpublished site.
+      const visitor = await fetch(`${rt.baseUrl}/`);
+      expect(visitor.status).toBe(404);
+      expect(visitor.headers.get("x-spacefast-runtime")).toBe("1");
+    }
+  } finally {
+    for (const [copy, bytes] of original) writeFileSync(path.join(rt.root, copy), bytes);
+  }
+});
+
 /**
  * Gives the chroot revision a loader with these bytes, and a lock that digests
  * them, as a build of that loader would.

@@ -1,0 +1,21 @@
+{
+  "$comment": "Golden record of the thin loader (runtime/custom-redirects.php): each recorded $loaderVersion pinned to its sha256 and the site paths engine-manifest.json copies it to. Engines serve the current version and the one before it; v<n>.php beside this file holds each recorded version's bytes for runtime/tests/engine-source.test.ts. Checked by `bun run check:runtime-loader-version`; record a bumped version with `bun run check:runtime-loader-version -- --write`.",
+  "current": 1,
+  "versions": {
+    "1": {
+      "sha256": "e98e3f6177dd166c561e00ed97adecc443ea211b67b39095b0d1fb0b6fc159db",
+      "copies": [
+        "__spacefast/api.php",
+        "__spacefast/content-admin.php",
+        "__spacefast/content.php",
+        "__spacefast/health.php",
+        "__spacefast/mail.php",
+        "__spacefast/preview-cron.php",
+        "__spacefast/upload.php",
+        "custom-redirects.php",
+        "index.php",
+        "wp-content/mu-plugins/spacefast-content.php"
+      ]
+    }
+  }
+}

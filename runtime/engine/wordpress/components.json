@@ -2,7 +2,7 @@
   "format": "spacefast.wordpress-components",
   "version": 1,
   "platformRelease": "source-tree",
-  "digest": "sha256:a27d535b86be6ae42ab7754aa9c7420241adb4e6430ab3f0f651fb3f20b59b6c",
+  "digest": "sha256:69e6e539bcc784be946f3884638e8cb6f76fa3902ca78046434f86289395f706",
   "components": [
     {
       "id": "spacefast-identity",
@@ -91,7 +91,7 @@
         "kind": "embedded",
         "path": "custom-redirects.php"
       },
-      "provides": ["wordpress.immutable-loader"],
+      "provides": ["wordpress.immutable-loader", "runtime.thin-loader.v1"],
       "activation": "always"
     },
     {

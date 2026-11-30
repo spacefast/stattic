@@ -58,6 +58,8 @@ async function startUpdateFixture(options?: {
   tree?: boolean;
   treeFiles?: Readonly<Record<string, string>>;
   treeAliases?: boolean;
+  /** Ship a second tree beside the first, at `wp-content/mu-plugins/other-plugin`. */
+  secondTree?: boolean;
 }): Promise<UpdateFixture> {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "spacefast-update-installer-")));
   roots.push(root);
@@ -148,6 +150,12 @@ async function startUpdateFixture(options?: {
       source: "wordpress/test-plugin/entry.php",
       path: "wp-content/mu-plugins/test-plugin.php",
     });
+    if (options.secondTree) {
+      const target = path.join(payload, "wordpress/other-plugin/other.php");
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, "<?php // other\n");
+      trees.push({ source: "wordpress/other-plugin", path: "wp-content/mu-plugins/other-plugin" });
+    }
     zipRoots.push("wordpress");
   }
   writeFileSync(
@@ -1559,6 +1567,10 @@ function runWithPersistentData(
     stdin: new TextEncoder().encode(stdin ?? ""),
     stdout: "pipe",
     stderr: "pipe",
+    // A run blocked on a lock the test still holds fails its assertions
+    // rather than hang the suite: nothing can release the lock meanwhile.
+    timeout: 60_000,
+    killSignal: "SIGKILL",
   });
   return { exitCode: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
 }
@@ -1735,6 +1747,25 @@ test("a chroot-site install leaves the site the chroot's loader and no engine co
   rmSync(latest);
   symlinkSync(`sf-engine-${fixture.revision}`, latest);
 
+  // Jobs the release's engine admitted without attestation keep it: only it
+  // can finish them, so one queued refuses before anything changes.
+  const queue = path.join(installRoot, "storage/runtime/jobs/queue");
+  mkdirSync(queue, { recursive: true });
+  const jobPath = path.join(queue, "job_legacy.json");
+  const legacy = {
+    id: "job_legacy",
+    status: "pending",
+    payload: { _claims: { job_scope: { type: "maintenance_tick" } } },
+  };
+  writeFileSync(jobPath, JSON.stringify(legacy));
+  const unreserved = publicationNonce(fixture.publicRoot);
+  const queued = chrootSite(fixture);
+  expect(queued.exitCode).toBe(75);
+  expect(queued.stderr).toContain("runtime_engine_legacy_jobs_pending");
+  expect(publicationNonce(fixture.publicRoot)).toBe(unreserved);
+  expect(readActiveReleaseTarget(installRoot)).toBe(releaseTarget);
+  writeFileSync(jobPath, JSON.stringify({ ...legacy, status: "complete" }));
+
   // A site with a release keeps none, and the chroot serves it.
   const commandId = crypto.randomUUID();
   const laid = chrootSite(fixture, commandId);
@@ -1769,7 +1800,11 @@ test("a chroot-site install leaves the site the chroot's loader and no engine co
   selectChannel(fresh);
   const freshLaid = chrootSite(fresh);
   expect(freshLaid.exitCode, freshLaid.stderr).toBe(0);
-  expect(readdirSync(path.join(installRootOf(fresh.publicRoot), "releases"))).toEqual([]);
+  // Nothing was staged: the files came from the chroot revision itself.
+  expect(existsSync(path.join(installRootOf(fresh.publicRoot), "releases"))).toBe(false);
+  expect(existsSync(path.join(installRootOf(fresh.publicRoot), "install-transaction.json"))).toBe(
+    false,
+  );
   expect(existsSync(path.join(installRootOf(fresh.publicRoot), "active-release"))).toBe(false);
   const freshServed = visit(fresh);
   expect(freshServed.exitCode, freshServed.stderr).toBe(0);
@@ -1778,9 +1813,10 @@ test("a chroot-site install leaves the site the chroot's loader and no engine co
     module: fixture.revision,
   });
 
-  // Laid down again, it still keeps no release.
+  // Laid down again, it still keeps no release, and changes nothing.
   const again = chrootSite(fixture);
   expect(again.exitCode, again.stderr).toBe(0);
+  expect(JSON.parse(again.stdout)).toMatchObject({ status: "current", layout: "chroot" });
   expect(readdirSync(path.join(installRoot, "releases"))).toEqual([]);
 
   // A lane that cannot serve answers why, rather than an empty page.
@@ -1806,6 +1842,723 @@ test("a chroot-site install leaves the site the chroot's loader and no engine co
     module: fixture.revision,
   });
 });
+
+/**
+ * Run an installer until it reaches `phase`, then signal it there. SIGKILL
+ * runs no shutdown function, signal handler or rollback; SIGTERM runs the
+ * installer's own. With `resume`, the installer waits on stdin at the pause
+ * and continues once the signal is sent, so a signal it blocks there is
+ * delivered when it unblocks.
+ */
+async function killInstallerAt(
+  phase:
+    | "pause_after_first_tree"
+    | "pause_after_first_alias"
+    | "pause_after_tree_swap"
+    | "pause_between_tree_renames"
+    | "pause_after_first_retired_alias"
+    | "pause_after_first_retired_tree",
+  args: string[],
+  options: {
+    cwd: string;
+    env: Record<string, string>;
+    pauseFile: string;
+    signal?: "SIGKILL" | "SIGTERM";
+    resume?: boolean;
+  },
+): Promise<{ exitCode: number; stderr: string }> {
+  const child = Bun.spawn({
+    cmd: ["php", ...args],
+    cwd: options.cwd,
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...process.env,
+      ...options.env,
+      SPACEFAST_RUNTIME_INSTALLER_TEST_FAILURE: phase,
+      SPACEFAST_RUNTIME_INSTALLER_TEST_PAUSE_FILE: options.pauseFile,
+      SPACEFAST_RUNTIME_INSTALLER_TEST_RESUME_STDIN: options.resume ? "1" : "",
+    },
+  });
+  const stderr = new Response(child.stderr).text();
+  const reader = child.stdout.getReader();
+  const decoder = new TextDecoder();
+  let output = "";
+  while (!output.includes("runtime_engine_test_paused\n")) {
+    const chunk = await reader.read();
+    if (chunk.done) throw new Error(`installer exited before ${phase}: ${await stderr}`);
+    output += decoder.decode(chunk.value, { stream: true });
+  }
+  child.kill(options.signal ?? "SIGKILL");
+  if (options.resume) child.stdin.write("resume\n");
+  child.stdin.end();
+  reader.releaseLock();
+  return { exitCode: await child.exited, stderr: await stderr };
+}
+
+/** Hold the site's publication lock shared, as an in-flight request does. */
+async function holdRequestLock(installRoot: string): Promise<() => Promise<void>> {
+  const holder = Bun.spawn({
+    cmd: [
+      "php",
+      "-r",
+      '$h = fopen($argv[1], "r"); flock($h, LOCK_SH); echo "held\n"; fgets(STDIN);',
+      path.join(installRoot, "publication.lock"),
+    ],
+    stdin: "pipe",
+    stdout: "pipe",
+  });
+  const reader = holder.stdout.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toBe("held\n");
+  reader.releaseLock();
+  return async () => {
+    holder.stdin.end();
+    await holder.exited;
+  };
+}
+
+test("a chroot-site install clears a killed install's journal, never waits on requests, and survives its own kill", async () => {
+  const fixture = await startUpdateFixture({ visitorEngine: true, tree: true });
+  expect((await runInstaller(fixture)).exitCode).toBe(0);
+  const installRoot = installRootOf(fixture.publicRoot);
+  const release = path.basename(activeReleaseRoot(fixture.publicRoot));
+  const chrootRoot = standUpChroot(fixture, fixture.revision);
+  mkdirSync(path.dirname(chrootBinary(chrootRoot, fixture.revision)), { recursive: true });
+  copyFileSync(
+    path.join(activeReleaseRoot(fixture.publicRoot), "bin/stattic-runtime"),
+    chrootBinary(chrootRoot, fixture.revision),
+  );
+  chmodSync(chrootBinary(chrootRoot, fixture.revision), 0o755);
+  const commandEnv = (target: UpdateFixture) => ({
+    SPACEFAST_RUNTIME_ENGINE_EXPECTED_NONCE: publicationNonce(target.publicRoot),
+    SPACEFAST_RUNTIME_ENGINE_COMMAND_ID: crypto.randomUUID(),
+    SPACEFAST_RUNTIME_INSTANCE_ID: "installer-test-instance",
+    SPACEFAST_RUNTIME_ENGINE_EXPECTED_INSTANCE_ID: "installer-test-instance",
+    SPACEFAST_RUNTIME_ENGINE_MD5: target.md5,
+    SPACEFAST_RUNTIME_ENGINE_REVISION: target.revision,
+    SPACEFAST_RUNTIME_ENGINE_NATIVE_SHA256: target.nativeSha256,
+  });
+  const chrootSite = (env: Record<string, string> = {}) => {
+    const run = runWithPersistentData(
+      fixture,
+      chrootRoot,
+      [fixture.installerPath, fixture.zipUrl, "--chroot-site"],
+      { ...commandEnv(fixture), ...env },
+    );
+    expect(run.exitCode, run.stderr).toBe(0);
+    return JSON.parse(run.stdout);
+  };
+  const visit = () => {
+    const run = runWithPersistentData(
+      fixture,
+      chrootRoot,
+      [path.join(fixture.publicRoot, "index.php")],
+      { REQUEST_METHOD: "GET", REQUEST_URI: "/" },
+    );
+    expect(run.exitCode, run.stderr).toBe(0);
+    return JSON.parse(run.stdout);
+  };
+  const inProgress = () => {
+    const proof = runWithPersistentData(
+      fixture,
+      chrootRoot,
+      [fixture.installerPath, "--proof"],
+      { SPACEFAST_RUNTIME_INSTANCE_ID: "installer-test-instance" },
+      JSON.stringify({ runtime_instance_id: "installer-test-instance" }),
+    );
+    expect(proof.exitCode, proof.stderr).toBe(0);
+    return JSON.parse(proof.stdout).in_progress;
+  };
+  const served = { context: fixture.revision, module: fixture.revision };
+
+  // An own install killed mid-publication keeps its journal, and every
+  // request answers 503 while it stands.
+  const next = await startUpdateFixture({
+    visitorEngine: true,
+    tree: true,
+    revision: "a".repeat(40),
+    loaderNote: "the next release",
+    publicRoot: fixture.publicRoot,
+  });
+  await killInstallerAt(
+    "pause_after_first_tree",
+    ["-d", "auto_prepend_file=", next.installerPath, next.zipUrl],
+    {
+      cwd: next.root,
+      env: { ...commandEnv(next), SPACEFAST_RUNTIME_PUBLIC_ROOT: "" },
+      pauseFile: path.join(next.root, "prepared"),
+    },
+  );
+  const journal = path.join(installRoot, "install-transaction.json");
+  expect(JSON.parse(readFileSync(journal, "utf8")).phase).toBe("publishing");
+  writeFileSync(
+    path.join(fixture.publicRoot, ".atomic-persistent-data.json"),
+    `${JSON.stringify({ SPACEFAST_RUNTIME_ENGINE_SOURCE: "chroot/production/latest" })}\n`,
+  );
+  expect(visit()).toMatchObject({ status: 503, code: "runtime_engine_update_busy" });
+  expect(inProgress()).toBe(true);
+
+  // The next chroot-site install recovers it, and a request in flight the
+  // whole time never blocks it: the releases it held stay, unnamed, until
+  // the site has a moment without one.
+  const release2 = readdirSync(path.join(installRoot, "releases")).toSorted();
+  expect(release2).toContain(release);
+  const releaseRequest = await holdRequestLock(installRoot);
+  const busy = await (async () => {
+    try {
+      const receipt = chrootSite({ SPACEFAST_RUNTIME_INSTALLER_TEST_DRAIN_MS: "200" });
+      expect(visit()).toEqual(served);
+      return receipt;
+    } finally {
+      await releaseRequest();
+    }
+  })();
+  expect(busy).toMatchObject({
+    status: "installed",
+    layout: "chroot",
+    removed: [],
+    retained: release2,
+    recovered: ["install-transaction.json"],
+  });
+  expect(existsSync(journal)).toBe(false);
+  expect(existsSync(path.join(installRoot, "active-release"))).toBe(false);
+  expect(inProgress()).toBe(false);
+  // The killed install's scratch goes too; the tree keeps the version
+  // requests may still be reading beside the one it serves.
+  expect(
+    readdirSync(path.join(fixture.publicRoot, "wp-content/mu-plugins")).filter((name) =>
+      /\.(?:next|previous)\./.test(name),
+    ),
+  ).toEqual([]);
+  expect(treeReleaseVersions(fixture.publicRoot).length).toBeLessThanOrEqual(2);
+  const drained = chrootSite();
+  expect(drained).toMatchObject({ status: "installed", removed: release2 });
+  expect(drained.retained).toBeUndefined();
+  expect(readdirSync(path.join(installRoot, "releases"))).toEqual([]);
+  expect(chrootSite()).toMatchObject({ status: "current", removed: [] });
+
+  // A chroot-site install killed between two files leaves every path a whole
+  // file, no journal, and a site that serves; the next run lays the rest.
+  const chrootLoader = path.join(
+    chrootRoot,
+    "scripts",
+    `sf-engine-${fixture.revision}`,
+    "custom-redirects.php",
+  );
+  appendFileSync(chrootLoader, "// the chroot's next loader bytes\n");
+  // A second alias changes too, and is laid after the first (install order).
+  const chrootEntry = path.join(
+    chrootRoot,
+    "scripts",
+    `sf-engine-${fixture.revision}`,
+    "wordpress/test-plugin/entry.php",
+  );
+  const entryAlias = path.join(fixture.publicRoot, "wp-content/mu-plugins/test-plugin.php");
+  const entryBefore = readFileSync(entryAlias, "utf8");
+  appendFileSync(chrootEntry, "// the chroot's next entry bytes\n");
+  await killInstallerAt(
+    "pause_after_first_alias",
+    [
+      "-d",
+      `auto_prepend_file=${path.resolve(import.meta.dirname, "atomic-prepend.php")}`,
+      fixture.installerPath,
+      fixture.zipUrl,
+      "--chroot-site",
+    ],
+    {
+      cwd: fixture.publicRoot,
+      env: { ...commandEnv(fixture), SPACEFAST_TEST_CHROOT_ROOT: chrootRoot },
+      pauseFile: path.join(fixture.root, "prepared"),
+    },
+  );
+  expect(readFileSync(path.join(fixture.publicRoot, "index.php"), "utf8")).toBe(
+    readFileSync(chrootLoader, "utf8"),
+  );
+  expect(readFileSync(entryAlias, "utf8")).toBe(entryBefore);
+  expect(existsSync(journal)).toBe(false);
+  expect(inProgress()).toBe(false);
+  expect(visit()).toEqual(served);
+  expect(chrootSite()).toMatchObject({ status: "installed", loader: "installed" });
+  expect(readFileSync(entryAlias, "utf8")).toBe(readFileSync(chrootEntry, "utf8"));
+  expect(chrootSite()).toMatchObject({ status: "current" });
+  expect(visit()).toEqual(served);
+});
+
+test("a chroot-site install interrupted mid tree swap leaves every tree whole", async () => {
+  const fixture = await startUpdateFixture({ visitorEngine: true, tree: true });
+  expect((await runInstaller(fixture)).exitCode).toBe(0);
+  const releaseTree = path.join(activeReleaseRoot(fixture.publicRoot), "wordpress/test-plugin");
+  const chrootRoot = standUpChroot(fixture, fixture.revision);
+  mkdirSync(path.dirname(chrootBinary(chrootRoot, fixture.revision)), { recursive: true });
+  copyFileSync(
+    path.join(activeReleaseRoot(fixture.publicRoot), "bin/stattic-runtime"),
+    chrootBinary(chrootRoot, fixture.revision),
+  );
+  chmodSync(chrootBinary(chrootRoot, fixture.revision), 0o755);
+  writeFileSync(
+    path.join(fixture.publicRoot, ".atomic-persistent-data.json"),
+    `${JSON.stringify({ SPACEFAST_RUNTIME_ENGINE_SOURCE: "chroot/production/latest" })}\n`,
+  );
+  const env = () => ({
+    SPACEFAST_RUNTIME_ENGINE_EXPECTED_NONCE: publicationNonce(fixture.publicRoot),
+    SPACEFAST_RUNTIME_ENGINE_COMMAND_ID: crypto.randomUUID(),
+    SPACEFAST_RUNTIME_INSTANCE_ID: "installer-test-instance",
+    SPACEFAST_RUNTIME_ENGINE_EXPECTED_INSTANCE_ID: "installer-test-instance",
+    SPACEFAST_RUNTIME_ENGINE_MD5: fixture.md5,
+    SPACEFAST_RUNTIME_ENGINE_REVISION: fixture.revision,
+    SPACEFAST_RUNTIME_ENGINE_NATIVE_SHA256: "",
+    SPACEFAST_TEST_CHROOT_ROOT: chrootRoot,
+  });
+  const args = [
+    "-d",
+    `auto_prepend_file=${path.resolve(import.meta.dirname, "atomic-prepend.php")}`,
+    fixture.installerPath,
+    fixture.zipUrl,
+    "--chroot-site",
+  ];
+  const interrupt = (
+    phase: "pause_after_tree_swap" | "pause_between_tree_renames",
+    signal: "SIGKILL" | "SIGTERM",
+    resume = false,
+  ) =>
+    killInstallerAt(phase, args, {
+      cwd: fixture.publicRoot,
+      env: env(),
+      pauseFile: path.join(fixture.root, "prepared"),
+      signal,
+      resume,
+    });
+  const chrootSite = () => {
+    const run = runWithPersistentData(fixture, chrootRoot, args.slice(2), env());
+    expect(run.exitCode, run.stderr).toBe(0);
+    return JSON.parse(run.stdout);
+  };
+  const tree = path.join(fixture.publicRoot, "wp-content/mu-plugins/test-plugin");
+  const chrootDeep = path.join(
+    chrootRoot,
+    "scripts",
+    `sf-engine-${fixture.revision}`,
+    "wordpress/test-plugin/lib/deep.php",
+  );
+  // The tree serves the chroot's bytes through its link.
+  const expectLinkedTree = () => {
+    expect(lstatSync(tree).isSymbolicLink()).toBe(true);
+    expect(readFileSync(path.join(tree, "lib/deep.php"), "utf8")).toBe(
+      readFileSync(chrootDeep, "utf8"),
+    );
+  };
+  // A site from before trees were linked: the release's tree as a directory.
+  const legacyTree = () => {
+    rmSync(tree, { recursive: true, force: true });
+    cpSync(releaseTree, tree, { recursive: true });
+  };
+
+  // A SIGTERM between the directory's move aside and the link's move in
+  // waits until both are done: the path is never left empty.
+  legacyTree();
+  const terminated = await interrupt("pause_between_tree_renames", "SIGTERM", true);
+  expect(terminated.exitCode).toBe(1);
+  expect(terminated.stderr).toContain("runtime_engine_install_interrupted");
+  expectLinkedTree();
+
+  // A SIGKILL there leaves the directory aside; the next run puts it back
+  // before it sweeps scratch, then links the tree. The release here predates
+  // payload identities, so it owns the tree only while the tree holds its
+  // files: the run asks again once the directory is back.
+  rmSync(path.join(activeReleaseRoot(fixture.publicRoot), ".payload-identity"));
+  legacyTree();
+  expect((await interrupt("pause_between_tree_renames", "SIGKILL")).exitCode).not.toBe(0);
+  expect(existsSync(tree)).toBe(false);
+  expect(chrootSite()).toMatchObject({ status: "installed" });
+  expectLinkedTree();
+  expect(
+    readdirSync(path.dirname(tree)).filter((name) => /\.(?:next|previous)\./.test(name)),
+  ).toEqual([]);
+
+  // A SIGTERM right after a linked tree's swap never cleans up the version
+  // now live.
+  writeFileSync(chrootDeep, "<?php // deep, the chroot's next bytes\n");
+  const swapped = await interrupt("pause_after_tree_swap", "SIGTERM");
+  expect(swapped.exitCode).toBe(1);
+  expect(swapped.stderr).toContain("runtime_engine_install_interrupted");
+  expectLinkedTree();
+  expect(chrootSite()).toMatchObject({ status: "installed" });
+  expectLinkedTree();
+  expect(chrootSite()).toMatchObject({ status: "current" });
+});
+
+test("a chroot-site install killed between two legacy trees finishes on the next run", async () => {
+  const fixture = await startUpdateFixture({ visitorEngine: true, tree: true, secondTree: true });
+  expect((await runInstaller(fixture)).exitCode).toBe(0);
+  const release = activeReleaseRoot(fixture.publicRoot);
+  const chrootRoot = standUpChroot(fixture, fixture.revision);
+  mkdirSync(path.dirname(chrootBinary(chrootRoot, fixture.revision)), { recursive: true });
+  copyFileSync(
+    path.join(release, "bin/stattic-runtime"),
+    chrootBinary(chrootRoot, fixture.revision),
+  );
+  chmodSync(chrootBinary(chrootRoot, fixture.revision), 0o755);
+  writeFileSync(
+    path.join(fixture.publicRoot, ".atomic-persistent-data.json"),
+    `${JSON.stringify({ SPACEFAST_RUNTIME_ENGINE_SOURCE: "chroot/production/latest" })}\n`,
+  );
+  const env = () => ({
+    SPACEFAST_RUNTIME_ENGINE_EXPECTED_NONCE: publicationNonce(fixture.publicRoot),
+    SPACEFAST_RUNTIME_ENGINE_COMMAND_ID: crypto.randomUUID(),
+    SPACEFAST_RUNTIME_INSTANCE_ID: "installer-test-instance",
+    SPACEFAST_RUNTIME_ENGINE_EXPECTED_INSTANCE_ID: "installer-test-instance",
+    SPACEFAST_RUNTIME_ENGINE_MD5: fixture.md5,
+    SPACEFAST_RUNTIME_ENGINE_REVISION: fixture.revision,
+    SPACEFAST_RUNTIME_ENGINE_NATIVE_SHA256: "",
+    SPACEFAST_TEST_CHROOT_ROOT: chrootRoot,
+  });
+  const args = [
+    "-d",
+    `auto_prepend_file=${path.resolve(import.meta.dirname, "atomic-prepend.php")}`,
+    fixture.installerPath,
+    fixture.zipUrl,
+    "--chroot-site",
+  ];
+  // A site from before trees were linked: a release with no payload identity
+  // and both of its trees as directories.
+  rmSync(path.join(release, ".payload-identity"));
+  const trees = ["test-plugin", "other-plugin"].map((name) => ({
+    release: path.join(release, "wordpress", name),
+    public: path.join(fixture.publicRoot, "wp-content/mu-plugins", name),
+  }));
+  for (const tree of trees) {
+    rmSync(tree.public, { recursive: true, force: true });
+    cpSync(tree.release, tree.public, { recursive: true });
+  }
+
+  // Killed once the first tree is linked: one tree is a link, the other is
+  // still the release's directory.
+  const killed = await killInstallerAt("pause_after_tree_swap", args, {
+    cwd: fixture.publicRoot,
+    env: env(),
+    pauseFile: path.join(fixture.root, "prepared"),
+  });
+  expect(killed.exitCode).not.toBe(0);
+  expect(trees.map((tree) => lstatSync(tree.public).isSymbolicLink()).toSorted()).toEqual([
+    false,
+    true,
+  ]);
+
+  // The next run still owns the directory it has yet to move, and links it.
+  const run = runWithPersistentData(fixture, chrootRoot, args.slice(2), env());
+  expect(run.exitCode, run.stderr).toBe(0);
+  expect(JSON.parse(run.stdout)).toMatchObject({ status: "installed" });
+  for (const tree of trees) {
+    expect(lstatSync(tree.public).isSymbolicLink()).toBe(true);
+  }
+  expect(
+    readFileSync(
+      path.join(fixture.publicRoot, "wp-content/mu-plugins/other-plugin/other.php"),
+      "utf8",
+    ),
+  ).toBe("<?php // other\n");
+});
+
+/**
+ * A site from before payload identities and linked trees, its chroot lane
+ * serving the fixture's revision: what a legacy chroot-site test runs with.
+ */
+/** The parts of an engine-manifest.json the legacy chroot-site tests edit. */
+type FixtureManifest = {
+  files: string[];
+  trees?: Array<{ source: string; path: string }>;
+  aliases: Array<{ source: string; path: string }>;
+};
+
+function legacyChrootSite(fixture: UpdateFixture) {
+  const release = activeReleaseRoot(fixture.publicRoot);
+  const chrootRoot = standUpChroot(fixture, fixture.revision);
+  mkdirSync(path.dirname(chrootBinary(chrootRoot, fixture.revision)), { recursive: true });
+  copyFileSync(
+    path.join(release, "bin/stattic-runtime"),
+    chrootBinary(chrootRoot, fixture.revision),
+  );
+  chmodSync(chrootBinary(chrootRoot, fixture.revision), 0o755);
+  writeFileSync(
+    path.join(fixture.publicRoot, ".atomic-persistent-data.json"),
+    `${JSON.stringify({ SPACEFAST_RUNTIME_ENGINE_SOURCE: "chroot/production/latest" })}\n`,
+  );
+  rmSync(path.join(release, ".payload-identity"));
+  const env = () => ({
+    SPACEFAST_RUNTIME_ENGINE_EXPECTED_NONCE: publicationNonce(fixture.publicRoot),
+    SPACEFAST_RUNTIME_ENGINE_COMMAND_ID: crypto.randomUUID(),
+    SPACEFAST_RUNTIME_INSTANCE_ID: "installer-test-instance",
+    SPACEFAST_RUNTIME_ENGINE_EXPECTED_INSTANCE_ID: "installer-test-instance",
+    SPACEFAST_RUNTIME_ENGINE_MD5: fixture.md5,
+    SPACEFAST_RUNTIME_ENGINE_REVISION: fixture.revision,
+    SPACEFAST_RUNTIME_ENGINE_NATIVE_SHA256: "",
+    SPACEFAST_TEST_CHROOT_ROOT: chrootRoot,
+  });
+  const args = [
+    "-d",
+    `auto_prepend_file=${path.resolve(import.meta.dirname, "atomic-prepend.php")}`,
+    fixture.installerPath,
+    fixture.zipUrl,
+    "--chroot-site",
+  ];
+  const engine = path.join(chrootRoot, "scripts", `sf-engine-${fixture.revision}`);
+  const editManifest = (root: string, edit: (manifest: FixtureManifest) => void) => {
+    const manifestPath = path.join(root, "engine-manifest.json");
+    const manifest: FixtureManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    edit(manifest);
+    writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
+  };
+  const run = () => runWithPersistentData(fixture, chrootRoot, args.slice(2), env());
+  return { release, chrootRoot, engine, env, args, editManifest, run };
+}
+
+test("a chroot-site install killed between two retired legacy trees retires both on the next run", async () => {
+  const fixture = await startUpdateFixture({ visitorEngine: true, tree: true, secondTree: true });
+  expect((await runInstaller(fixture)).exitCode).toBe(0);
+  const site = legacyChrootSite(fixture);
+  // Both trees are the release's directories, and the chroot ships neither.
+  const trees = ["test-plugin", "other-plugin"].map((name) =>
+    path.join(fixture.publicRoot, "wp-content/mu-plugins", name),
+  );
+  for (const [index, name] of ["test-plugin", "other-plugin"].entries()) {
+    const target = trees[index] ?? "";
+    rmSync(target, { recursive: true, force: true });
+    cpSync(path.join(site.release, "wordpress", name), target, { recursive: true });
+  }
+  site.editManifest(site.engine, (manifest) => {
+    manifest.trees = [];
+    // The plugin's entry alias now names its file directly.
+    manifest.files = [...manifest.files, "wordpress/test-plugin/entry.php"].toSorted();
+  });
+
+  // Killed once the first tree is moved aside: the other is still public.
+  const killed = await killInstallerAt("pause_after_first_retired_tree", site.args, {
+    cwd: fixture.publicRoot,
+    env: site.env(),
+    pauseFile: path.join(fixture.root, "prepared"),
+  });
+  expect(killed.exitCode).not.toBe(0);
+  expect(trees.map((target) => existsSync(target)).toSorted()).toEqual([false, true]);
+
+  // The next run still owns both, and retires both.
+  const run = site.run();
+  expect(run.exitCode, run.stderr).toBe(0);
+  expect(JSON.parse(run.stdout)).toMatchObject({ status: "installed" });
+  for (const target of trees) expect(existsSync(target)).toBe(false);
+  expect(
+    readdirSync(path.join(fixture.publicRoot, "wp-content/mu-plugins")).filter((name) =>
+      name.includes(".previous."),
+    ),
+  ).toEqual([]);
+});
+
+test("a chroot-site install killed once a legacy release's aliases became a linked tree still retires its other aliases", async () => {
+  const fixture = await startUpdateFixture({ visitorEngine: true, tree: true, treeAliases: true });
+  expect((await runInstaller(fixture)).exitCode).toBe(0);
+  const site = legacyChrootSite(fixture);
+  // The release lays the plugin's files one alias each, and an old plugin
+  // the chroot no longer ships; the chroot ships the plugin as one tree.
+  writeFileSync(path.join(site.release, "wordpress/old.php"), "<?php // old\n");
+  site.editManifest(site.release, (manifest) => {
+    manifest.files = [...manifest.files, "wordpress/old.php"].toSorted();
+    manifest.aliases = [
+      ...manifest.aliases,
+      { source: "wordpress/old.php", path: "wp-content/mu-plugins/old.php" },
+    ];
+  });
+  const old = path.join(fixture.publicRoot, "wp-content/mu-plugins/old.php");
+  copyFileSync(path.join(site.release, "wordpress/old.php"), old);
+  chmodSync(old, 0o644);
+  site.editManifest(site.engine, (manifest) => {
+    manifest.files = manifest.files.filter((file) => !file.startsWith("wordpress/test-plugin/"));
+    manifest.aliases = manifest.aliases.filter(
+      (alias) => !alias.path.startsWith("wp-content/mu-plugins/test-plugin/"),
+    );
+    manifest.trees = [
+      { source: "wordpress/test-plugin", path: "wp-content/mu-plugins/test-plugin" },
+    ];
+  });
+
+  // Killed once the plugin's directory is a link: its files are now the
+  // tree's, and the old plugin is still public.
+  const killed = await killInstallerAt("pause_after_tree_swap", site.args, {
+    cwd: fixture.publicRoot,
+    env: site.env(),
+    pauseFile: path.join(fixture.root, "prepared"),
+  });
+  expect(killed.exitCode).not.toBe(0);
+  expect(
+    lstatSync(path.join(fixture.publicRoot, "wp-content/mu-plugins/test-plugin")).isSymbolicLink(),
+  ).toBe(true);
+  expect(existsSync(old)).toBe(true);
+
+  // The next run still owns the release's old plugin, and removes it.
+  const run = site.run();
+  expect(run.exitCode, run.stderr).toBe(0);
+  expect(JSON.parse(run.stdout)).toMatchObject({ status: "installed" });
+  expect(existsSync(old)).toBe(false);
+});
+
+test("a chroot-site install never sweeps a declared alias named like a backup", async () => {
+  const fixture = await startUpdateFixture({ visitorEngine: true, tree: true });
+  expect((await runInstaller(fixture)).exitCode).toBe(0);
+  const site = legacyChrootSite(fixture);
+  // The chroot ships `asset.css` and a file whose name reads as its backup.
+  const names = ["asset.css", "asset.css.previous.123-abcdef01"];
+  for (const name of names) writeFileSync(path.join(site.engine, name), `/* ${name} */\n`);
+  site.editManifest(site.engine, (manifest) => {
+    manifest.files = [...manifest.files, ...names].toSorted();
+    manifest.aliases = [
+      ...manifest.aliases,
+      ...names.map((name) => ({ source: name, path: name })),
+    ];
+  });
+  const first = site.run();
+  expect(first.exitCode, first.stderr).toBe(0);
+  // A repeat run killed after its scratch sweep, before any alias is laid
+  // again, still leaves both in place.
+  appendFileSync(path.join(site.engine, "wordpress/test-plugin/entry.php"), "// changed\n");
+  const killed = await killInstallerAt("pause_after_tree_swap", site.args, {
+    cwd: fixture.publicRoot,
+    env: site.env(),
+    pauseFile: path.join(fixture.root, "prepared"),
+  });
+  expect(killed.exitCode).not.toBe(0);
+  for (const name of names) {
+    expect(readFileSync(path.join(fixture.publicRoot, name), "utf8")).toBe(`/* ${name} */\n`);
+  }
+});
+
+test.each([
+  ["between two aliases", { killAt: "pause_after_first_alias", retired: 1, channelMoves: false }],
+  [
+    "between two retired aliases",
+    { killAt: "pause_after_first_retired_alias", retired: 2, channelMoves: false },
+  ],
+  [
+    "between two aliases, its channel moving before the next run",
+    { killAt: "pause_after_first_alias", retired: 1, channelMoves: true },
+  ],
+] as const)(
+  "a chroot-site install killed %s still retires a legacy release's aliases",
+  async (_name, scenario) => {
+    const fixture = await startUpdateFixture({ visitorEngine: true, tree: true });
+    expect((await runInstaller(fixture)).exitCode).toBe(0);
+    const release = activeReleaseRoot(fixture.publicRoot);
+    const chrootRoot = standUpChroot(fixture, fixture.revision);
+    mkdirSync(path.dirname(chrootBinary(chrootRoot, fixture.revision)), { recursive: true });
+    copyFileSync(
+      path.join(release, "bin/stattic-runtime"),
+      chrootBinary(chrootRoot, fixture.revision),
+    );
+    chmodSync(chrootBinary(chrootRoot, fixture.revision), 0o755);
+    writeFileSync(
+      path.join(fixture.publicRoot, ".atomic-persistent-data.json"),
+      `${JSON.stringify({ SPACEFAST_RUNTIME_ENGINE_SOURCE: "chroot/production/latest" })}\n`,
+    );
+    const env = (revision = fixture.revision) => ({
+      SPACEFAST_RUNTIME_ENGINE_EXPECTED_NONCE: publicationNonce(fixture.publicRoot),
+      SPACEFAST_RUNTIME_ENGINE_COMMAND_ID: crypto.randomUUID(),
+      SPACEFAST_RUNTIME_INSTANCE_ID: "installer-test-instance",
+      SPACEFAST_RUNTIME_ENGINE_EXPECTED_INSTANCE_ID: "installer-test-instance",
+      SPACEFAST_RUNTIME_ENGINE_MD5: fixture.md5,
+      SPACEFAST_RUNTIME_ENGINE_REVISION: revision,
+      SPACEFAST_RUNTIME_ENGINE_NATIVE_SHA256: "",
+      SPACEFAST_TEST_CHROOT_ROOT: chrootRoot,
+    });
+    const args = [
+      "-d",
+      `auto_prepend_file=${path.resolve(import.meta.dirname, "atomic-prepend.php")}`,
+      fixture.installerPath,
+      fixture.zipUrl,
+      "--chroot-site",
+    ];
+    // A site from before payload identities, whose release ships mu-plugins
+    // the chroot's revision no longer does.
+    rmSync(path.join(release, ".payload-identity"));
+    const manifestPath = path.join(release, "engine-manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    const names = Array.from({ length: scenario.retired }, (_, index) => `retired-${index}.php`);
+    for (const name of names) {
+      writeFileSync(path.join(release, "wordpress", name), `<?php // ${name}\n`);
+    }
+    manifest.files = [...manifest.files, ...names.map((name) => `wordpress/${name}`)].toSorted();
+    manifest.aliases = [
+      ...manifest.aliases,
+      ...names.map((name) => ({
+        source: `wordpress/${name}`,
+        path: `wp-content/mu-plugins/${name}`,
+      })),
+    ];
+    writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
+    const retired = names.map((name) =>
+      path.join(fixture.publicRoot, "wp-content/mu-plugins", name),
+    );
+    for (const [index, target] of retired.entries()) {
+      copyFileSync(path.join(release, "wordpress", names[index] ?? ""), target);
+      chmodSync(target, 0o644);
+    }
+    // The chroot's loader and entry differ from the release's.
+    const engine = path.join(chrootRoot, "scripts", `sf-engine-${fixture.revision}`);
+    appendFileSync(path.join(engine, "custom-redirects.php"), "// the chroot's loader\n");
+    appendFileSync(path.join(engine, "wordpress/test-plugin/entry.php"), "// the chroot's entry\n");
+
+    // Killed once the first alias is the chroot's, or once the first retired
+    // mu-plugin is gone: a retired mu-plugin of the release is still public.
+    const killed = await killInstallerAt(scenario.killAt, args, {
+      cwd: fixture.publicRoot,
+      env: env(),
+      pauseFile: path.join(fixture.root, "prepared"),
+    });
+    expect(killed.exitCode).not.toBe(0);
+    expect(readFileSync(path.join(fixture.publicRoot, "index.php"), "utf8")).toBe(
+      readFileSync(path.join(engine, "custom-redirects.php"), "utf8"),
+    );
+    expect(retired.map((target) => existsSync(target))).toEqual(
+      scenario.killAt === "pause_after_first_retired_alias"
+        ? [false, ...retired.slice(1).map(() => true)]
+        : retired.map(() => true),
+    );
+
+    // The channel may move to a newer revision, whose loader is neither the
+    // release's nor the one the killed run was laying.
+    let serving = engine;
+    let revision = fixture.revision;
+    if (scenario.channelMoves) {
+      revision = "c".repeat(40);
+      serving = path.join(chrootRoot, "scripts", `sf-engine-${revision}`);
+      cpSync(engine, serving, { recursive: true });
+      writeFileSync(
+        path.join(serving, "engine/shared/context.php"),
+        `<?php\nconst SPACEFAST_RUNTIME_ENGINE_REVISION = '${revision}';\n`,
+      );
+      writeFileSync(
+        path.join(serving, "engine/runtime/revision.php"),
+        `<?php\nconst VISITOR_MODULE_REVISION = '${revision}';\n`,
+      );
+      appendFileSync(path.join(serving, "custom-redirects.php"), "// the next revision's loader\n");
+      mkdirSync(path.dirname(chrootBinary(chrootRoot, revision)), { recursive: true });
+      copyFileSync(chrootBinary(chrootRoot, fixture.revision), chrootBinary(chrootRoot, revision));
+      chmodSync(chrootBinary(chrootRoot, revision), 0o755);
+      const channel = path.join(chrootRoot, "scripts", "sf-engine-production-latest");
+      rmSync(channel);
+      symlinkSync(`sf-engine-${revision}`, channel);
+    }
+
+    // The next run still owns the release's retired mu-plugins, and removes them.
+    const run = runWithPersistentData(fixture, chrootRoot, args.slice(2), env(revision));
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout)).toMatchObject({ status: "installed" });
+    for (const target of retired) expect(existsSync(target)).toBe(false);
+    expect(readFileSync(path.join(fixture.publicRoot, "index.php"), "utf8")).toBe(
+      readFileSync(path.join(serving, "custom-redirects.php"), "utf8"),
+    );
+    expect(
+      readFileSync(path.join(fixture.publicRoot, "wp-content/mu-plugins/test-plugin.php"), "utf8"),
+    ).toBe(readFileSync(path.join(engine, "wordpress/test-plugin/entry.php"), "utf8"));
+  },
+);
 
 test.each([
   ["release_authority", "runtime_engine_release_authority_failed"],

@@ -168,10 +168,22 @@ naming the `lane`, the `reason` (`chroot_missing`, `chroot_engine_unsupported`, 
 with `lane` null) and the `chroot_revision` the channel resolved to. A command gets `source`
 `unavailable` from `engine-selection.php` and exits. The installer's `--chroot-site` mode lays
 down just the loader copies and public files of the revision the site's chroot serves and removes
-any release. An own install on a site that states a channel still installs, but its receipt carries
-`warning: runtime_engine_release_unserved:<reason>`, since nothing serves that release until the
-site states `site`. It writes nothing to stderr: wp.cloud SSH returns stderr on stdout, ahead of
-the receipt. Health and the engine-update receipt report `engine_source`. Health also
+any release. It reads them from that revision's chroot directory, so it downloads nothing, stages
+no release, writes no install journal and never holds the publication lock while requests drain.
+Each file is one rename of a complete temporary file, and each public tree one rename of a link to
+a complete version, so the site serves throughout and a kill at any point leaves it serving. The
+one exception is the one-time move of a tree that is still a plain directory to a linked tree:
+signals wait out its two renames, but a SIGKILL between them leaves that path missing until the
+next run puts the directory back before it does anything else. A run
+that finds a journal a dead own install left (`install-transaction.json` or
+`rollback-failure.json`, which answer every request `503 runtime_engine_update_busy`) clears it
+once the chroot's files are in place. Release directories go once no request holds the lock;
+on a site that never has such a moment within the drain budget they stay, unnamed, as disk debt
+the next run removes, and the receipt lists them as `retained`. Its receipt is `current` when the
+site already carried every file. An own install on a site that states a channel still installs,
+but its receipt carries `warning: runtime_engine_release_unserved:<reason>`, since nothing serves
+that release until the site states `site`. It writes nothing to stderr: wp.cloud SSH returns
+stderr on stdout, ahead of the receipt. Health and the engine-update receipt report `engine_source`. Health also
 reports `engine_source_reason` (`chroot`, `site`, `unselected` or `no_persistent_data`), the
 `chroot_revision` the selected channel resolved to, and the `loader_version` that handed the
 request over.
@@ -182,8 +194,12 @@ theme and the `spacefast-identity` and `zero-dashboard` mu-plugin trees), to mat
 revision byte for byte, as component staging does with the revision's lock. The loader does not
 change with the engine, so the receipt stays `current` across a chroot move that leaves those files
 alone. A move that changes them, including a change to the managed HTTPS apexes generated into the
-loader, needs the site's install. The loader passes its hand-off contract version to the body as
-`loader_version`, which health reports.
+loader, needs the site's install. The loader passes its version to the body as `loader_version`,
+which health reports. An engine serves the loader version it ships and the one before it, so a
+promotion never waits for every site's loader. Every change to the loader's bytes, or to the paths
+it is copied to, bumps `$loaderVersion` with the control plane's `RUNTIME_LOADER_VERSION`:
+`bun run check:runtime-loader-version` compares the loader against its golden record in
+`tests/fixtures/loaders/`, and `-- --write` records a bumped version.
 
 ## Configuration
 

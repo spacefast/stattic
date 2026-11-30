@@ -1,7 +1,7 @@
 {
-  "revision": "be4dab790b788f51341dd290d1f8b9934819bc56",
-  "sourceHash": "b726ed3b5e9103c91165c2abe34c4b47fe2d1b8af4c210baf5ea65712d2dc95e",
-  "manifestSha256": "0234fdef04b1589b6f1abfe6a2af78e9911c5ca5e5e600e90b9efc879620bf5c",
+  "revision": "3c26b51d7e06c31a306251dc5a6558cc5fef50f9",
+  "sourceHash": "89f82bd49388dc4c46e8a48941161884c35d40a3019c9022e5d7e608b8869d67",
+  "manifestSha256": "82718aa4692bb4f5447847c8268e6f58fe075d6cf285990a2509e2445d4e0b9d",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "0093cd6af02ff5ebb56c897c78f4cb3a58a97d55d27f96c44295d379016b15ce"
+      "sha256": "52b85a69de282ea7005529e2c553a7ac4d37dc45518d5886ee5a6b418e32d9b7"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "b8fd1b1db0fd3a49dd3707905ab7c16a270e01cb009b8213f785418494955d25"
+      "sha256": "646fe43d09ebaaa360d367c7deb284a19400a0832cee6c864b1ff2a54f1ad04d"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -29781,7 +29781,7 @@
     },
     {
       "path": "runtime/README.md",
-      "sha256": "432cd9e3bf74a604e8f31e3f4a3f542a8fd9f725ea6615720452979ac527bb22"
+      "sha256": "9967f7fca44c4127a822ad8d4c14d7428e19170d180272b65a6acd5b4110e41b"
     },
     {
       "path": "runtime/SKILL.md",
@@ -30169,7 +30169,7 @@
     },
     {
       "path": "runtime/engine/loader/request.php",
-      "sha256": "156d380706d4e4bf8bba20329a136c611faa672045445a63818043de56ba984f"
+      "sha256": "362dd9ea113bbfa1b0c166289136f6c73f99d93dde5cfb9f5553d079b98274e3"
     },
     {
       "path": "runtime/engine/loader/wordpress.php",
@@ -30529,7 +30529,7 @@
     },
     {
       "path": "runtime/engine/wordpress/components.json",
-      "sha256": "b5e1bde8f789e7be24f719bf9eb301b1415795908ab27a42afb872fdc0a15ef8"
+      "sha256": "954b062719927be5624f4024eb1c7eed395c2ba22b85a71bff53306796e8b5c1"
     },
     {
       "path": "runtime/engine/wordpress/content-admin-api.php",
@@ -30593,7 +30593,7 @@
     },
     {
       "path": "runtime/installer.php",
-      "sha256": "f6f7b343c96bbb4e23fa80290f2d646d798a6f10eeaa4fc91b6b1ca584bb1da5"
+      "sha256": "b4c00b9e3bd049d41137269a73462f68ffb6024d536497ceef5ac2330c62c3e0"
     },
     {
       "path": "runtime/package.json",
@@ -30785,7 +30785,7 @@
     },
     {
       "path": "runtime/tests/engine-source.test.ts",
-      "sha256": "05a74d6d7c76ce93bc591b528f0e6a2a5c6287cd20ba1619149678f26b8354f3"
+      "sha256": "07e1dc88aad31f9c6089e4e4f892a2dab63e4cabb365b34df751e11cbd84a1cf"
     },
     {
       "path": "runtime/tests/engine-update-route.test.ts",
@@ -30862,6 +30862,14 @@
     {
       "path": "runtime/tests/fixtures/html-head-anchor.json",
       "sha256": "bfb7c73fe84a19ef11956694484e5fe3747b0cce54ba2ccc3526e48c94a8a05f"
+    },
+    {
+      "path": "runtime/tests/fixtures/loaders/v1.php",
+      "sha256": "e98e3f6177dd166c561e00ed97adecc443ea211b67b39095b0d1fb0b6fc159db"
+    },
+    {
+      "path": "runtime/tests/fixtures/loaders/versions.json",
+      "sha256": "9610dc7c8be1925b79668e4dce3ecf815fcdef5ad72f5f6eb12c4e3b589cf0c2"
     },
     {
       "path": "runtime/tests/fixtures/preview-side-effects.php",
@@ -30941,7 +30949,7 @@
     },
     {
       "path": "runtime/tests/installer-update.test.ts",
-      "sha256": "3a4ed69af7614a46505592e3424fc2d72516e0f476ec39b657740f315f9489a3"
+      "sha256": "919e71a16533a331ddab0e1beb56d952a4e6a163fcf50cd56a46f2d71de2e6c8"
     },
     {
       "path": "runtime/tests/job-runner.test.ts",

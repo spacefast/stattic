@@ -1163,22 +1163,105 @@ function installed_public_payload_matches(
     return true;
 }
 
-function legacy_public_payload_matches(string $releaseRoot, string $publicRoot, array $manifest): bool
+/**
+ * Whether the public tree at `$path` is a link into its own version store,
+ * as a linked install lays it down, whichever release's version it names.
+ */
+function public_tree_is_versioned_link(string $publicRoot, string $path): bool
 {
+    $target = $publicRoot . '/' . $path;
+    if (public_path_has_symlink_parent($publicRoot, $path) || !is_link($target)) {
+        return false;
+    }
+    $link = readlink($target);
+    $relativePrefix = 'spacefast-tree-releases/' . basename($path) . '/';
+    $store = dirname($target) . '/spacefast-tree-releases/' . basename($path);
+    $resolvedTarget = realpath($target);
+    $resolvedStore = realpath($store);
+    return is_string($link)
+        && str_starts_with($link, $relativePrefix)
+        && !str_contains(substr($link, strlen($relativePrefix)), '/')
+        && !is_link(dirname($target) . '/spacefast-tree-releases')
+        && !is_link($store)
+        && is_string($resolvedTarget)
+        && is_string($resolvedStore)
+        && str_starts_with($resolvedTarget, $resolvedStore . '/');
+}
+
+/**
+ * Whether a release from before trees were linked still holds the public
+ * paths: every alias its file, and every tree either its directory or, once
+ * a run moving the site to linked trees got that far, a link into the tree's
+ * version store. A run killed between two trees leaves some of each, and the
+ * next run must still own the directories it has yet to move. Likewise a run
+ * killed between two aliases leaves some of them the file of a release it was
+ * laying (`$laterRoots`): the release still owns the paths it has yet to
+ * retire, each removed only while it holds this release's file. An alias
+ * already gone is one such a run retired: a run replaces an alias it lays in
+ * one rename, so only retiring one leaves its path empty. So is a tree already
+ * gone: retiring moves it aside, and so does the first rename of its move to
+ * a linked tree, and the run's scratch sweep puts either back. An alias
+ * inside a tree a later release ships, once that tree is a link into its
+ * version store, is that release's now.
+ *
+ * @param list<string> $laterRoots
+ */
+function legacy_public_payload_matches(
+    string $releaseRoot,
+    string $publicRoot,
+    array $manifest,
+    array $laterRoots = [],
+): bool {
+    $laterManifests = array_filter(array_map(
+        static fn (string $root): ?array => installed_engine_manifest($root),
+        array_combine($laterRoots, $laterRoots),
+    ));
+    $laterTrees = [];
+    foreach ($laterManifests as $later) {
+        foreach ($later['trees'] as $tree) {
+            $laterTrees[$tree['path']] = true;
+        }
+    }
     foreach ($manifest['alias'] as $entry) {
+        foreach (array_keys($laterTrees) as $treePath) {
+            if (
+                str_starts_with($entry['path'], $treePath . '/')
+                && public_tree_is_versioned_link($publicRoot, $treePath)
+            ) {
+                continue 2;
+            }
+        }
+        $owners = [[
+            'release' => $releaseRoot,
+            'source' => $entry['source'],
+            'executable' => $entry['executable'],
+        ]];
+        foreach ($laterManifests as $root => $later) {
+            foreach ($later['alias'] as $alias) {
+                if ($alias['path'] === $entry['path']) {
+                    $owners[] = ['release' => $root, 'source' => $alias['source'], 'executable' => $alias['executable']];
+                }
+            }
+        }
+        $target = $publicRoot . '/' . $entry['path'];
+        if (!file_exists($target) && !is_link($target)) {
+            continue;
+        }
         if (
             public_path_has_symlink_parent($publicRoot, $entry['path'])
-            || !public_alias_matches_owner($publicRoot . '/' . $entry['path'], [[
-                'release' => $releaseRoot,
-                'source' => $entry['source'],
-                'executable' => $entry['executable'],
-            ]])
+            || !public_alias_matches_owner($target, $owners)
         ) {
             return false;
         }
     }
     foreach ($manifest['trees'] as $tree) {
         $target = $publicRoot . '/' . $tree['path'];
+        if (
+            public_tree_is_versioned_link($publicRoot, $tree['path'])
+            || (!file_exists($target) && !is_link($target))
+        ) {
+            continue;
+        }
         if (
             public_path_has_symlink_parent($publicRoot, $tree['path'])
             || !is_dir($target)
@@ -1327,6 +1410,7 @@ function historical_public_owners(
     array $previousPointer,
     ?string $excludeRoot = null,
     array $extraRoots = [],
+    array $legacyLaterRoots = [],
 ): array {
     $roots = array_merge(trusted_release_roots($releasesRoot, $excludeRoot), $extraRoots);
     if (($previousPointer['state'] ?? null) === 'legacy' && is_string($previousPointer['root'] ?? null)) {
@@ -1343,7 +1427,12 @@ function historical_public_owners(
             && is_array($manifest)
             && (
                 installed_public_payload_matches($resolvedLegacy, $publicRoot, $manifest)
-                || legacy_public_payload_matches($resolvedLegacy, $publicRoot, $manifest)
+                || legacy_public_payload_matches(
+                    $resolvedLegacy,
+                    $publicRoot,
+                    $manifest,
+                    array_values(array_unique([...$roots, ...$legacyLaterRoots])),
+                )
             )
         ) {
             $roots[] = $resolvedLegacy;
@@ -1570,6 +1659,7 @@ function remove_retired_public_paths(string $publicRoot, array $manifest, array 
         if (!sync_directory(dirname($target))) {
             fail('runtime_engine_retired_tree_sync_failed:' . $path);
         }
+        installer_test_pause('pause_after_first_retired_tree');
     }
 
     foreach (array_diff_key($owners['aliases'], $currentAliases) as $path => $pathOwners) {
@@ -1592,6 +1682,7 @@ function remove_retired_public_paths(string $publicRoot, array $manifest, array 
         if (!sync_directory(dirname($target))) {
             fail('runtime_engine_retired_alias_sync_failed:' . $path);
         }
+        installer_test_pause('pause_after_first_retired_alias');
     }
 }
 
@@ -3127,21 +3218,367 @@ function require_chroot_site(string $revision): array
 }
 
 /**
+ * The chroot revision directory a `--chroot-site` install reads its site files
+ * from: the immutable `sf-engine-<revision>` directory itself, never a channel
+ * link, so a channel that moves mid-install cannot mix two revisions' bytes.
+ */
+function chroot_site_revision_root(string $revision): string
+{
+    $chrootRoot = defined('SPACEFAST_RUNTIME_CHROOT_ROOT') ? (string) SPACEFAST_RUNTIME_CHROOT_ROOT : '';
+    clearstatcache(true);
+    $scriptsReal = realpath($chrootRoot . '/scripts');
+    $root = realpath($chrootRoot . '/scripts/sf-engine-' . $revision);
+    if (
+        preg_match('/^[0-9a-f]{40}$/D', $revision) !== 1
+        || !is_string($scriptsReal)
+        || !is_string($root)
+        || dirname($root) !== $scriptsReal
+        || basename($root) !== 'sf-engine-' . $revision
+    ) {
+        fail('runtime_engine_chroot_site_unavailable:chroot_missing');
+    }
+    return $root;
+}
+
+/**
+ * Every revision directory the chroot holds (`sf-engine-<revision>`), never a
+ * channel link: the revisions a killed chroot-site run may have been laying
+ * before its channel moved on.
+ *
+ * @return list<string>
+ */
+function chroot_site_revision_roots(): array
+{
+    $chrootRoot = defined('SPACEFAST_RUNTIME_CHROOT_ROOT') ? (string) SPACEFAST_RUNTIME_CHROOT_ROOT : '';
+    $scriptsReal = realpath($chrootRoot . '/scripts');
+    if (!is_string($scriptsReal)) {
+        return [];
+    }
+    $roots = [];
+    foreach (glob($scriptsReal . '/sf-engine-*', GLOB_ONLYDIR) ?: [] as $path) {
+        $resolved = realpath($path);
+        if (
+            preg_match('/^sf-engine-[0-9a-f]{40}$/D', basename($path)) === 1
+            && !is_link($path)
+            && is_string($resolved)
+            && dirname($resolved) === $scriptsReal
+        ) {
+            $roots[] = $resolved;
+        }
+    }
+    return $roots;
+}
+
+/**
+ * Lay one alias (a thin loader copy or a static file) from the chroot
+ * revision: a temporary file renamed over the live path, so the path always
+ * holds a whole file, the old one or the new one. Returns whether it changed.
+ *
+ * @param array{source:string,path:string,executable:bool} $entry
+ */
+function chroot_site_publish_alias(string $sourceRoot, string $publicRoot, array $entry, string $suffix): bool
+{
+    $target = $publicRoot . '/' . $entry['path'];
+    if (public_path_has_symlink_parent($publicRoot, $entry['path'])) {
+        fail('runtime_engine_alias_target_invalid:' . $entry['path']);
+    }
+    if (installed_files_match($sourceRoot . '/' . $entry['source'], $target)) {
+        $mode = fileperms($target);
+        if (is_int($mode) && ($mode & 0777) === ($entry['executable'] ? 0755 : 0644)) {
+            return false;
+        }
+    }
+    if (is_dir($target) && !is_link($target)) {
+        fail('runtime_engine_alias_target_invalid:' . $entry['path']);
+    }
+    $prepared = prepare_manifest_alias($sourceRoot, $publicRoot, $entry, $suffix);
+    if (!is_string(ensure_public_directory($publicRoot, dirname($entry['path'])))) {
+        fail('runtime_engine_alias_mkdir_failed:' . $entry['path']);
+    }
+    if (!rename($prepared['temporary'], $target)) {
+        fail('runtime_engine_alias_install_failed:' . $entry['path']);
+    }
+    unregister_cleanup_path($prepared['temporary']);
+    if (!sync_directory(dirname($target)) || !sync_directory(dirname($prepared['temporary']))) {
+        fail('runtime_engine_alias_sync_failed:' . $entry['path']);
+    }
+    return true;
+}
+
+/**
+ * Lay one public tree from the chroot revision: a complete new version in the
+ * tree's version store, then one rename of a relative link over the live
+ * path. The previous version stays for requests that already resolved it; any
+ * older one goes. Returns whether it changed.
+ *
+ * @param array{source:string,path:string,files:list<string>} $tree
+ */
+function chroot_site_publish_tree(
+    string $sourceRoot,
+    string $publicRoot,
+    array $tree,
+    string $identity,
+    array $owners,
+    string $suffix,
+): bool {
+    if (installed_public_payload_matches($sourceRoot, $publicRoot, ['alias' => [], 'trees' => [$tree]], $identity)) {
+        return false;
+    }
+    $target = $publicRoot . '/' . $tree['path'];
+    if (public_path_has_symlink_parent($publicRoot, $tree['path'])) {
+        fail('runtime_engine_tree_target_invalid:' . $tree['path']);
+    }
+    $legacyDirectory = is_dir($target) && !is_link($target);
+    if (
+        $legacyDirectory
+        && !public_tree_matches_owner($target, $owners['trees'][$tree['path']] ?? [])
+        && !public_tree_matches_alias_owners($publicRoot, $tree['path'], $owners['aliases'])
+    ) {
+        // A directory no engine release laid down is not the engine's to replace.
+        fail('runtime_engine_tree_target_unowned:' . $tree['path']);
+    }
+    if (!$legacyDirectory && !is_link($target) && file_exists($target)) {
+        fail('runtime_engine_tree_target_invalid:' . $tree['path']);
+    }
+    ['version' => $version, 'versionStage' => $versionStage, 'versionStore' => $versionStore,
+        'relativeVersion' => $relativeVersion] = prepare_manifest_tree($sourceRoot, $publicRoot, $tree, $identity, $suffix);
+    if (!is_string(ensure_public_directory($publicRoot, dirname($tree['path'])))
+        || ensure_public_directory($publicRoot, dirname($tree['path']) . '/spacefast-tree-releases/' . basename($tree['path'])) !== $versionStore) {
+        fail('runtime_engine_tree_mkdir_failed:' . $tree['path']);
+    }
+    if (file_exists($version) || is_link($version)) {
+        fail('runtime_engine_tree_stage_collision:' . $tree['path']);
+    }
+    register_cleanup_path($version);
+    if (!rename($versionStage, $version)) {
+        fail('runtime_engine_tree_commit_failed:' . $tree['path']);
+    }
+    unregister_cleanup_path($versionStage);
+    if (!sync_directory($versionStore) || !sync_directory(dirname($versionStage))) {
+        fail('runtime_engine_tree_sync_failed:' . $tree['path']);
+    }
+    $temporary = $target . '.next.' . $suffix;
+    if (file_exists($temporary) || is_link($temporary)) {
+        fail('runtime_engine_tree_stage_collision:' . $tree['path']);
+    }
+    if (!symlink($relativeVersion, $temporary)) {
+        fail('runtime_engine_tree_stage_failed:' . $tree['path']);
+    }
+    register_cleanup_path($temporary);
+    $previous = is_link($target) ? realpath($target) : false;
+    // From the swap on the version is live, so nothing may clean it up: it
+    // leaves the cleanup list before the rename, and a run interrupted in
+    // between leaves only an unnamed version and staged link, which the next
+    // run sweeps.
+    unregister_cleanup_path($version);
+    unregister_cleanup_path($temporary);
+    if ($legacyDirectory) {
+        // A directory cannot be renamed over: the one-time move to a linked
+        // tree leaves the path empty between two renames. Signals wait until
+        // both are done, a failed second rename restores the directory, and a
+        // SIGKILL in between leaves the backup the next run restores
+        // (chroot_site_remove_install_scratch()).
+        $backup = $target . '.previous.' . $suffix;
+        $blocked = function_exists('pcntl_sigprocmask')
+            && pcntl_sigprocmask(SIG_BLOCK, [SIGTERM, SIGINT, SIGHUP]);
+        if (file_exists($backup) || is_link($backup) || !rename($target, $backup)) {
+            unlink_if_present($temporary);
+            remove_managed_tree($version);
+            if ($blocked) pcntl_sigprocmask(SIG_UNBLOCK, [SIGTERM, SIGINT, SIGHUP]);
+            fail('runtime_engine_tree_backup_failed:' . $tree['path']);
+        }
+        installer_test_pause('pause_between_tree_renames');
+        if (!rename($temporary, $target)) {
+            rename($backup, $target);
+            unlink_if_present($temporary);
+            remove_managed_tree($version);
+            if ($blocked) pcntl_sigprocmask(SIG_UNBLOCK, [SIGTERM, SIGINT, SIGHUP]);
+            fail('runtime_engine_tree_install_failed:' . $tree['path']);
+        }
+        sync_directory(dirname($target));
+        if ($blocked) pcntl_sigprocmask(SIG_UNBLOCK, [SIGTERM, SIGINT, SIGHUP]);
+        remove_managed_tree($backup);
+    } elseif (!rename($temporary, $target)) {
+        unlink_if_present($temporary);
+        remove_managed_tree($version);
+        fail('runtime_engine_tree_install_failed:' . $tree['path']);
+    }
+    installer_test_pause('pause_after_tree_swap');
+    if (!sync_directory(dirname($target))) {
+        fail('runtime_engine_tree_sync_failed:' . $tree['path']);
+    }
+    clearstatcache(true, $target);
+    if (realpath($target) !== realpath($version)) {
+        fail('runtime_engine_tree_verify_failed:' . $tree['path']);
+    }
+    $resolvedStore = realpath($versionStore);
+    foreach (glob($versionStore . '/*', GLOB_ONLYDIR) ?: [] as $stored) {
+        $resolved = realpath($stored);
+        if (
+            is_link($stored)
+            || !is_string($resolved)
+            || !is_string($resolvedStore)
+            || !str_starts_with($resolved, $resolvedStore . '/')
+            || $resolved === realpath($version)
+            || $resolved === $previous
+            || preg_match('/^[a-f0-9]{64}-[0-9]+-[a-f0-9]{8}(?:\.tmp)?$/D', basename($stored)) !== 1
+        ) {
+            continue;
+        }
+        remove_managed_tree($resolved);
+    }
+    return true;
+}
+
+/**
+ * Scratch an installer that was killed left beside the public paths: alias
+ * backups, tree backups and staged tree links. No reader ever names them.
+ *
+ * @param list<string> $aliasPaths
+ * @param list<string> $treePaths
+ */
+function chroot_site_remove_install_scratch(string $installRoot, string $publicRoot, array $aliasPaths, array $treePaths): void
+{
+    $scratch = '\.[0-9]+-[a-f0-9]{8}$/D';
+    // A path a manifest declares is never scratch, whatever its name.
+    $declared = array_fill_keys(array_map(
+        static fn (string $path): string => $publicRoot . '/' . $path,
+        [...$aliasPaths, ...$treePaths],
+    ), true);
+    foreach (array_unique($aliasPaths) as $path) {
+        if (public_path_has_symlink_parent($publicRoot, $path)) {
+            continue;
+        }
+        $target = $publicRoot . '/' . $path;
+        foreach (glob($target . '.previous.*') ?: [] as $backup) {
+            if (isset($declared[$backup])) {
+                continue;
+            }
+            if (preg_match('/^' . preg_quote($target . '.previous', '/') . $scratch, $backup) === 1 && is_file($backup) && !is_link($backup)) {
+                remove_managed_file($backup);
+            }
+        }
+    }
+    foreach (array_unique($treePaths) as $path) {
+        if (public_path_has_symlink_parent($publicRoot, $path)) {
+            continue;
+        }
+        $target = $publicRoot . '/' . $path;
+        $backups = array_values(array_filter(
+            glob($target . '.previous.*') ?: [],
+            static fn (string $backup): bool => !isset($declared[$backup])
+                && preg_match('/^' . preg_quote($target . '.previous', '/') . $scratch, $backup) === 1
+                && is_dir($backup)
+                && !is_link($backup),
+        ));
+        // A run killed between the two renames of a directory's move to a
+        // linked tree left the path empty: put the directory back first.
+        if ($backups !== [] && !file_exists($target) && !is_link($target)) {
+            usort($backups, static fn (string $left, string $right): int => (filemtime($right) ?: 0) <=> (filemtime($left) ?: 0));
+            if (!rename(array_shift($backups), $target) || !sync_directory(dirname($target))) {
+                fail('runtime_engine_tree_restore_failed:' . $path);
+            }
+        }
+        foreach ($backups as $backup) {
+            remove_managed_tree($backup);
+        }
+        foreach (glob($target . '.next.*') ?: [] as $next) {
+            // A link to a directory: unlink it, never what it names.
+            if (!isset($declared[$next]) && preg_match('/^' . preg_quote($target . '.next', '/') . $scratch, $next) === 1 && is_link($next) && unlink($next)) {
+                sync_directory(dirname($next));
+            }
+        }
+    }
+    foreach (glob($installRoot . '/active-release-proof.json.previous.*') ?: [] as $backup) {
+        if (preg_match('/^' . preg_quote($installRoot . '/active-release-proof.json.previous', '/') . $scratch, $backup) === 1 && is_file($backup) && !is_link($backup)) {
+            remove_managed_file($backup);
+        }
+    }
+}
+
+/**
+ * Releases a leftover install journal names, for the ownership of the public
+ * paths they laid down. A journal this run cannot read names none: the site
+ * files are laid down from the chroot either way.
+ *
+ * @return list<string>
+ */
+function chroot_site_journal_release_roots(string $installRoot): array
+{
+    $path = $installRoot . '/install-transaction.json';
+    $raw = is_file($path) && !is_link($path) ? file_get_contents($path, false, null, 0, 16384) : false;
+    $transaction = is_string($raw) ? json_decode($raw, true) : null;
+    if (!is_array($transaction)) {
+        return [];
+    }
+    $roots = [];
+    $records = is_array($transaction['recoveries'] ?? null) ? $transaction['recoveries'] : [];
+    $records[] = $transaction;
+    foreach (array_slice($records, 0, 33) as $record) {
+        $root = is_array($record) ? install_transaction_release_root($installRoot, $record) : null;
+        if (is_string($root)) {
+            $roots[] = $root;
+        }
+    }
+    return array_values(array_unique($roots));
+}
+
+/**
+ * Wait, without blocking a single request, until no request holds the
+ * publication lock: a moment in which nothing still runs from a release this
+ * install has just stopped naming. Polls a non-blocking exclusive lock and
+ * drops it at once, so a visitor never waits behind the installer. False when
+ * the site never had such a moment within the drain budget.
+ */
+function chroot_site_releases_drained(string $installRoot): bool
+{
+    $lockPath = $installRoot . '/publication.lock';
+    if (is_link($lockPath) || !is_file($lockPath)) {
+        return false;
+    }
+    $handle = fopen($lockPath, 'ce');
+    if (!is_resource($handle)) {
+        return false;
+    }
+    $budget = installer_config_value('SPACEFAST_RUNTIME_INSTALLER_TEST_DRAIN_MS');
+    $deadline = hrtime(true) + (preg_match('/^[0-9]{1,6}$/D', $budget) === 1 ? (int) $budget : 30_000) * 1_000_000;
+    $drained = false;
+    while (true) {
+        if (flock($handle, LOCK_EX | LOCK_NB)) {
+            flock($handle, LOCK_UN);
+            $drained = true;
+            break;
+        }
+        if (hrtime(true) >= $deadline) {
+            break;
+        }
+        usleep(10000);
+    }
+    fclose($handle);
+    return $drained;
+}
+
+/**
  * Remove every release from a site the chroot serves: the active-release
  * pointer first, then the release directories and their authorities.
  * Everything the chroot path reads stays: storage, config, the loader copies,
- * the public trees and the loader marker. Runs under the installer lock,
- * after a committed install, and checks the chroot again under the exclusive
- * publication lock, because without a release the thin loader and the control
- * plane's commands have no fallback, and keeps the release unless the chroot
- * still serves the installed revision. The proof keeps the install's
+ * the public trees and the loader marker. It checks the chroot again first,
+ * because without a release the thin loader and the control plane's commands
+ * have no fallback, and keeps the release unless the chroot still serves the
+ * revision whose site files were laid down. The proof keeps the install's
  * publication and names no release.
  *
- * @return list<string> the release directories removed
+ * Nothing here holds the publication lock while requests drain. Once the
+ * pointer is gone, a request that takes the lock reads no release (the body
+ * rechecks the pointer under it), so only requests already running from a
+ * release can still need its files. Those hold the lock shared: the
+ * directories go once the site has a moment with none, and otherwise stay as
+ * unnamed disk debt the next chroot-site install removes.
+ *
+ * @return array{removed:list<string>,retained:list<string>,pointer:bool}
  */
 function remove_own_releases(string $installRoot, array $publication, string $revision): array
 {
-    $publicationLock = acquire_publication_lock($installRoot);
     // The channel may have moved during the install: if so, the site files laid
     // down are not the serving revision's, so the release stays until a retry.
     $chroot = require_chroot_site($revision);
@@ -3170,8 +3607,12 @@ function remove_own_releases(string $installRoot, array $publication, string $re
     if (!is_string($proof) || !publish_regular_file($installRoot . '/active-release-proof.json', $proof . "\n", 0600)) {
         fail('runtime_engine_chroot_site_proof_failed');
     }
-    flock($publicationLock, LOCK_UN);
-    fclose($publicationLock);
+    if ($releases === []) {
+        return ['removed' => [], 'retained' => [], 'pointer' => $hadPointer];
+    }
+    if (!chroot_site_releases_drained($installRoot)) {
+        return ['removed' => [], 'retained' => array_map('basename', $releases), 'pointer' => $hadPointer];
+    }
     // Nothing names these any more: a failed removal leaves disk debt, not a
     // fallback, and the next install removes what is left.
     $removed = [];
@@ -3188,13 +3629,170 @@ function remove_own_releases(string $installRoot, array $publication, string $re
     if ($remaining !== []) {
         fail('runtime_engine_chroot_site_incomplete:' . implode(',', $remaining));
     }
-    return $removed;
+    return ['removed' => $removed, 'retained' => [], 'pointer' => $hadPointer];
+}
+
+/**
+ * `--chroot-site`: give a site the chroot serves that revision's site files
+ * (the thin loader copies, the static aliases and the public trees of its
+ * engine-manifest.json, and .stattic/loader-version) and keep no release.
+ *
+ * The files come from the chroot revision directory itself: no zip is
+ * downloaded, no release is staged, no install journal is written and the
+ * publication lock is never held while requests drain. Each alias is one
+ * rename of a complete temporary file and each tree one rename of a link to a
+ * complete version, so the site serves at every instant, from the old file or
+ * the new one. That is safe because the files are a loader and the engine
+ * runs from the chroot, never from them: an engine serves its own loader
+ * version and the one before it (custom-redirects.php), so a site caught
+ * between the two by a kill at any point still serves, and the next run lays
+ * down the rest. A run that finds an install journal (install-transaction.json
+ * or rollback-failure.json) from a dead own install, which answers every
+ * request 503 until cleared, clears it once the chroot's files are in place.
+ *
+ * @return array<string,mixed> the receipt
+ */
+function install_chroot_site(
+    string $installRoot,
+    string $publicRoot,
+    array $publication,
+    string $revision,
+    string $nativeSha256,
+    string $suffix,
+): array {
+    $sourceRoot = chroot_site_revision_root($revision);
+    if (read_engine_revision($sourceRoot) !== $revision) {
+        fail('runtime_engine_revision_mismatch');
+    }
+    if ($nativeSha256 !== '') {
+        $chrootRoot = defined('SPACEFAST_RUNTIME_CHROOT_ROOT') ? (string) SPACEFAST_RUNTIME_CHROOT_ROOT : '';
+        $binary = $chrootRoot . '/usr/local/bin/sf-bin-' . $revision . '/stattic-runtime';
+        $actual = is_file($binary) ? hash_file('sha256', $binary) : false;
+        if (!is_string($actual) || !hash_equals($nativeSha256, $actual)) {
+            fail('runtime_engine_native_sha256_mismatch');
+        }
+    }
+    $manifest = read_engine_manifest($sourceRoot);
+    $loaderIdentity = loader_payload_identity($sourceRoot, $manifest['alias'], $manifest['trees']);
+    if (!is_string($loaderIdentity)) {
+        fail('runtime_engine_loader_identity_failed');
+    }
+    ensure_runtime_storage_dir($installRoot, 'storage');
+    ensure_runtime_storage_dir($installRoot, 'storage/runtime');
+    ensure_runtime_storage_dir($installRoot, 'storage/spaces');
+    // The loader refuses a site without its publication lock file.
+    $lockPath = $installRoot . '/publication.lock';
+    $lock = is_link($lockPath) || (file_exists($lockPath) && !is_file($lockPath)) ? false : fopen($lockPath, 'ce');
+    if (!is_resource($lock)) {
+        fail('runtime_engine_publication_lock_unavailable');
+    }
+    fclose($lock);
+
+    // Paths a release on the site, or a dead install's journal, laid down and
+    // this revision no longer ships go, as an own install retires them.
+    // The chroot revision is among them: a run killed between two aliases
+    // left some of a legacy release's aliases this revision's files, and the
+    // release still owns the paths it has yet to retire. That run may have
+    // laid another revision the chroot still holds, if the channel moved
+    // since, so any of those also keeps the release's ownership; none of them
+    // owns a path itself.
+    $collectOwners = static fn (): array => historical_public_owners(
+        $installRoot . '/releases',
+        $publicRoot,
+        active_release_pointer_state($installRoot),
+        null,
+        [...chroot_site_journal_release_roots($installRoot), $sourceRoot],
+        chroot_site_revision_roots(),
+    );
+    $owners = $collectOwners();
+    chroot_site_remove_install_scratch(
+        $installRoot,
+        $publicRoot,
+        array_merge(array_column($manifest['alias'], 'path'), array_keys($owners['aliases'])),
+        array_merge(array_column($manifest['trees'], 'path'), array_keys($owners['trees'])),
+    );
+    // Again once a killed run's tree is back in place: a legacy release owns
+    // its public paths only while they hold its files, so a tree it found
+    // moved aside owned nothing until it was restored.
+    $owners = $collectOwners();
+    validate_public_path_transitions($publicRoot, $manifest, $owners);
+
+    // Trees before aliases, in install order: a directory is complete before
+    // the alias that loads it changes (install_order_key()).
+    $changed = 0;
+    foreach ($manifest['trees'] as $tree) {
+        $changed += chroot_site_publish_tree($sourceRoot, $publicRoot, $tree, $loaderIdentity, $owners, $suffix) ? 1 : 0;
+    }
+    foreach ($manifest['alias'] as $entry) {
+        if (chroot_site_publish_alias($sourceRoot, $publicRoot, $entry, $suffix)) {
+            ++$changed;
+            installer_test_pause('pause_after_first_alias');
+        }
+    }
+    $state = &installer_state();
+    remove_retired_public_paths($publicRoot, $manifest, $owners, $suffix);
+    $changed += count($state['file_swaps']) + count($state['tree_swaps']);
+    // Nothing to roll back to: drop the retired files' backups.
+    if (!commit_registered_file_swaps() || !commit_registered_tree_swaps()) {
+        fail('runtime_engine_recovery_cleanup_failed');
+    }
+    if (installed_loader_identity($installRoot) !== $loaderIdentity) {
+        if (!publish_regular_file($installRoot . '/loader-version', $loaderIdentity . "\n", 0644)) {
+            fail('runtime_engine_loader_marker_failed');
+        }
+        ++$changed;
+    }
+    clearstatcache();
+    if (
+        !installed_public_payload_matches($sourceRoot, $publicRoot, $manifest, $loaderIdentity)
+        || !retired_public_paths_absent($publicRoot, $manifest, $owners)
+    ) {
+        fail('runtime_engine_post_publication_check_failed');
+    }
+
+    // The site's files are the chroot revision's: a journal a dead own install
+    // left no longer describes anything that serves, and every request answers
+    // 503 while it stands.
+    $recovered = [];
+    foreach (['install-transaction.json', 'rollback-failure.json'] as $journal) {
+        $path = $installRoot . '/' . $journal;
+        if (!file_exists($path) && !is_link($path)) {
+            continue;
+        }
+        if ((is_dir($path) && !is_link($path)) || !unlink_if_present($path) || !sync_directory($installRoot)) {
+            fail('runtime_engine_recovery_cleanup_failed');
+        }
+        $recovered[] = $journal;
+    }
+
+    installer_test_pause('pause_after_commit');
+    $releases = remove_own_releases($installRoot, $publication, $revision);
+    if (!cleanup_registered_paths()) {
+        fail('runtime_engine_recovery_cleanup_failed');
+    }
+    $installed = $changed > 0 || $recovered !== [] || $releases['pointer'] || $releases['removed'] !== [];
+    return [
+        'status' => $installed ? 'installed' : 'current',
+        'publication_nonce' => $publication['nonce'],
+        'file_count' => count($manifest['alias']) + array_sum(array_map(
+            fn (array $tree): int => count($tree['files']),
+            $manifest['trees'],
+        )),
+        'engine_revision' => $revision,
+        'layout' => 'chroot',
+        'loader' => $changed > 0 ? 'installed' : 'current',
+        'removed' => $releases['removed'],
+    ]
+        + ($releases['retained'] !== [] ? ['retained' => $releases['retained']] : [])
+        + ($recovered !== [] ? ['recovered' => $recovered] : []);
 }
 
 if (($argv[1] ?? null) === '--proof') print_engine_publication_proof();
 // `--chroot-site` after the zip source: lay down the loader copies and public
-// files of the revision the site's chroot serves, and keep no release of the
-// engine on the site.
+// files of the revision the site's chroot serves, from that revision's chroot
+// directory, and keep no release of the engine on the site
+// (install_chroot_site()). The zip source and its checksums are still required,
+// so the invocation stays the control plane's, but nothing is downloaded.
 $chrootSite = ($argv[2] ?? null) === '--chroot-site';
 
 [$privateRoot, $publicRoot] = installer_roots();
@@ -3203,18 +3801,6 @@ $installerLock = acquire_installer_lock($installRoot);
 assert_engine_publication_instance($publicRoot, installer_config_value('SPACEFAST_RUNTIME_ENGINE_EXPECTED_INSTANCE_ID'));
 $state = &installer_state();
 $state['phase'] = 'staging';
-$recoveryTransaction = read_install_transaction($installRoot);
-$recoveryRecords = install_transaction_recovery_records($recoveryTransaction);
-$recoveryReleaseRoots = array_values(array_map(
-    fn (array $record): string => (string) install_transaction_release_root($installRoot, $record),
-    $recoveryRecords,
-));
-$recoveryReleaseTargets = array_values(array_map(
-    fn (array $record): string => $record['release'],
-    $recoveryRecords,
-));
-$state['recovery_in_progress'] = is_array($recoveryTransaction)
-    && ($recoveryTransaction['phase'] ?? 'publishing') !== 'committed';
 register_shutdown_function(static function (): void {
     $currentState = &installer_state();
     if ($currentState['phase'] === 'publishing') {
@@ -3264,7 +3850,12 @@ if ($expectedRevision === '') {
 }
 $expectedNativeSha256 = strtolower(installer_config_value('SPACEFAST_RUNTIME_ENGINE_NATIVE_SHA256'));
 if ($chrootSite) {
-    // Before the publication is reserved: a refusal changes nothing.
+    // Before the publication is reserved: a refusal changes nothing. Jobs the
+    // site's own engine admitted without attestation need that engine, which
+    // this install stops serving and removes. Unlike an own install's check
+    // this one runs without the exclusive lock, which this path never waits
+    // for, so a job a request already in flight admits later is not seen.
+    require_legacy_engine_jobs_drained($installRoot);
     require_chroot_site($expectedRevision);
 } else {
     // A release on a site that states a chroot lane, or a value the loader
@@ -3288,6 +3879,42 @@ $publication = reserve_engine_publication(
     )),
 );
 
+if ($chrootSite) {
+    $receipt = install_chroot_site(
+        $installRoot,
+        $publicRoot,
+        $publication,
+        $expectedRevision,
+        $expectedNativeSha256,
+        getmypid() . '-' . bin2hex(random_bytes(4)),
+    );
+    echo json_encode($receipt + installer_warning(), JSON_PRETTY_PRINT) . "\n";
+    if (defined('SPACEFAST_RUNTIME_INSTALLER_EMBEDDED') && SPACEFAST_RUNTIME_INSTALLER_EMBEDDED === true) {
+        return;
+    }
+    exit(0);
+}
+
+// An own install. A journal left by an earlier run is recovered here, whether
+// that run failed cleanly, rolled back only in part (rollback-failure.json),
+// or died outright: SIGTERM, SIGINT and SIGHUP roll back through fail(), and a
+// SIGKILL or power loss in 'publishing' leaves the journal and the release it
+// names on disk, since only a clean failure or commit removes either. Until
+// this run commits, every request answers 503 runtime_engine_update_busy and
+// health reports the install in progress; the next run reads the journal back,
+// keeps every artifact it names and publishes over them.
+$recoveryTransaction = read_install_transaction($installRoot);
+$recoveryRecords = install_transaction_recovery_records($recoveryTransaction);
+$recoveryReleaseRoots = array_values(array_map(
+    fn (array $record): string => (string) install_transaction_release_root($installRoot, $record),
+    $recoveryRecords,
+));
+$recoveryReleaseTargets = array_values(array_map(
+    fn (array $record): string => $record['release'],
+    $recoveryRecords,
+));
+$state['recovery_in_progress'] = is_array($recoveryTransaction)
+    && ($recoveryTransaction['phase'] ?? 'publishing') !== 'committed';
 
 // Keep malformed, missing, and corrupt regular targets in place until a fully
 // staged replacement is ready. Links and special filesystem objects fail
@@ -3346,10 +3973,8 @@ $installedAuthority = is_string($installedReleaseRoot)
         $installedRevision,
     )
     : null;
-// A chroot site keeps no release to call current: it is laid down again.
 if (
-    !$chrootSite
-    && $installedPublicPayloadMatches
+    $installedPublicPayloadMatches
     && !$rollbackJournalPresent
     && !$installTransactionPresent
     && $expectedNativeSha256 !== ''
@@ -3685,10 +4310,5 @@ prune_old_releases($releasesRoot, array_values(array_filter([
     realpath($releaseRoot) ?: null,
     $previousReleaseRoot,
 ], 'is_string')));
-
-if ($chrootSite) {
-    $receipt['layout'] = 'chroot';
-    $receipt['removed'] = remove_own_releases($installRoot, $publication, $actualRevision);
-}
 
 echo json_encode(['status' => 'installed'] + $receipt + installer_warning(), JSON_PRETTY_PRINT) . "\n";

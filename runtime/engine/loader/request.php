@@ -6,7 +6,19 @@ declare(strict_types=1);
 // /__spacefast/*.php entrypoint) hands each pass to, from whichever engine it
 // chose. It changes with the engine, so a site never carries a copy of it.
 //
-// $loader is the hand-off, contract version 1 (`loader_version`):
+// The loader that hands over is whichever copy the site carries, which stays
+// until the site's next `--chroot-site` install, while the engine moves with
+// the chroot channel. So an engine serves two loader versions: the one it
+// ships (`$loaderVersion` in its custom-redirects.php) and the one before it,
+// and a chroot promotion never waits for every site's loader. Every change to
+// the loader's bytes or to the paths it is copied to is a new version
+// (`bun run check:runtime-loader-version` holds the golden record), and a body
+// that needs something new from the loader reads it only when
+// `loader_version` says the loader sends it, until the previous version
+// retires. runtime/tests/engine-source.test.ts serves both recorded loader
+// versions through this body.
+//
+// $loader is the hand-off (`loader_version`, which health reports); version 1:
 //   script                the loader copy's own file name (custom-redirects.php,
 //                         index.php, api.php, ...), which says which pass this is
 //   public_root           the site's document root

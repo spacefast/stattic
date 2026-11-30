@@ -127,6 +127,7 @@ test("a personal agent publishes through DPoP, reads the runtime, and receives t
       title: "Poppy publishing demo",
       slug: `poppy-${randomUUID().slice(0, 8)}`,
       access: "public",
+      config: { superpowers: { enabled: true } },
     });
     const createIdempotencyKey = randomUUID();
     const createHeaders = {
@@ -275,6 +276,31 @@ test("a personal agent publishes through DPoP, reads the runtime, and receives t
     form.set("spaceId", spaceId);
     form.set("files", new File([html], "index.html", { type: "text/html" }));
     form.append("files", new File([inertScript], "inert.js", { type: "text/javascript" }));
+    form.append(
+      "files",
+      new File(['{"meta":{"generate":false,"favicon":"/favicon.svg"}}'], "sf.jsonc", {
+        type: "application/json",
+      }),
+    );
+    form.append(
+      "files",
+      new File(['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>'], "favicon.svg", {
+        type: "image/svg+xml",
+      }),
+    );
+    const page = (title: string, head = "") =>
+      `<!doctype html><html><head><title>${title} · Spacefast</title>${head}</head><body>${title}</body></html>`;
+    form.append(
+      "account/security.html",
+      new File([page("Security")], "security.html", { type: "text/html" }),
+    );
+    form.append("files", new File([page("Device Sign-In")], "device.html", { type: "text/html" }));
+    form.append(
+      "files",
+      new File([page("Sign In", '<meta property="og:title" content="Sign In">')], "sign-in.html", {
+        type: "text/html",
+      }),
+    );
     const publishUrl = `${API}/v1/publish`;
     const published = await app.request(publishUrl, {
       method: "POST",
@@ -320,6 +346,21 @@ test("a personal agent publishes through DPoP, reads the runtime, and receives t
     expect(servedScript.status).toBe(200);
     expect(await servedScript.text()).toBe(inertScript);
     expect(servedHtml).toContain('<meta name="baked-demo" content="saved">');
+    const socialTags = /<meta\b[^>]*\b(?:name|property)="(?:og|twitter):[^>]*>/g;
+    const dashboardHeads = await Promise.all(
+      ["/account/security", "/device", "/sign-in"].map(async (pathname) => {
+        const response = await fetch(new URL(pathname, servingOrigin), {
+          headers: { host: hostname.hostname },
+        });
+        expect(response.status, pathname).toBe(200);
+        const servedPage = await response.text();
+        expect(servedPage).toContain('<meta name="baked-demo" content="saved">');
+        expect(servedPage).toContain('data-spacefast-sdk="v1"');
+        expect(servedPage).toContain('<link rel="icon" href="/favicon.svg?v=');
+        return servedPage.match(socialTags) ?? [];
+      }),
+    );
+    expect(dashboardHeads).toEqual([[], [], ['<meta property="og:title" content="Sign In">']]);
     const view = new Window({
       url: `https://${hostname.hostname}/`,
       settings: {
@@ -450,6 +491,10 @@ test("a personal agent publishes through DPoP, reads the runtime, and receives t
       "files",
       new File([html.replaceAll(marker, "newer-content")], "index.html", { type: "text/html" }),
     );
+    newer.append(
+      "files",
+      new File(['{"meta":{"generate":true}}'], "sf.jsonc", { type: "application/json" }),
+    );
     const humanHeaders = {
       cookie: await sessionCookie(user.sessionToken),
       origin: "https://my.sf.localhost",
@@ -460,6 +505,11 @@ test("a personal agent publishes through DPoP, reads the runtime, and receives t
       body: newer,
     });
     expect(second.status, await second.clone().text()).toBe(201);
+    const newerHtml = await (
+      await fetch(runtime.baseUrl, { headers: { host: hostname.hostname } })
+    ).text();
+    expect(newerHtml).toContain("newer-content");
+    expect(newerHtml).toContain('property="og:title"');
     // The released graph changes after the first publish; the restore must
     // serve the graph released now, not the one the version was built with.
     await reseedReleasedTagGraph(
@@ -508,6 +558,7 @@ test("a personal agent publishes through DPoP, reads the runtime, and receives t
       expect(responseHtml).toContain(marker);
       expect(responseHtml).not.toContain("newer-content");
       expect(responseHtml.match(/data-spacefast-sdk="v1"/g)).toHaveLength(1);
+      expect(responseHtml.match(socialTags) ?? []).toEqual([]);
       return { id: result.data.id, operation: result.operation, html: responseHtml };
     };
     const refreshed = await restore({});

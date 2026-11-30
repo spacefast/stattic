@@ -357,8 +357,12 @@ fn validate_config_shape(
     if let Some(meta) = object.get_mut("meta") {
         if let Some(meta) = meta.as_object_mut() {
             meta.retain(|key, _| {
-                matches!(key.as_str(), "title" | "description" | "image" | "favicon")
+                matches!(
+                    key.as_str(),
+                    "title" | "description" | "image" | "favicon" | "generate"
+                )
             });
+            validate_optional_bool(meta, "generate", "meta.generate", diagnostics);
             for key in ["title", "description", "image", "favicon"] {
                 if meta.get(key).is_some_and(|value| {
                     value
@@ -1635,7 +1639,11 @@ pub fn public_json_schema() -> Value {
                     "title": { "type": "string", "minLength": 1, "maxLength": CONFIG_META_TITLE_MAX_CHARS },
                     "description": { "type": "string", "maxLength": CONFIG_META_DESCRIPTION_MAX_CHARS },
                     "image": { "type": "string", "maxLength": CONFIG_META_IMAGE_MAX_CHARS },
-                    "favicon": { "type": "string", "maxLength": CONFIG_META_IMAGE_MAX_CHARS }
+                    "favicon": { "type": "string", "maxLength": CONFIG_META_IMAGE_MAX_CHARS },
+                    "generate": {
+                        "type": "boolean",
+                        "description": "Set to false to omit automatically generated metadata on uploaded HTML pages."
+                    }
                 },
                 "additionalProperties": false
             },

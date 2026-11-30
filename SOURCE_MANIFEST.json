@@ -1,7 +1,7 @@
 {
-  "revision": "e8b43718acfb92406289b02ec88caf035ae96513",
-  "sourceHash": "821edf154b756601b17f1376409bb50a77c303d20bf0ce0a45c7caf09cbfdafe",
-  "manifestSha256": "25504e0f825e7cf5e38909f039e859436dd7937100fb1675fc1ef4f8666a21d0",
+  "revision": "f52efdb8740661480b6d33346303555e4009403a",
+  "sourceHash": "6ba3e64a93bf9f6170008ca01e0a9fe26e2833f941d48fe9c586a8ed2b79644c",
+  "manifestSha256": "509338e86448e23f38f4d5fc1b193967b3f588b33cd28858c2751778b2605a56",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "d7b59b0d926d3c3646a5fed784f079343ea2a44f774277f39575e83a57874652"
+      "sha256": "8748222176b5129d7b8fa1e92c29ec21a99c562bb357efc36e47f38f7f8ad823"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "eb2dbc89b0565c687ce9cb6f62a6db6cd223322423ff797d9c7efb4ba2129ef9"
+      "sha256": "1595bd2db81f11eaa3b7990661d3a9510501a0ce2051e677851c9ccfa455819b"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -16357,7 +16357,7 @@
     },
     {
       "path": "crates/stattic-runtime-core/src/config/current.rs",
-      "sha256": "7f41dbfc4889b0d7b918794013d5f94708d469c6c8b9ae647f22a024d9e04037"
+      "sha256": "217840625f53385e547df277c5f1156e4a51296a6c72472af0748845d9663cc0"
     },
     {
       "path": "crates/stattic-runtime-core/src/config/diagnostics.rs",
@@ -16561,7 +16561,7 @@
     },
     {
       "path": "crates/stattic-runtime-core/src/transforms/effective.rs",
-      "sha256": "c3760a972bdc04fc6528809682055d9842e65dfcf66355bf6eb283954f422dd6"
+      "sha256": "10d863aa9beae8565a88dec0e5678587493d2463fc4ac107902eeffddb1e1dad"
     },
     {
       "path": "crates/stattic-runtime-core/src/transforms/html.rs",
@@ -30989,7 +30989,7 @@
     },
     {
       "path": "runtime/tests/poppy-publish.test.ts",
-      "sha256": "384c3dec931694447856aad67bb7999fa1549eaa3ab7986f3cfb1ba55f69126d"
+      "sha256": "394ae7fc5fd16480ce569389f00c9ae66458a90a4ef6c40206ff4cf9679d21ab"
     },
     {
       "path": "runtime/tests/prepare-ci.sh",

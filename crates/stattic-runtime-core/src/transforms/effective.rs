@@ -159,6 +159,14 @@ pub fn resolve_effective_config(input: ResolveEffectiveInput) -> ResolveEffectiv
             }
         }
     }
+    // The publish-only switch is consumed from the committed file by finalize.
+    if config
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .is_some_and(|meta| meta.remove("generate").is_some() && meta.is_empty())
+    {
+        config.remove("meta");
+    }
     // The rule sections merge the other way round: overlay entries first, then
     // the file's, so a dashboard rule matches ahead of a committed one without
     // deleting it. A layer that declares something other than a list has no

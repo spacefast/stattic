@@ -2865,6 +2865,45 @@ export default defineConfig({{ name: "hosted", admin: false }});"#
     }
 
     #[test]
+    fn finalize_reports_spacepress_compile_error_location() {
+        let app = serde_json::to_vec(&json!({
+            "files": {
+                "spacepress.config.ts": r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "bad-page", admin: false });"#,
+                "sp/app/page.tsx": "export default function Home() {\n  debugger;\n  return <main />;\n}"
+            },
+            "canonical": {
+                "spacepress.config.ts": "spacepress.config.ts",
+                "sp/app/page.tsx": "sp/app/page.tsx"
+            }
+        }))
+        .unwrap();
+        let vendor = br#"{"files":{},"canonical":{}}"#;
+        let manifest = serde_json::to_vec(&json!({
+            "format": "spacepress.source-bundle.v1",
+            "name": "bad-page",
+            "app_sha256": sha256(&app),
+            "vendor_sha256": sha256(vendor),
+        }))
+        .unwrap();
+        let (_temp, _private, result) = finalize_fixture(
+            &[
+                (".spacepress-source/app.spacepress.json", &app),
+                (".spacepress-source/vendor.spacepress.json", vendor),
+                (".spacepress-source/manifest.json", &manifest),
+            ],
+            json!({"mode":"website"}),
+            json!({"zero_generation":"none"}),
+        );
+        match result {
+            Err(FinalizeError::Invalid { code, message, .. }) => {
+                assert_eq!(code, "spacepress_compile_failed", "{message}");
+                assert!(message.starts_with("page.tsx:2:3:"), "{message}");
+            }
+            other => panic!("expected a compile refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn finalize_compiles_spacepress_and_coexists_with_frontend_and_functions() {
         let (_temp, private, result) = finalize_fixture(
             &[

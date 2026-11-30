@@ -2,7 +2,7 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -190,6 +190,9 @@ test("sf capture publishes a TypedPress page and action on an isolated compatibl
         "eval",
         "wp_schedule_single_event(time()-10,'typedpress_host_probe');",
       );
+      // A SpacePress tick never needs Zero v2: run it with that engine code gone.
+      const zeroV2 = path.join(rt.engineRoot, "deprecated/zero-v2");
+      renameSync(zeroV2, `${zeroV2}.absent`);
       const worker = Bun.spawn({
         cmd: [
           "php",
@@ -213,6 +216,7 @@ test("sf capture publishes a TypedPress page and action on an isolated compatibl
         new Response(worker.stdout).text(),
         new Response(worker.stderr).text(),
       ]);
+      renameSync(`${zeroV2}.absent`, zeroV2);
       assert.equal(exit, 0, err + out);
       const status = JSON.parse(out);
       assert.equal(status.status, "ran", out);

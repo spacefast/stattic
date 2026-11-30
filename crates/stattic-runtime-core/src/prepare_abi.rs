@@ -53,6 +53,7 @@ enum Operation {
     CompilePage(PageCompileInput),
     ScanSecrets(ScanSecretsInput),
     ExtractSpacepressApp { source: String },
+    HasInlineSpacepressApp { source: String },
 }
 
 #[derive(Debug, Serialize)]
@@ -98,6 +99,9 @@ pub fn dispatch_json(input: &[u8]) -> Vec<u8> {
                 Operation::CompilePage(input) => serde_json::to_value(compile_page(input)),
                 Operation::ExtractSpacepressApp { source } => serde_json::to_value(
                     crate::spacepress_config::extract_inline_app_only_config(&source),
+                ),
+                Operation::HasInlineSpacepressApp { source } => serde_json::to_value(
+                    crate::spacepress_config::extract_inline_app_config(&source).is_some(),
                 ),
                 Operation::ScanSecrets(input) => {
                     if input.format != SCAN_SECRETS_INPUT_FORMAT {

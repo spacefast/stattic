@@ -1094,7 +1094,7 @@ fn cache_busted_local_asset(asset: &str, files: &BTreeMap<String, FileMeta>) -> 
 }
 
 /// Only the provider's conventional root icon locations need an alias.
-fn provider_reserved_icon_path(path: &str) -> bool {
+pub(crate) fn provider_reserved_icon_path(path: &str) -> bool {
     path == "/favicon.ico"
         || path == "/apple-touch-icon.png"
         || path

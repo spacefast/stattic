@@ -324,25 +324,6 @@ function _stattic_zero_v2_lock(string $privateRoot, string $spaceId): mixed
     return $handle;
 }
 
-/** WP-CLI bootstrap for the scheduled worker, which runs from cron in the CLI namespace. */
-function _stattic_zero_v2_wp_bootstrap(
-    string $privateRoot,
-    string $spaceId,
-    string $versionId,
-    bool $initializing = false,
-    bool $legacyPrefix = false
-): string {
-    $versionRoot = $privateRoot . '/spaces/' . $spaceId . '/versions/' . $versionId;
-    if (_stattic_spacepress_version_manifest($versionRoot) !== null) {
-        return _stattic_spacepress_wp_bootstrap($privateRoot, $spaceId, $versionId, $initializing, $legacyPrefix);
-    }
-    $authority = ['zero_generation' => 'v2', 'users' => ['enabled' => _stattic_zero_v2_users_enabled($privateRoot, $spaceId)]];
-    return 'require_once ' . var_export(__DIR__ . '/../../shared/context.php', true) . ';'
-        . 'require_once ' . var_export(__DIR__ . '/../../shared/storage.php', true) . ';'
-        . 'require_once ' . var_export(__FILE__, true) . ';'
-        . '_stattic_zero_v2_select(' . var_export($privateRoot, true) . ',' . var_export($spaceId, true) . ',' . var_export($versionId, true) . ',' . var_export($authority, true) . ',' . ($initializing ? 'true' : 'false') . ');';
-}
-
 function _stattic_zero_v2_seed_receipt(string $versionRoot): ?array
 {
     $path = $versionRoot . '/.zero-compiled/seed-receipt.json';

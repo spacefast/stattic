@@ -1539,6 +1539,10 @@ function _stattic_runtime_spacepress_initialize_route(string $privateRoot, strin
 // edge purge for reconcile-sweep and plan-sync re-pushes.
 function _stattic_runtime_write_route_pointer(string $privateRoot, string $spaceId, string $routeName, string $versionId, array $body, array $claims, bool $storeIntent, bool $liveD1Prepared = false): array
 {
+    if (($claims['action'] ?? null) === 'unclaimed_spacepress_update_route'
+        && ($claims['version_id'] ?? null) !== $versionId) {
+        _stattic_problem_response(403, 'runtime_scope_forbidden', 'Runtime token is scoped to another version.');
+    }
     $configDigest = is_string($body['config_digest'] ?? null) && $body['config_digest'] !== ''
         ? $body['config_digest']
         : null;

@@ -795,7 +795,7 @@ pub(crate) fn compile(
                 &assets,
                 previous_build.as_deref(),
             )
-            .map_err(|e| invalid_error("spacepress_compile_failed", e.message))?;
+            .map_err(|e| invalid_error("spacepress_compile_failed", format_compile_diag(&e)))?;
             let captured_paths = matches!(kind, AppKind::Raw | AppKind::InlineConfig)
                 .then(|| captured_source_paths(&sources_dir));
             Ok((build, captured_paths))
@@ -1160,7 +1160,7 @@ pub fn recompile(
             .transpose()?;
         let build =
             compiler::host::compile_to_store(&sources, &store, &assets, previous.as_deref())
-                .map_err(|e| invalid_error("spacepress_compile_failed", e.message))?;
+                .map_err(|e| invalid_error("spacepress_compile_failed", format_compile_diag(&e)))?;
         let client =
             tree(&store.join("app").join(&build.app_hash).join("client")).map_err(io_failure)?;
         let manifest = hosted_manifest(&store, build)?;
@@ -1179,6 +1179,15 @@ pub fn recompile(
     })();
     remove_any(&stage)?;
     result
+}
+
+fn format_compile_diag(error: &compiler::diag::Diag) -> String {
+    let location = compiler::diag::site(error.span);
+    if location.is_empty() || error.message.starts_with(&location) {
+        error.message.clone()
+    } else {
+        format!("{location}: {}", error.message)
+    }
 }
 
 fn map_capture_error(error: compiler::diag::Diag) -> crate::finalize::FinalizeError {

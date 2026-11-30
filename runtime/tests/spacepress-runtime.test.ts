@@ -1088,24 +1088,31 @@ test("legacy_prefix route config survives overlay and binds sfz_<sha>_ for space
   expect(body.tablePrefix).toBe(expectedPrefix);
 
   const workerTargetSchema = z.object({
-    runtime: z.string(),
-    version_id: z.string(),
-    legacy_prefix: z.boolean(),
-    legacy_typedpress: z.boolean(),
+    target: z.object({
+      runtime: z.string(),
+      version_id: z.string(),
+      legacy_prefix: z.boolean(),
+      legacy_typedpress: z.boolean(),
+    }),
+    deprecated: z.array(z.string()),
   });
+  // The worker resolves a SpacePress Space, legacy prefix included, without Zero v2 code.
   const php = `
-require_once ${JSON.stringify(path.join(RUNTIME_DIR, "engine/deprecated/zero-v2/zero-v2-worker.php"))};
-echo json_encode(_stattic_zero_worker_target(${JSON.stringify(rt.storageRoot)}, ${JSON.stringify(LEGACY_PREFIX_SPACE)}, 'production'));
+require_once ${JSON.stringify(path.join(RUNTIME_DIR, "engine/shared/spacepress-worker.php"))};
+$target = _stattic_zero_worker_target(${JSON.stringify(rt.storageRoot)}, ${JSON.stringify(LEGACY_PREFIX_SPACE)}, 'production');
+$deprecated = array_values(array_filter(get_included_files(), static fn (string $f): bool => str_contains($f, '/engine/deprecated/')));
+echo json_encode(['target' => $target, 'deprecated' => $deprecated]);
 `;
   const run = spawnSync(PHP_BINARY, ["-r", php], { encoding: "utf8" });
   expect(run.status, run.stderr).toBe(0);
-  const target = workerTargetSchema.parse(JSON.parse(run.stdout));
+  const { target, deprecated } = workerTargetSchema.parse(JSON.parse(run.stdout));
   expect(target).toEqual({
     runtime: "spacepress",
     version_id: LEGACY_PREFIX_VERSION,
     legacy_prefix: true,
     legacy_typedpress: false,
   });
+  expect(deprecated).toEqual([]);
 });
 
 test("signed-in requests to SpacePress /wp-admin/new and sub-screens resolve the visitor principal and Space role", async () => {

@@ -33,15 +33,20 @@ declare(strict_types=1);
 return static function (array $loader): void {
     $publicRoot = $loader['public_root'];
     $installRoot = $publicRoot . '/.stattic';
-    $publicationUnavailable = static function (): never {
+    $publicationUnavailable = static function (string $reason, ?string $phase = null): never {
         http_response_code(503);
         header('Retry-After: 1', true);
         header('Content-Type: application/problem+json', true);
+        $details = ['reason' => $reason];
+        if ($phase !== null && $phase !== '') {
+            $details['phase'] = $phase;
+        }
         echo json_encode([
             'type' => 'https://spacefast.com/problems/runtime_engine_update_busy',
             'title' => 'Runtime engine update busy',
             'status' => 503,
             'code' => 'runtime_engine_update_busy',
+            'details' => $details,
         ]);
         exit;
     };
@@ -84,12 +89,12 @@ return static function (array $loader): void {
     if (!is_string($releaseRoot) || !$hasPass1Lock) {
         $publicationLockPath = $installRoot . '/publication.lock';
         if (is_link($installRoot) || is_link($publicationLockPath)) {
-            $publicationUnavailable();
+            $publicationUnavailable('symlink');
         }
         // Only installation creates this lock; retained-evidence reads never do.
         $publicationLock = @fopen($publicationLockPath, 're');
         if (!is_resource($publicationLock)) {
-            $publicationUnavailable();
+            $publicationUnavailable('lock_open_failed');
         }
         $requestPath = explode('?', (string) ($_SERVER['REQUEST_URI'] ?? '/'), 2)[0];
         $managementRequest = in_array($requestPath, [
@@ -102,7 +107,7 @@ return static function (array $loader): void {
         $publicationDeadline = hrtime(true) + 5_000_000_000;
         while (!flock($publicationLock, LOCK_SH | LOCK_NB)) {
             if ($managementRequest || hrtime(true) >= $publicationDeadline) {
-                $publicationUnavailable();
+                $publicationUnavailable($managementRequest ? 'lock_busy_management' : 'lock_busy_timeout');
             }
             usleep(10000);
         }
@@ -121,7 +126,13 @@ return static function (array $loader): void {
             } elseif (($transaction['phase'] ?? null) !== 'committed'
                 || ($transaction['format'] ?? null) !== 'spacefast.runtime.install-transaction.v2'
                 || !is_string($transaction['release'] ?? null)) {
-                $publicationUnavailable();
+                $rawPhase = is_array($transaction) && is_string($transaction['phase'] ?? null)
+                    ? $transaction['phase']
+                    : null;
+                $journalPhase = in_array($rawPhase, ['publishing', 'committed'], true)
+                    ? $rawPhase
+                    : 'unreadable';
+                $publicationUnavailable('journal_incomplete', $journalPhase);
             } else {
                 $committedTarget = $transaction['release'];
             }
@@ -132,7 +143,7 @@ return static function (array $loader): void {
             : false;
         $target = is_string($pointer) ? trim($pointer) : '';
         if ($committedTarget !== null && $committedTarget !== $target) {
-            $publicationUnavailable();
+            $publicationUnavailable('journal_pointer_mismatch', 'committed');
         }
 
         if (!is_string($releaseRoot)) {
@@ -152,7 +163,7 @@ return static function (array $loader): void {
                     // fresh lock cleanly.
                     $body = $releaseReal . '/engine/loader/request.php';
                     if (!empty($loader['republished']) || !is_file($body)) {
-                        $publicationUnavailable();
+                        $publicationUnavailable('release_pointer_changed');
                     }
                     unset($GLOBALS['SPACEFAST_RUNTIME_PUBLICATION_LOCK']);
                     flock($publicationLock, LOCK_UN);

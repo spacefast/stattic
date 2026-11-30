@@ -72,7 +72,10 @@ test("returns a retryable HTTP receipt while publication is locked", async () =>
     const response = await update(sourceUpdateBody());
     expect(response.status).toBe(503);
     expect(response.headers.get("retry-after")).toBe("1");
-    expect(await errorCode(response)).toBe("runtime_engine_update_busy");
+    expect(await response.json()).toMatchObject({
+      code: "runtime_engine_update_busy",
+      details: { reason: "lock_busy_management" },
+    });
     const started = performance.now();
     const visitor = await fetch(rt.baseUrl, { signal: AbortSignal.timeout(10_000) });
     expect(visitor.status).toBe(503);
@@ -103,7 +106,10 @@ test("rejects loader drift and incomplete transactions", async () => {
   try {
     const incomplete = await update(sourceUpdateBody());
     expect(incomplete.status).toBe(503);
-    expect(await errorCode(incomplete)).toBe("runtime_engine_update_busy");
+    expect(await incomplete.json()).toMatchObject({
+      code: "runtime_engine_update_busy",
+      details: { reason: "journal_incomplete", phase: "unreadable" },
+    });
   } finally {
     rmSync(transaction, { force: true });
   }

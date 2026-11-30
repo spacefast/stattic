@@ -178,6 +178,7 @@
     "engine/shared/zero-db-scope.php",
     "engine/entrypoints/zero-worker.php",
     "engine/shared/spacepress-preview.php",
+    "engine/shared/spacepress-worker.php",
     "engine/shared/wordpress-cache-scope.php",
     "engine/wordpress/preview-db.php",
     "engine/wordpress/preview-db-driver.php"

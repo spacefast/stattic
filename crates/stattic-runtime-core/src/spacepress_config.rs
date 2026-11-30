@@ -20,7 +20,6 @@ const TRANSPARENT_WRAPPER_NAMES: [&str; 2] = ["defineConfig", "defineSpaceConfig
 /// Inspects `spacefast.config.ts` via Oxc and extracts a standalone SpacePress
 /// config module if its default export carries a top-level `app` property.
 /// Returns `None` for ordinary `spacefast.config.ts` files without `app`.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn extract_inline_app_config(source: &str) -> Option<String> {
     extract_app(source, false)
 }

@@ -160,7 +160,14 @@ function _stattic_runtime_admin_run_route(string $privateRoot, array $route, arr
         foreach ($route['scope'] as $field => $captureIndex) {
             $required[$field] = _stattic_runtime_id($matches[$captureIndex], $field);
         }
-        $claims = _stattic_runtime_require_management_jwt($privateRoot, $route['action'], $required);
+        $action = $route['action'];
+        // This capability has its own signed mutation scope. An older engine
+        // expects the original action and refuses before touching serving state.
+        if (($_SERVER['HTTP_X_SPACEFAST_RUNTIME_CAPABILITY'] ?? '') === 'runtime.spacepress.unclaimed.v1'
+            && in_array($action, ['finalize_version', 'initialize_spacepress_version', 'update_route', 'update_hostname_intent', 'update_space_config'], true)) {
+            $action = 'unclaimed_spacepress_' . $action;
+        }
+        $claims = _stattic_runtime_require_management_jwt($privateRoot, $action, $required);
         // A heartbeat arms the stale-box cutoff for its lease; a write from a
         // control plane that runs no heartbeat sweep disarms it
         // (shared/box-sync.php).

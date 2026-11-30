@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 require_once __DIR__ . '/../runtime/cli-invoke.php';
-require_once __DIR__ . '/../deprecated/zero-v2/zero-v2-worker.php';
+require_once __DIR__ . '/../shared/spacepress-worker.php';
 $flags = _stattic_cli_flags($argv)['flags'];
 $root = _stattic_cli_private_root(dirname(__DIR__), $flags['private-root'] ?? '');
 $environment = $flags['environment'] ?? 'production';

@@ -12,12 +12,13 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 use crate::catalog::FileCatalog;
+use crate::content::provider_reserved_icon_path;
 use crate::decompression::CompressionEncoding;
 use crate::finalize::{invalid_with_details, FileMeta, Result};
 use crate::hash::stable_json_sha256;
 
 /// Bump whenever hygiene/abuse/PII/web rules change so cached catalogs rescan.
-pub(crate) const HYGIENE_SCAN_REVISION: u32 = 3;
+pub(crate) const HYGIENE_SCAN_REVISION: u32 = 4;
 
 const HYGIENE_MAX_FILE_BYTES: usize = 1024 * 1024;
 const HYGIENE_MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
@@ -2505,7 +2506,15 @@ fn resolve_local_asset_path(document_path: &str, raw_ref: &str) -> Option<String
     if stack.is_empty() {
         return None;
     }
-    Some(stack.join("/"))
+    let path = stack.join("/");
+    // Use the same alias paths as the content rewriter and serving runtime.
+    let source = path
+        .strip_suffix(";sf-icon")
+        .filter(|source| provider_reserved_icon_path(&format!("/{source}")));
+    Some(match source {
+        Some(source) => source.to_owned(),
+        None => path,
+    })
 }
 
 fn asset_target_exists(
@@ -3161,5 +3170,88 @@ mod tests {
             }
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn icon_cache_bust_suffix_resolves_to_underlying_local_asset() {
+        assert_eq!(
+            resolve_local_asset_path("index.html", "/favicon.ico;sf-icon"),
+            Some("favicon.ico".to_string())
+        );
+        assert_eq!(
+            resolve_local_asset_path("index.html", "/favicon.ico;sf-icon?v=42#top"),
+            Some("favicon.ico".to_string())
+        );
+        assert_eq!(
+            resolve_local_asset_path("blog/post.html", "./apple-touch-icon.png;sf-icon?brand=1"),
+            Some("blog/apple-touch-icon.png;sf-icon".to_string())
+        );
+
+        let icon_object = crate::catalog::ObjectIdentity {
+            sha256: "a".repeat(64),
+            size: 16,
+            content_type: "image/x-icon".to_string(),
+        };
+        let mut paths = BTreeMap::new();
+        paths.insert(
+            "favicon.ico".to_string(),
+            crate::catalog::CatalogPath {
+                source: icon_object.clone(),
+                served: Some(icon_object),
+                public: true,
+            },
+        );
+        let catalog = FileCatalog {
+            format: crate::catalog::FILE_CATALOG_FORMAT.into(),
+            space_id: "spc_1".into(),
+            version_id: "ver_1".into(),
+            paths,
+            variants: BTreeMap::new(),
+            serving_digest: "d".into(),
+            template_paths: Vec::new(),
+            generated_at: "2026-11-24T00:00:00Z".into(),
+            pipeline_context_digest: None,
+            cookie_scan_policy_digest: None,
+            secret_scan_policy_digest: None,
+            hygiene_scan_policy_digest: None,
+            decompression_scan_policy_digest: None,
+        };
+        let exact = BTreeSet::new();
+        let headers_exact = Map::new();
+        let mut diagnostics = Vec::new();
+        let mut session = HygieneSession::new(
+            &HygieneContext {
+                catalog: &catalog,
+                previous_catalog: None,
+                exact_response_paths: &exact,
+                headers_exact: &headers_exact,
+                headers_pattern: &[],
+                is_zero_app: false,
+            },
+            &mut diagnostics,
+        );
+        let html = "<link rel=\"icon\" href=\"/favicon.ico;sf-icon?v=123\"><link rel=\"icon\" href=\"/apple-touch-icon-180x180.png;sf-icon\">";
+        session
+            .scan_content_bytes(
+                HygieneTarget {
+                    kind: HygieneFileKind::Html,
+                    path: "index.html",
+                    logical_path: "index.html",
+                    served_size: html.len() as u64,
+                },
+                html.as_bytes(),
+                false,
+                &mut diagnostics,
+            )
+            .expect("missing icon emits a warning, not a block");
+        let broken: Vec<_> = diagnostics
+            .iter()
+            .filter(|d| d["code"] == "broken_local_asset")
+            .collect();
+        assert_eq!(broken.len(), 1);
+        assert_eq!(
+            broken[0]["details"]["resolvedPath"],
+            "apple-touch-icon-180x180.png"
+        );
     }
 }

@@ -949,8 +949,8 @@ function _stattic_jwt_replay_store(string $privateRoot): array
 }
 
 // Keep native paths and token identifiers out of the platform diagnostic. The
-// same three fields ride on the 503 so the control plane can tell a full disk
-// from any other storage fault without guessing.
+// diagnostic also rides on the 503, distinguishing a full disk and a
+// read-only filesystem from other storage faults.
 function _stattic_jwt_replay_storage_failure(string $phase, ?array $error): array
 {
     $message = (string) ($error['message'] ?? '');
@@ -973,6 +973,9 @@ function _stattic_jwt_replay_storage_failure(string $phase, ?array $error): arra
         }
     }
     $failure = ['phase' => $phase, 'operation' => $operation, 'reason' => $reason];
+    if ($reason === 'Read-only file system') {
+        $failure['storage_state'] = 'read_only_filesystem';
+    }
     error_log('spacefast runtime replay_guard_unavailable ' . json_encode($failure, JSON_UNESCAPED_SLASHES) . _stattic_runtime_management_log_suffix());
     return $failure;
 }
@@ -1072,7 +1075,10 @@ function _stattic_jwt_reject_replayed_jti(string $privateRoot, string $audience,
         _stattic_problem_response(503, 'runtime_storage_full', "The site's disk is full.", ['details' => $failure]);
     }
     if ($status === 'unavailable') {
-        _stattic_problem_response(503, 'runtime_replay_guard_unavailable', 'Runtime token replay guard storage is unavailable.', ['details' => $failure]);
+        $message = is_array($failure) && ($failure['storage_state'] ?? null) === 'read_only_filesystem'
+            ? 'Runtime token replay guard storage is read-only.'
+            : 'Runtime token replay guard storage is unavailable.';
+        _stattic_problem_response(503, 'runtime_replay_guard_unavailable', $message, ['details' => $failure]);
     }
     if ($status !== 'ok') {
         _stattic_problem_response(403, 'runtime_jti_replayed', 'Runtime token id was already used.');

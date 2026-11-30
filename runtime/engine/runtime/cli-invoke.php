@@ -45,15 +45,18 @@ const STATTIC_RUNTIME_INVOKE_EXIT_FAILED = 1;
 /**
  * The execution-time ceiling for one scheduled run, under the one-minute floor
  * any provider tick may have. It is a guard against a run that spins: the
- * wall-clock bound comes from each remote call's own timeout.
+ * wall-clock bound is the crontab command's outer `timeout`
+ * (apps/control-plane/src/runtime/cron-sync.ts).
  */
 const STATTIC_SCHEDULED_RUN_MAX_SECONDS = 55;
 
 /**
  * Cap a scheduled run's own execution time. On Linux this counts CPU, not time
- * spent waiting on the network or a database, so every remote call a run makes
- * carries its own timeout; this catches a run that spins. A host that disables
- * `set_time_limit` removes the function, so its absence is not an error.
+ * spent waiting on the network or a database, so the crontab's `timeout` owns
+ * the wall clock and each remote call carries its own timeout; this catches a
+ * run that spins, including one started by hand without the wrapper. A host
+ * that disables `set_time_limit` removes the function, so its absence is not
+ * an error.
  */
 function _stattic_cli_cap_scheduled_run(): void
 {

@@ -1,7 +1,7 @@
 {
-  "revision": "ab7cd736523d28485c801aad6ef897da61b59aaf",
-  "sourceHash": "574135c5855a2eac1fc2201259fd77d26ece6a1293eca8e0bc3aa2111010eccc",
-  "manifestSha256": "db896af189f859b913642d9823fef525213c142de30570b66b6f2e4b06c14a35",
+  "revision": "e942030bbc0a3dfb3fd8d006e93177fef6b7a349",
+  "sourceHash": "4b63a4e97483a6b18ae9069cb822565254f0d3b15087ef7d9d6f0c6893903dc3",
+  "manifestSha256": "2e32e5b3e26a1c8cc8029de5ff88c43fc3902389f654964c1f8688e30cfcf96b",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "21bc7ed50cced7b0c60de2dad183d72a7aff9af354516f88038941d9d582ab5a"
+      "sha256": "b5ac6afdd94eea0c74dc8e5771401aabca6f0b56629617ea36f5c7a6691216a0"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "c1dd73615592409f2b9ac7a27a55529ea7c9f31bcc7025d6c78bd0a4a9e68c0c"
+      "sha256": "5708d733db215a0148e189dcf7a4bddfb2b8e15cd6810ff065ee71fc8b1b4fb2"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30129,7 +30129,7 @@
     },
     {
       "path": "runtime/engine/entrypoints/cron.php",
-      "sha256": "e835d5c605d22cbfd5167d618b7dcedb23288a4b9845daa575b7df553a4ae6a6"
+      "sha256": "7ff5fc010687cd17a42125c13016f7984c121215571c1a9cbe89309c9b9a6b95"
     },
     {
       "path": "runtime/engine/entrypoints/health.php",
@@ -30189,7 +30189,7 @@
     },
     {
       "path": "runtime/engine/runtime/cli-invoke.php",
-      "sha256": "b5b85487bea7c0b0c0f49fa66d445bdb74f5b245f10458f4a5f969ea9b10fc62"
+      "sha256": "9ccd90cd7da0fd939017b8f15828e6bdd3d0d64874356b3e7f892f585d0dd186"
     },
     {
       "path": "runtime/engine/runtime/collab-exchange.php",

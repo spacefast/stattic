@@ -199,3 +199,146 @@ echo json_encode([
     },
   ]);
 });
+
+test("spacefast_sp_is_bar_rest_read and spacefast_sp_sanitize_return_path enforce safe read-only boundaries", async () => {
+  const script = `
+$typedpressPath = $argv[1];
+require_once $typedpressPath;
+
+$_SERVER['REQUEST_METHOD'] = 'GET';
+$_SERVER['REQUEST_URI'] = '/wp-json/spacefast/v1/spacepress/bar?path=%2Fposts%2Fhello';
+$getBar = spacefast_sp_is_bar_rest_read();
+
+$_SERVER['REQUEST_METHOD'] = 'POST';
+$postBar = spacefast_sp_is_bar_rest_read();
+
+$_SERVER['REQUEST_METHOD'] = 'GET';
+$_SERVER['REQUEST_URI'] = '/wp-json/wp/v2/posts';
+$otherGet = spacefast_sp_is_bar_rest_read();
+
+$returnChecks = [
+    'ok' => spacefast_sp_sanitize_return_path('/posts/hello'),
+    'encodedSpace' => spacefast_sp_sanitize_return_path('/field%20notes?tag=travel'),
+    'root' => spacefast_sp_sanitize_return_path('/'),
+    'protoRel' => spacefast_sp_sanitize_return_path('//evil.example/x'),
+    'abs' => spacefast_sp_sanitize_return_path('https://evil.example/x'),
+    'trav' => spacefast_sp_sanitize_return_path('/posts/../secret'),
+    'admin' => spacefast_sp_sanitize_return_path('/wp-admin/edit.php'),
+];
+
+$footerHooks = [];
+function add_action(string $hook, callable $cb, int $prio = 10): void {
+    $GLOBALS['footerHooks'][$hook][] = $cb;
+}
+function wp_unslash(string $v): string { return stripslashes($v); }
+function wp_parse_url(string $url, int $component = -1): mixed { return parse_url($url, $component); }
+function wp_json_encode(mixed $v, int $flags = 0): string { return json_encode($v, $flags); }
+
+$nativeContext = spacefast_sp_admin_return_link_compat(['return_path' => '/posts/hello']);
+$_GET = ['return' => '/field%20notes?tag=travel'];
+spacefast_sp_admin_return_link_compat(['site_url' => 'https://blog.example']);
+ob_start();
+foreach ($GLOBALS['footerHooks']['admin_print_footer_scripts'] ?? [] as $cb) {
+    $cb();
+}
+$compatHtml = ob_get_clean();
+
+echo json_encode([
+    'getBar' => $getBar,
+    'postBar' => $postBar,
+    'otherGet' => $otherGet,
+    'returnChecks' => $returnChecks,
+    'nativePreserved' => $nativeContext['return_path'] ?? null,
+    'compatHtml' => $compatHtml,
+]);
+`;
+  const proc = Bun.spawn(["php", "-r", script, typedpressPath], {
+    cwd: repoRoot,
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  expect(exitCode, stderr).toBe(0);
+  const data = JSON.parse(stdout);
+  expect(data.getBar).toBe(true);
+  expect(data.postBar).toBe(false);
+  expect(data.otherGet).toBe(false);
+  expect(data.returnChecks).toEqual({
+    ok: "/posts/hello",
+    encodedSpace: "/field%20notes?tag=travel",
+    root: "/",
+    protoRel: null,
+    abs: null,
+    trav: null,
+    admin: null,
+  });
+  expect(data.nativePreserved).toBe("/posts/hello");
+
+  // Execute the emitted compat script to verify it parses cleanly (no NUL/regex
+  // corruption) and updates the SpacePress site hub link to the live page.
+  const match = /^<script>([\s\S]+)<\/script>$/.exec(String(data.compatHtml));
+  const jsSource = match?.[1] ?? "";
+  expect(jsSource.length).toBeGreaterThan(0);
+  expect(jsSource.includes("\u0000")).toBe(false);
+
+  const attrs = new Map<string, string>([
+    ["href", "/"],
+    ["target", "_blank"],
+    ["rel", "noopener"],
+  ]);
+  const urlEl = { textContent: "blog.example" };
+  const externalIcon = { style: { display: "" } };
+  const dataset: Record<string, string> = {};
+  const anchor = {
+    dataset,
+    setAttribute(name: string, val: string) {
+      attrs.set(name, val);
+    },
+    removeAttribute(name: string) {
+      attrs.delete(name);
+    },
+    querySelector(sel: string) {
+      return sel === ".spacepress-admin-site-hub__url" ? urlEl : null;
+    },
+    querySelectorAll() {
+      return [{}, externalIcon];
+    },
+  };
+  const storage = new Map<string, string>();
+  const runCompat = new Function(
+    "document",
+    "location",
+    "sessionStorage",
+    "MutationObserver",
+    jsSource,
+  );
+  runCompat(
+    {
+      referrer: "",
+      documentElement: {},
+      querySelector(sel: string) {
+        return sel === ".spacepress-admin-site-hub__title" ? anchor : null;
+      },
+    },
+    { origin: "https://blog.example" },
+    {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+      removeItem: (k: string) => storage.delete(k),
+    },
+    class {
+      observe() {}
+    },
+  );
+  expect(attrs.get("href")).toBe("/field%20notes?tag=travel");
+  expect(attrs.has("target")).toBe(false);
+  expect(attrs.has("rel")).toBe(false);
+  expect(attrs.get("aria-label")).toBe("Back to /field%20notes?tag=travel");
+  expect(urlEl.textContent).toBe("← /field%20notes?tag=travel");
+  expect(externalIcon.style.display).toBe("none");
+  expect(storage.get("spacepress-admin:return-path")).toBe("/field%20notes?tag=travel");
+});

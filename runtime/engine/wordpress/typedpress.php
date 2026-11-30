@@ -66,7 +66,12 @@ function spacefast_tp_install(): void
     }
     $principal = $GLOBALS['SPACEFAST_CONTENT_PRINCIPAL'] ?? null;
     if (is_array($principal) && in_array($principal['kind'] ?? null, ['user', 'service'], true)) {
-        add_filter('determine_current_user', 'spacefast_tp_current_user', 30);
+        // Read-only Space Bar context GET is already same-origin verified by
+        // loader/request.php; resolve the verified content-admin user before
+        // wp_validate_logged_in_cookie (20) so returning from /wp-admin/ does
+        // not trigger WordPress's REST cookie nonce wipeout on GET.
+        $barRead = !empty($GLOBALS['SPACEFAST_CONTENT_ADMIN_USER_ID']) && spacefast_sp_is_bar_rest_read();
+        add_filter('determine_current_user', 'spacefast_tp_current_user', $barRead ? 15 : 30);
         add_action('plugins_loaded', 'spacefast_tp_establish_user', 1);
         if (($principal['kind'] ?? null) === 'service' || !empty($GLOBALS['SPACEFAST_CONTENT_ADMIN_USER_ID']) || !empty($GLOBALS['SPACEFAST_CONTENT_ADMIN_LAUNCH'])) {
             add_filter('user_has_cap', 'spacefast_tp_principal_capabilities', 10, 4);
@@ -110,6 +115,8 @@ function spacefast_tp_install(): void
     add_action('wp_abilities_api_categories_init', 'spacefast_tp_register_ability_category');
     add_action('wp_abilities_api_init', 'spacefast_tp_register_abilities');
     add_action('rest_api_init', 'spacefast_sp_register_bar_rest_route');
+    // COMPAT(pre-spacepress-return-link): remove once spacepress-source.zip bundles spacefast/spacepress#660.
+    add_filter('sp_admin_boot_context', 'spacefast_sp_admin_return_link_compat', 20);
 }
 
 /**
@@ -794,4 +801,65 @@ function spacefast_sp_bar_rest_callback(WP_REST_Request $request): WP_REST_Respo
     $response = new WP_REST_Response(spacefast_sp_bar_payload($plugin, $request->get_param('path')), 200);
     $response->header('Cache-Control', 'private, no-store');
     return $response;
+}
+
+/** Whether this request is a safe read-only GET/HEAD for the Space Bar context route. */
+function spacefast_sp_is_bar_rest_read(): bool
+{
+    $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+    if ($method !== 'GET' && $method !== 'HEAD') return false;
+    $path = (string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
+    if ($path === '/wp-json/spacefast/v1/spacepress/bar') return true;
+    $restRoute = is_string($_GET['rest_route'] ?? null) ? $_GET['rest_route'] : '';
+    return $restRoute === '/spacefast/v1/spacepress/bar';
+}
+
+/**
+ * COMPAT(pre-spacepress-return-link): bridge `?return=<relative-path>` for
+ * SpacePress 0.3 Admin bundles that predate native `return_path` support
+ * (spacefast/spacepress#660). Automatically becomes a no-op once the mounted
+ * SpacePress Admin bundle populates `return_path` in `sp_admin_boot_context`.
+ */
+function spacefast_sp_sanitize_return_path(mixed $raw): ?string
+{
+    if (!is_string($raw)) return null;
+    $value = trim($raw);
+    if ($value === '' || strlen($value) > 1024 || $value[0] !== '/' || str_starts_with($value, '//')) {
+        return null;
+    }
+    if (preg_match('/[\\\\\x00-\x20\x7f]/', $value) === 1) return null;
+    $pathname = preg_split('/[?#]/', $value, 2)[0] ?? '';
+    for ($i = 0; $i < 4; $i++) {
+        $pathname = rawurldecode($pathname);
+    }
+    if (preg_match('#(?:^|/)\.\.(?:/|$)#', $pathname) === 1 || preg_match('/[\\\\\x00-\x1f\x7f]/', $pathname) === 1) {
+        return null;
+    }
+    if (preg_match('#^/wp-admin(?:/|$)#i', $pathname) === 1) return null;
+    return $value;
+}
+
+function spacefast_sp_admin_return_link_compat(mixed $context): mixed
+{
+    if (!is_array($context) || array_key_exists('return_path', $context) || !empty($context['embed'])) {
+        return $context;
+    }
+    $query = $_GET;
+    if (is_string($_GET['p'] ?? null)) {
+        parse_str((string) wp_parse_url(wp_unslash($_GET['p']), PHP_URL_QUERY), $routeQuery);
+        if (is_array($routeQuery)) $query += $routeQuery;
+    }
+    $explicit = spacefast_sp_sanitize_return_path(is_string($query['return'] ?? null) ? wp_unslash($query['return']) : null);
+    static $hooked = false;
+    if (!$hooked && function_exists('add_action')) {
+        $hooked = true;
+        add_action('admin_print_footer_scripts', static function () use ($explicit): void {
+            $json = wp_json_encode($explicit, JSON_HEX_TAG | JSON_UNESCAPED_SLASHES);
+            $script = <<<'JS'
+(function(){var KEY='spacepress-admin:return-path';var explicit=__EXPLICIT__;var ok=function(v){if(typeof v!=='string'||!v.length||v.length>1024||v[0]!=='/'||v.slice(0,2)==='//'||/[\\\x00-\x20\x7f]/.test(v))return false;var p=v.split(/[?#]/,1)[0]||'';try{for(var i=0;i<4;i++){var d=decodeURIComponent(p);if(d===p)break;p=d;}}catch(e){return false;}return !/(?:^|\/)\.\.(?:\/|$)/.test(p)&&!/[\\\x00-\x1f\x7f]/.test(p)&&!/^\/wp-admin(?:\/|$)/i.test(p);};var path=ok(explicit)?explicit:null;try{if(path){sessionStorage.setItem(KEY,path);}else if(document.referrer){var ref=new URL(document.referrer);if(ref.origin===location.origin&&ref.pathname.indexOf('/wp-admin/')===0){var saved=sessionStorage.getItem(KEY);if(ok(saved))path=saved;}else{sessionStorage.removeItem(KEY);}}else{sessionStorage.removeItem(KEY);}}catch(e){}if(!path)return;var apply=function(){var a=document.querySelector('.spacepress-admin-site-hub__title');if(!a||a.dataset.sfReturn===path)return;a.dataset.sfReturn=path;a.setAttribute('href',path);a.removeAttribute('target');a.removeAttribute('rel');a.setAttribute('aria-label','Back to '+(path==='/'?'site':path));var urlEl=a.querySelector('.spacepress-admin-site-hub__url');if(urlEl)urlEl.textContent=path==='/'?'← Back to site':'← '+path;var spans=a.querySelectorAll(':scope > span');if(spans.length>1)spans[spans.length-1].style.display='none';};apply();new MutationObserver(apply).observe(document.documentElement,{childList:true,subtree:true});})();
+JS;
+            echo '<script>' . str_replace('__EXPLICIT__', $json, $script) . '</script>';
+        }, 99);
+    }
+    return $context;
 }

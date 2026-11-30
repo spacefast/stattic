@@ -1,7 +1,7 @@
 {
-  "revision": "0d203ae81fe756c91c7fb05f96eb3d0da70d635c",
-  "sourceHash": "76226d41a25c8c9733c90d519444bae65435665f19123d33a0be5d2ce4a7f346",
-  "manifestSha256": "cdfac704ac9c36e4da1a778849e2572311adf40ed1ff17647a6cd5cdeb3ba7fd",
+  "revision": "ab7cd736523d28485c801aad6ef897da61b59aaf",
+  "sourceHash": "574135c5855a2eac1fc2201259fd77d26ece6a1293eca8e0bc3aa2111010eccc",
+  "manifestSha256": "db896af189f859b913642d9823fef525213c142de30570b66b6f2e4b06c14a35",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "e3f9c0b59afe8a9d95229b58b9c96d10c95d395ab07ba40763535e821b2f6c6a"
+      "sha256": "21bc7ed50cced7b0c60de2dad183d72a7aff9af354516f88038941d9d582ab5a"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "e62e0eff3958ea5db124559e42eee451d1fbc1d0041260ed5c04c6526f895e18"
+      "sha256": "c1dd73615592409f2b9ac7a27a55529ea7c9f31bcc7025d6c78bd0a4a9e68c0c"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30489,7 +30489,7 @@
     },
     {
       "path": "runtime/engine/shared/spacepress.php",
-      "sha256": "fa857ae6a6deaf2dffe0296ff398f87cc52249e87d8d09f2bf3eeb7a75a563ea"
+      "sha256": "4bf195cad604616690fc81016e5d08a57164c7bf5ad340ef0ac00036ecf3ab2e"
     },
     {
       "path": "runtime/engine/shared/storage-policy.generated.php",
@@ -30573,7 +30573,7 @@
     },
     {
       "path": "runtime/engine/wordpress/typedpress.php",
-      "sha256": "c1e6d142254947a3518f072884ef703e49efe315e8412e38182930491bdb7b1c"
+      "sha256": "0ad759fdab93f080c2134c56e0a99b644a573b50303753e65c4a59a3331f671b"
     },
     {
       "path": "runtime/identity/NOTICE.md",
@@ -31101,7 +31101,7 @@
     },
     {
       "path": "runtime/tests/spacepress-bar.test.ts",
-      "sha256": "43125b1147be252233e9cb45d76dfe8e5c994b636f3fa69951d001cebc35d540"
+      "sha256": "8329d4bcaa145afaa83b8daa206746105a87862eff3ae09ac32979c31dde144b"
     },
     {
       "path": "runtime/tests/spacepress-preview-parity.test.ts",

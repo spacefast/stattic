@@ -1259,7 +1259,8 @@ function _stattic_spacepress_try_serve(array $context, string $path, string $met
         is_array($context['serving'] ?? null) ? $context['serving'] : [],
         (string) ($context['host'] ?? ''),
         $path,
-        $method
+        $method,
+        is_string($context['private_root'] ?? null) ? $context['private_root'] : null
     );
     // A page whose admission needed a Grant, that runs as a platform principal,
     // or that carries a draft tag-preview token is never a shared-cache copy,
@@ -1349,7 +1350,7 @@ function _stattic_spacepress_try_serve(array $context, string $path, string $met
  * unsafe method acts as the person only from this Space's own origin, so a
  * cross-site form never acts as them. Idempotent.
  */
-function _stattic_spacepress_resolve_visitor(array $serving, string $host, string $path, string $method): void
+function _stattic_spacepress_resolve_visitor(array $serving, string $host, string $path, string $method, ?string $privateRoot = null): void
 {
     if (array_key_exists('SPACEFAST_SPACE_ROLE', $GLOBALS)) {
         return;
@@ -1360,6 +1361,12 @@ function _stattic_spacepress_resolve_visitor(array $serving, string $host, strin
     }
     $cookie = $_COOKIE[_stattic_session_cookie_name()] ?? null;
     if (!is_string($cookie) || !str_starts_with($cookie, 'sfv2_') || $host === '') {
+        // SpacePress Admin (/wp-admin/new/*) runs on the visitor lane; honor a
+        // verified content-admin session cookie minted by sp-admin.php even when
+        // the browser does not also hold an sfv2_ cookie on this host.
+        if ($privateRoot !== null && $host !== '' && ($path === '/wp-admin/new' || str_starts_with($path, '/wp-admin/new/'))) {
+            _stattic_spacepress_resolve_content_admin_session($serving, $host, $method, $privateRoot);
+        }
         return;
     }
     if (!in_array($method, ['GET', 'HEAD'], true)) {
@@ -1377,6 +1384,40 @@ function _stattic_spacepress_resolve_visitor(array $serving, string $host, strin
         }
     }
     $GLOBALS['SPACEFAST_SPACE_ROLE'] = _stattic_spacepress_space_role($serving, $host);
+    if (!isset($GLOBALS['SPACEFAST_CONTENT_PRINCIPAL']) && $privateRoot !== null && $host !== '' && ($path === '/wp-admin/new' || str_starts_with($path, '/wp-admin/new/'))) {
+        _stattic_spacepress_resolve_content_admin_session($serving, $host, $method, $privateRoot);
+    }
+}
+
+function _stattic_spacepress_resolve_content_admin_session(array $serving, string $host, string $method, string $privateRoot): void
+{
+    if (isset($GLOBALS['SPACEFAST_CONTENT_PRINCIPAL'])) {
+        return;
+    }
+    if (!in_array($method, ['GET', 'HEAD'], true)) {
+        require_once __DIR__ . '/request-origin.php';
+        if (!_stattic_access_same_origin_post($host)) {
+            return;
+        }
+    }
+    require_once __DIR__ . '/content-admin.php';
+    $cookieName = _stattic_content_admin_cookie_name();
+    $token = is_string($_COOKIE[$cookieName] ?? null) ? $_COOKIE[$cookieName] : '';
+    if ($token === '') {
+        return;
+    }
+    $session = _stattic_content_admin_verify_session($privateRoot, $token, $host);
+    if ($session === null) {
+        return;
+    }
+    $servingSpaceId = is_string($serving['space_id'] ?? null) ? $serving['space_id'] : '';
+    if ($servingSpaceId !== '' && !hash_equals($servingSpaceId, (string) ($session['space_id'] ?? ''))) {
+        return;
+    }
+    $GLOBALS['SPACEFAST_CONTENT_ADMIN_USER_ID'] = $session['user_id'];
+    $GLOBALS['SPACEFAST_CONTENT_ADMIN_SESSION_EXPIRES_AT'] = $session['expires_at'];
+    $GLOBALS['SPACEFAST_CONTENT_PRINCIPAL'] = $session['principal'];
+    $GLOBALS['SPACEFAST_CONTENT_WORDPRESS_ROLE'] = $session['wordpress_role'];
 }
 
 /**

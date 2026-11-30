@@ -101,7 +101,8 @@ function _stattic_spacepress_preview_bind(string $privateRoot, string $spaceId, 
         'store' => $dir . '/store',
         'seeding' => false,
     ];
-    if (is_file($dir . '/ready.json') && is_file($dir . '/manifest.json')) return _stattic_spacepress_preview_pinned($binding);
+    $pin = _stattic_spacepress_preview_read_pin($dir);
+    if ($pin !== null) return _stattic_spacepress_preview_pinned($binding, $pin);
     $lock = fopen($dir . '/.seed.lock', 'c');
     if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
         if (is_resource($lock)) fclose($lock);
@@ -119,10 +120,11 @@ function _stattic_spacepress_preview_bind(string $privateRoot, string $spaceId, 
             _stattic_runtime_write_json_atomic($dir . '/manifest.json', $manifest, true);
         }
     }
-    if (is_file($dir . '/ready.json') && is_file($dir . '/manifest.json')) {
+    $pin = _stattic_spacepress_preview_read_pin($dir);
+    if ($pin !== null) {
         flock($lock, LOCK_UN);
         fclose($lock);
-        return _stattic_spacepress_preview_pinned($binding);
+        return _stattic_spacepress_preview_pinned($binding, $pin);
     }
     // A database without a ready marker is a seed that died. Start again from
     // nothing, under a new scope so no cache entry of the old one is read.
@@ -170,11 +172,21 @@ function _stattic_spacepress_preview_hook_database(): void
     $GLOBALS['wp_filter']['enable_loading_object_cache_dropin'][PHP_INT_MIN][] = ['function' => $open, 'accepted_args' => 1];
 }
 
-/** A seeded preview loads the build it seeded, whatever the version names now. */
-function _stattic_spacepress_preview_pinned(array $binding): array
+/** A ready preview's pinned build, if the seed already wrote one. Reads only. */
+function _stattic_spacepress_preview_read_pin(string $dir): ?array
 {
-    $manifest = _stattic_spacepress_manifest($binding['dir']);
-    if ($manifest === null) throw new RuntimeException('The SpacePress preview has no pinned build.');
+    if (!is_file($dir . '/ready.json') || !is_file($dir . '/manifest.json')) return null;
+    $manifest = _stattic_spacepress_manifest($dir);
+    if ($manifest === null || !is_string($manifest['build'] ?? null)
+        || preg_match('/\A[0-9a-f]{64}\z/D', $manifest['build']) !== 1) {
+        throw new RuntimeException('The SpacePress preview has no valid pinned build.');
+    }
+    return $manifest;
+}
+
+/** A seeded preview loads the build it seeded, whatever the version names now. */
+function _stattic_spacepress_preview_pinned(array $binding, array $manifest): array
+{
     $binding['manifest'] = $manifest;
     $binding['build'] = $manifest['build'];
     return _stattic_spacepress_preview_scoped($binding);

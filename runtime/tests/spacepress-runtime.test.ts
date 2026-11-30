@@ -1595,3 +1595,60 @@ test("SpacePress HTML pages inject Spacefast SDK and snippets, honor injection p
   expect(fileOffHtml).toContain(authorHead);
   expect(fileOffHtml).toContain(authorBodyEnd);
 });
+
+test("health checks the mounted preview pin without seeding or writing it", async () => {
+  const host = "spacepress-health-preview.test";
+  const version = "ver_sp_health_preview";
+  await deploy(rt, {
+    spaceId: HYBRID_SPACE,
+    versionId: version,
+    files: { "index.html": "<h1>Preview</h1>" },
+  });
+  await putRoute(rt, HYBRID_SPACE, "production", {
+    version_id: HYBRID_VERSION,
+    config: publicAccessConfig(
+      { mode: "website", zero_generation: "spacepress" },
+      "live_and_all_versions",
+    ),
+    production_hostnames: [HYBRID_HOST],
+    noindex_production_hostnames: [],
+    version_hostnames: [{ hostname: host, version_id: version }],
+  });
+  writeSpacePressStub(rt.storageRoot, rt.root, HYBRID_SPACE, version);
+  const spaceDir = path.join(rt.storageRoot, "spaces", HYBRID_SPACE);
+  const compiled = path.join(spaceDir, "versions", version, ".spacepress-compiled");
+  const preview = path.join(spaceDir, "previews", version);
+  const currentManifest = path.join(compiled, "manifest.json");
+  const pinnedManifest = path.join(preview, "manifest.json");
+  const manifest = z
+    .record(z.string(), z.unknown())
+    .parse(JSON.parse(readFileSync(currentManifest, "utf8")));
+  writeFileSync(path.join(compiled, "variables-preview.json"), "{}");
+  const check = async (state: "serving" | "unavailable") => {
+    const res = await get(rt, host, `/__spacefast/health.php?v=${version}`, {
+      headers: probeHeaders,
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      serving: { state, version_match: state === "serving" },
+    });
+  };
+
+  await check("serving");
+  expect(existsSync(preview)).toBe(false);
+  mkdirSync(preview, { recursive: true });
+  writeFileSync(path.join(preview, "ready.json"), JSON.stringify({ build: BUILD_HASH }));
+  await check("serving");
+  expect(existsSync(pinnedManifest)).toBe(false);
+  expect(existsSync(path.join(preview, ".seed.lock"))).toBe(false);
+
+  writeFileSync(pinnedManifest, JSON.stringify({ ...manifest, hostContract: "1" }));
+  await check("unavailable");
+  writeFileSync(pinnedManifest, JSON.stringify({ ...manifest, hostContract: 2 }));
+  writeFileSync(currentManifest, JSON.stringify({ ...manifest, hostContract: 3 }));
+  await check("serving");
+  writeFileSync(pinnedManifest, "{");
+  await check("unavailable");
+  expect(existsSync(path.join(preview, "database.sqlite"))).toBe(false);
+  expect(existsSync(path.join(preview, ".seed.lock"))).toBe(false);
+});

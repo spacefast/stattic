@@ -1,7 +1,7 @@
 {
-  "revision": "89f1f06cc250df3ced24bb1500194aae14369908",
-  "sourceHash": "b81936cabbc412c6e9f889c71326262e132d6903dac7d859551050b073ffdbed",
-  "manifestSha256": "a62d5e75caca1085d58d250defb408ef3a008e87ad6bfc870c684304db325f73",
+  "revision": "e7002f91d212d2b4cfe696a8da608da4c28b7fa5",
+  "sourceHash": "e211ef3ffd096088510533ed9799876f47093657b61d4e0e2df1dc62eedfe6d2",
+  "manifestSha256": "3a1f4f748fdc1c3c86657b4a0017d3983c92db9623c7cfacd239afea6ba063d6",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "2102998e5fb1fc247c729d3ca2767018b8f68df3f2471a407952dcf81a18d6e2"
+      "sha256": "7f0e303d9b82ee2904564c5d7552336a2c2799c60a625ceb75fad23cef53336b"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "02a1dd6229c45b2c95abbb7d8f8de3eb473e10aa10299e73e19d4f379f90cf4c"
+      "sha256": "731cd80719c5621e5c4ea07228d321206059e3e2ae9b15ee1fa0159fa14d27eb"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30133,7 +30133,7 @@
     },
     {
       "path": "runtime/engine/entrypoints/health.php",
-      "sha256": "1474203727c11a2171b0f1c87f94a4801a5de0e32dae43c10c7bac816e327200"
+      "sha256": "f86726b309bfa6186f3f6ad9accf8123ede1c1d1dc8e14cec956dceaf70b0715"
     },
     {
       "path": "runtime/engine/entrypoints/invoke.php",
@@ -30485,11 +30485,11 @@
     },
     {
       "path": "runtime/engine/shared/spacepress-preview.php",
-      "sha256": "92835f2d3ca9113b8cc81c2ecfb1c3916035fdaa3e480db1a97000aa27562bc7"
+      "sha256": "2af9dc5c00954419ce5251f0080f3fc0c1493194fcc42fcef69f41d0aab618bc"
     },
     {
       "path": "runtime/engine/shared/spacepress.php",
-      "sha256": "4bf195cad604616690fc81016e5d08a57164c7bf5ad340ef0ac00036ecf3ab2e"
+      "sha256": "19dd3296718e8e1cf6df77b66fb7b4fc91e41ade456199769009756b764c48c3"
     },
     {
       "path": "runtime/engine/shared/storage-policy.generated.php",
@@ -31117,7 +31117,7 @@
     },
     {
       "path": "runtime/tests/spacepress-runtime.test.ts",
-      "sha256": "0f0bba16c25cf3c7bab99837fa2dfcb98e3f716c7981528d085178aa07c69fef"
+      "sha256": "6bf65533168da3d02f89793c21e7fc7a5d2cd6874e621c6a4e06432935a4859b"
     },
     {
       "path": "runtime/tests/static-zip.test.ts",

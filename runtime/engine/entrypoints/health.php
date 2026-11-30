@@ -142,6 +142,18 @@ function _stattic_health_serving(string $privateRoot, string $requestHost): arra
             if ((!$isPreview && in_array($generation, ['legacy_0_8', 'v2'], true)) || !$servable) {
                 return $none('pending');
             }
+            try {
+                $pin = $isPreview
+                    ? _stattic_spacepress_preview_read_pin(
+                        _stattic_spacepress_preview_dir($privateRoot, $resolved['space_id'], $versionId)
+                    )
+                    : null;
+            } catch (RuntimeException) {
+                return $none('unavailable');
+            }
+            if (!_stattic_spacepress_host_contract_supported($pin ?? _stattic_spacepress_manifest($spRoot))) {
+                return $none('unavailable');
+            }
         }
     }
     if (

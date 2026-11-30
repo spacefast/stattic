@@ -335,6 +335,11 @@ function _stattic_spacepress_loader_class(): string
     throw new RuntimeException('SpacePress runtime loader class is missing.');
 }
 
+function _stattic_spacepress_host_contract_supported(?array $manifest): bool
+{
+    return in_array($manifest['hostContract'] ?? null, [1, 2], true);
+}
+
 /** Mount the selected SpacePress build inside WordPress. */
 function _stattic_spacepress_mount(?string $root = null, ?array $manifest = null): void
 {
@@ -354,7 +359,7 @@ function _stattic_spacepress_mount(?string $root = null, ?array $manifest = null
         throw new RuntimeException('Invalid SpacePress manifest.');
     }
     require_once __DIR__ . '/storage.php';
-    if (!in_array($manifest['hostContract'] ?? null, [1, 2], true)) {
+    if (!_stattic_spacepress_host_contract_supported($manifest)) {
         throw new RuntimeException('Unsupported SpacePress host contract.');
     }
     foreach (['build', 'runtimeRevision', 'appHash'] as $key) {

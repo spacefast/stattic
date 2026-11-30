@@ -8,7 +8,7 @@ error_reporting(E_ALL);
 ini_set('log_errors', '1');
 ini_set('display_errors', '0');
 
-// SSH management dispatcher: one {method, path, authorization, body?} JSON
+// SSH management dispatcher: one {method, path, authorization, requestId?, body?} JSON
 // envelope on stdin, one {status, body} envelope on stdout, running the same
 // routing, JWT verification and handlers as HTTP.
 //
@@ -85,6 +85,11 @@ _stattic_access_private_root($storageRoot);
 // is still required and verified identically.
 $_SERVER['REQUEST_METHOD'] = $method;
 $_SERVER['HTTP_AUTHORIZATION'] = $authorization;
+unset($_SERVER['HTTP_X_REQUEST_ID']);
+if (is_string($request['requestId'] ?? null)) {
+    // Management auth validates and captures this just as on the HTTP path.
+    $_SERVER['HTTP_X_REQUEST_ID'] = $request['requestId'];
+}
 $_SERVER['REQUEST_URI'] = $path;
 $_SERVER['QUERY_STRING'] = is_string($requestQuery) ? $requestQuery : '';
 unset($_SERVER['HTTP_ORIGIN']);

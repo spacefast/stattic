@@ -295,7 +295,7 @@ function _stattic_runtime_finalize_with_rust(
             // Release the rejected session to drop its CAS pin; control-plane GC owns blob deletion.
             _stattic_runtime_publish_session_release($canonicalPrivateRoot, $spaceId, $uploadId);
         }
-        error_log('spacefast finalizer failed code=' . $rustCode . ' exit=' . $exitCode . ' reason=' . $safeReason);
+        error_log('spacefast finalizer failed code=' . $rustCode . ' exit=' . $exitCode . _stattic_runtime_management_log_suffix() . ' reason=' . $safeReason);
         $errorDetails = $structuredValid ? $structuredError['details'] : ['exit_code' => $exitCode];
         _stattic_problem_response(
             $status,
@@ -360,7 +360,7 @@ function _stattic_runtime_spacepress_recompile(string $privateRoot, string $spac
     if ($result['exitCode'] === 1 && is_array($output) && is_string($output['code'] ?? null) && is_string($output['message'] ?? null)) {
         return ['code' => $output['code'], 'message' => $output['message']];
     }
-    error_log('spacefast spacepress recompile failed exit=' . $result['exitCode'] . ' reason='
+    error_log('spacefast spacepress recompile failed exit=' . $result['exitCode'] . _stattic_runtime_management_log_suffix() . ' reason='
         . preg_replace('/[^A-Za-z0-9_.:\/ -]+/', '', substr(trim((string) $result['stderr']), 0, 500)));
     _stattic_problem_response(500, 'runtime_finalizer_output_invalid', 'The native runtime returned an invalid recompile result.');
 }
@@ -375,14 +375,14 @@ function _stattic_runtime_restore_interrupted_version(string $versionRoot): void
     }
     $failed = dirname($versionRoot) . '/.' . basename($versionRoot) . '.rust-failed-' . bin2hex(random_bytes(4));
     if (is_dir($versionRoot) && !rename($versionRoot, $failed)) {
-        error_log('spacefast finalizer could not quarantine the failed replacement');
+        error_log('spacefast finalizer could not quarantine the failed replacement' . _stattic_runtime_management_log_suffix());
         return;
     }
     if (!rename($backup, $versionRoot)) {
         if (is_dir($failed)) {
             rename($failed, $versionRoot);
         }
-        error_log('spacefast finalizer could not restore the previous immutable version');
+        error_log('spacefast finalizer could not restore the previous immutable version' . _stattic_runtime_management_log_suffix());
         return;
     }
     if (is_dir($failed)) {

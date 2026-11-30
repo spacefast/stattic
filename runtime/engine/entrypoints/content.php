@@ -290,9 +290,10 @@ try {
 } catch (Throwable $error) {
     $correlationId = bin2hex(random_bytes(8));
     error_log(sprintf(
-        'spacefast content uncaught %s [%s]: %s',
+        'spacefast content uncaught %s [%s]%s: %s',
         get_debug_type($error),
         $correlationId,
+        _stattic_runtime_management_log_suffix(),
         $error->getMessage()
     ));
     _stattic_problem_response(

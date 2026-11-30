@@ -101,9 +101,10 @@ function _stattic_runtime_admin_register_error_envelope(): void
 
     set_exception_handler(static function (Throwable $error) use ($correlationId): void {
         error_log(sprintf(
-            'spacefast admin api uncaught %s [%s]: %s',
+            'spacefast admin api uncaught %s [%s]%s: %s',
             get_debug_type($error),
             $correlationId,
+            _stattic_runtime_management_log_suffix(),
             $error->getMessage()
         ));
         _stattic_problem_response(
@@ -127,9 +128,10 @@ function _stattic_runtime_admin_register_error_envelope(): void
             return;
         }
         error_log(sprintf(
-            'spacefast admin api fatal type=%d [%s]: %s',
+            'spacefast admin api fatal type=%d [%s]%s: %s',
             $type,
             $correlationId,
+            _stattic_runtime_management_log_suffix(),
             isset($error['message']) && is_string($error['message']) ? $error['message'] : ''
         ));
         _stattic_problem_response(

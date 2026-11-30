@@ -449,7 +449,7 @@ function _stattic_space_db_secret_rules(): array
         $loaded[] = ['match' => $match, 'name' => $name];
     }
     if (!$valid) {
-        error_log('spacefast space-db secret rules unreadable');
+        error_log('spacefast space-db secret rules unreadable' . _stattic_runtime_management_log_suffix());
         _stattic_problem_response(500, 'space_db_query_failed', 'Spacefast could not load the rules that keep this table\'s secrets hidden, so it won\'t read or change it.');
     }
     return $rules = $loaded;
@@ -1169,7 +1169,7 @@ function _stattic_space_db_forget_cached(string $privateRoot, string $spaceId, a
         }
         _stattic_space_db_forget_wordpress_objects($cached['table'], array_values($objects));
     } catch (Throwable $error) {
-        error_log('spacefast space data could not clear the WordPress object cache: ' . $error::class);
+        error_log('spacefast space data could not clear the WordPress object cache: ' . $error::class . _stattic_runtime_management_log_suffix());
     } finally {
         ob_end_clean();
     }

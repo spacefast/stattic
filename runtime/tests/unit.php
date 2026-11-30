@@ -3111,6 +3111,48 @@ check(
 
 _stattic_job_runner_unit_rm_recursive(dirname(dirname($logRoot)));
 
+// --- Management request id: the control plane's X-Request-Id, accepted only in its own shape ---
+
+$savedRequestIdHeader = $_SERVER['HTTP_X_REQUEST_ID'] ?? null;
+unset($_SERVER['HTTP_X_REQUEST_ID']);
+_stattic_runtime_management_request_id(true);
+check(
+    _stattic_runtime_management_request_id() === null && _stattic_runtime_management_log_suffix() === '',
+    'management request id: without the header, nothing is added'
+);
+foreach (['0123456789abcdef0123456789abcdef', 'req_A-1.b', str_repeat('z', 64)] as $acceptedRequestId) {
+    $_SERVER['HTTP_X_REQUEST_ID'] = $acceptedRequestId;
+    check(_stattic_security_request_correlation() === $acceptedRequestId, 'security event adopts ' . $acceptedRequestId);
+    _stattic_runtime_management_request_id(true);
+    check(
+        _stattic_runtime_management_request_id() === $acceptedRequestId
+            && _stattic_runtime_management_log_suffix() === ' request_id=' . $acceptedRequestId,
+        'management request id: accepts ' . $acceptedRequestId
+    );
+}
+$requestIdRoot = _stattic_job_runner_unit_temp_private_root();
+_stattic_runtime_append_journal($requestIdRoot, ['event' => 'tagged']);
+$taggedRecord = json_decode((string) file_get_contents($requestIdRoot . '/runtime/journal.jsonl'), true);
+check(
+    is_array($taggedRecord) && ($taggedRecord['request_id'] ?? null) === str_repeat('z', 64),
+    'management request id: a journal record carries the captured id'
+);
+_stattic_job_runner_unit_rm_recursive(dirname(dirname($requestIdRoot)));
+foreach (['', str_repeat('z', 65), 'has space', "line\nbreak", 'quote"', 'semi;colon', ['array']] as $rejectedRequestId) {
+    $_SERVER['HTTP_X_REQUEST_ID'] = $rejectedRequestId;
+    _stattic_runtime_management_request_id(true);
+    check(
+        _stattic_runtime_management_request_id() === null && _stattic_runtime_management_log_suffix() === '',
+        'management request id: rejects ' . json_encode($rejectedRequestId)
+    );
+}
+if ($savedRequestIdHeader === null) {
+    unset($_SERVER['HTTP_X_REQUEST_ID']);
+} else {
+    $_SERVER['HTTP_X_REQUEST_ID'] = $savedRequestIdHeader;
+}
+_stattic_runtime_management_request_id(true);
+
 // --- Runtime log writer: one line, into the stream the provider actually ships -------
 
 // error_log() is the point of this writer, so the test redirects it and reads

@@ -23,7 +23,9 @@ import {
   errorCode,
   get,
   journalRecords,
+  managementToken,
   publicAccessConfig,
+  runtimeHttpPath,
   PHP_BINARY,
   RUNTIME_HTTP_API_BASE,
   storagePath,
@@ -132,6 +134,63 @@ test("a publish journals only diagnostics: nothing reaches the wire, the cursor 
   const drained = await drainEvents(rt);
   expect(drained.events).toEqual([]);
   expect(drained.cursor).toEqual(page.cursor);
+});
+
+test("a management call's X-Request-Id rides its journal records without changing the event id", async () => {
+  const spaceId = "spc_request_id";
+  await deploy(rt, {
+    spaceId,
+    versionId: "ver_request_id",
+    files: { "index.html": "<h1>request id</h1>" },
+  });
+  const tombstone = async (requestId?: string) => {
+    const headers = new Headers({
+      "content-type": "application/json",
+      authorization: `Bearer ${managementToken("update_tombstones", { space_id: spaceId })}`,
+    });
+    if (requestId !== undefined) headers.set("x-request-id", requestId);
+    const response = await fetch(
+      `${rt.baseUrl}${runtimeHttpPath(`${RUNTIME_HTTP_API_BASE}/spaces/${spaceId}/tombstones`)}`,
+      {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ hostnames: ["request-id.test"], mode: "replace" }),
+      },
+    );
+    expect(response.status).toBe(200);
+    await response.arrayBuffer();
+    const records = journalRecords(rt).filter(
+      (record) => record.event === "space_tombstones_updated",
+    );
+    rmSync(journalPath(), { force: true });
+    return records;
+  };
+
+  const edgeId = "0123456789abcdef0123456789abcdef";
+  // The release-compatibility lane runs this file against the released engine,
+  // which predates the header: a new control plane's call still succeeds there
+  // (asserted inside `tombstone`) and journals exactly what it did before.
+  if (process.env.SPACEFAST_TEST_RELEASE_DIRECTORY) {
+    for (const record of await tombstone(edgeId)) expect(record).not.toHaveProperty("request_id");
+    return;
+  }
+
+  // An older control plane sends no header: the record is written as before.
+  const [without] = await tombstone();
+  expect(without).toBeDefined();
+  expect(without).not.toHaveProperty("request_id");
+  const [tagged] = await tombstone(edgeId);
+  expect(tagged?.request_id).toBe(edgeId);
+  // The id names the call, not the event: a retry under another request id
+  // keeps the event id the control plane uses as its idempotency key.
+  expect(tagged?.event_id).toBe(without?.event_id);
+
+  // A value outside the accepted shape is dropped rather than journaled.
+  for (const rejected of ["a".repeat(65), "has space", "semi;colon"]) {
+    const [record] = await tombstone(rejected);
+    expect(record).toBeDefined();
+    expect(record).not.toHaveProperty("request_id");
+  }
 });
 
 test("one page spans the records it does not return: diagnostics and non-target events", async () => {

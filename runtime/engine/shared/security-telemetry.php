@@ -46,7 +46,7 @@ function _stattic_security_request_correlation(): string
     static $fallback = null;
     $fallback ??= bin2hex(random_bytes(16));
     $id = $_SERVER['HTTP_X_SPACEFAST_REQUEST_ID'] ?? $_SERVER['HTTP_X_REQUEST_ID'] ?? $fallback;
-    return is_string($id) && preg_match('/^[A-Za-z0-9_-]{8,128}$/D', $id) === 1 ? $id : $fallback;
+    return is_string($id) && preg_match('/^[A-Za-z0-9._-]{1,64}$/D', $id) === 1 ? $id : $fallback;
 }
 
 function _stattic_security_request_id(): string

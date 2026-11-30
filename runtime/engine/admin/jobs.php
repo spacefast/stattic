@@ -712,8 +712,9 @@ function _stattic_runtime_job_run_claimed(string $privateRoot, array $job, float
             return _stattic_runtime_job_record_failure($privateRoot, $job, $error->getMessage(), $error->delayHintSeconds, false, $now, $failureDeadline);
         } catch (Throwable $error) {
             error_log(sprintf(
-                'spacefast job failed type=%s message=%s',
+                'spacefast job failed type=%s%s message=%s',
                 get_debug_type($error),
+                _stattic_runtime_management_log_suffix(),
                 $error->getMessage(),
             ));
             return _stattic_runtime_job_record_failure($privateRoot, $job, 'unknown_error', null, false, $now, $failureDeadline);

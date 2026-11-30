@@ -76,6 +76,7 @@ function _stattic_runtime_require_management_jwt(string $privateRoot, string $ac
             'claim:operation_id' => [403, 'runtime_operation_missing', 'Runtime management token requires an operation id.'],
         ]);
     }
+    _stattic_runtime_management_request_id(true);
     if (!$readOnly) {
         _stattic_jwt_reject_replayed_jti($privateRoot, 'stattic-runtime-management', $verified, time());
     }

@@ -384,11 +384,37 @@ function _stattic_runtime_write_php_atomic(string $path, array $value): void
 const STATTIC_RUNTIME_JOURNAL_MAX_BYTES = 8388608; // 8 MiB per generation
 const STATTIC_RUNTIME_JOURNAL_READ_CHUNK_BYTES = 262144;
 
+// The control plane's X-Request-Id on a management call. admin/auth.php
+// captures it once the management JWT verifies, so visitor and upload requests
+// never set it and an unauthenticated caller cannot attribute a line. Absent or
+// malformed, it stays null and lines are written as before.
+function _stattic_runtime_management_request_id(bool $capture = false): ?string
+{
+    static $requestId = null;
+    if ($capture) {
+        $value = $_SERVER['HTTP_X_REQUEST_ID'] ?? null;
+        $requestId = is_string($value) && preg_match('/^[A-Za-z0-9._-]{1,64}$/D', $value) === 1 ? $value : null;
+    }
+    return $requestId;
+}
+
+// Appended to a management-call error_log line; empty without a request id.
+function _stattic_runtime_management_log_suffix(): string
+{
+    $requestId = _stattic_runtime_management_request_id();
+    return $requestId === null ? '' : ' request_id=' . $requestId;
+}
+
 // $blocking = false is the serve-path mode: a contended append is skipped
 // rather than making a visitor wait for the lock. Best-effort either way. An
 // unwritable root loses the records, it never fails the request.
 function _stattic_runtime_append_journal(string $privateRoot, array $entry, bool $blocking = true): bool
 {
+    // Added after any event id was hashed, so a retried operation keeps its id.
+    $requestId = _stattic_runtime_management_request_id();
+    if ($requestId !== null) {
+        $entry['request_id'] = $requestId;
+    }
     $entry['created_at'] = gmdate('c');
     $line = json_encode($entry, JSON_UNESCAPED_SLASHES);
     $path = $privateRoot . '/runtime/journal.jsonl';

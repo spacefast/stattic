@@ -60,7 +60,7 @@ function _stattic_runtime_application_journal_drain(string $privateRoot, array $
     try {
         $claims = _stattic_application_journal_claim($connection, $sink, $limit, $leaseSeconds);
     } catch (Throwable $error) {
-        error_log('spacefast application journal claim failed type=' . get_debug_type($error) . ' code=' . (int) $error->getCode());
+        error_log('spacefast application journal claim failed type=' . get_debug_type($error) . ' code=' . (int) $error->getCode() . _stattic_runtime_management_log_suffix());
         _stattic_problem_response(503, 'application_journal_unavailable', 'Application journal storage is unavailable.', [
             'details' => ['stage' => 'claim', 'driverCode' => (int) $error->getCode()],
         ]);
@@ -846,7 +846,7 @@ function _stattic_runtime_state_route(string $privateRoot): void
     try {
         $summary = _stattic_runtime_state_summary($privateRoot);
     } catch (Throwable $error) {
-        error_log('spacefast runtime state unavailable message=' . $error->getMessage());
+        error_log('spacefast runtime state unavailable' . _stattic_runtime_management_log_suffix() . ' message=' . $error->getMessage());
         _stattic_problem_response(503, 'runtime_management_unavailable', 'Runtime state is unavailable.');
     }
     _stattic_json_response(200, [

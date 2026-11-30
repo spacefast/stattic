@@ -1,7 +1,7 @@
 {
-  "revision": "4588cfe528455532c36db6be564c3fcf07dea7bd",
-  "sourceHash": "ba82d31b6d445f562167c80a8edd5cd4923704b90651255f79b3e09cd461376d",
-  "manifestSha256": "324ba0c62d89cb11a9583bb3e62bba4862a99a078d1dce27ef9ef4497a86558d",
+  "revision": "53c1fbf7eb4f99ba12350036582e9a7fc77060da",
+  "sourceHash": "b1cc3c3ee5848c60257fdb30f2d1a46ef55d6db226c10a5fc5aa6984e6e9af0e",
+  "manifestSha256": "7651376e7b25710d1584a6533294a5c44c40350e890d6c0f14f64ee852420baf",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "500f78553f0d8e439bc174c604eda14c1e94a99a7fcb95d6f2f9fc9fad92e721"
+      "sha256": "e04427ee897778c7e4059bde683db601ccbe539b8a4f24ec94ed70ee5d40fc09"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "ee44d7c95cf0f5a44d31b72ab86d611cd8a78d8a1a2ed352fc18ff539d6ebea1"
+      "sha256": "a6bb464d18ac8b14496ef3d65b10754a70c2c0cc5a84ab11d87f62d0df6bc87c"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -29889,11 +29889,11 @@
     },
     {
       "path": "runtime/engine/admin/api.php",
-      "sha256": "d0477923414569c1367486ac46878b4512fc41370268e49969bdfbba8e3965f0"
+      "sha256": "2ae838c2b549c6572bd2c3c38419fa5b6bc2bae7a9c32985d8f694f044533e2e"
     },
     {
       "path": "runtime/engine/admin/auth.php",
-      "sha256": "0ce75800a248722202455df32acbb012437e7f792aa1c8549addf489fbe98feb"
+      "sha256": "77c4c4204368c202776e768fb9fefae0e2d031219522e7e1fbe2592017d3b103"
     },
     {
       "path": "runtime/engine/admin/build-source.php",
@@ -29905,7 +29905,7 @@
     },
     {
       "path": "runtime/engine/admin/dispatch.php",
-      "sha256": "151edf1ad7ca039db448052800747bf0bf4dc77d5f48580102575dc35d804b9b"
+      "sha256": "18c9b4607ac1a25622bebcd7445a012e615e5a27ba964ff50a441bd96deed6a2"
     },
     {
       "path": "runtime/engine/admin/engine-update.php",
@@ -29913,7 +29913,7 @@
     },
     {
       "path": "runtime/engine/admin/finalize-rust.php",
-      "sha256": "efb9a040f4d3239768f95da90a83d6bdde06aa2269a5e623878d36db3faf10e6"
+      "sha256": "59d16ef0d3556a2a75df0683336dc7412d0df89b156bb65c133ad0ef409e8b08"
     },
     {
       "path": "runtime/engine/admin/generate.php",
@@ -29925,7 +29925,7 @@
     },
     {
       "path": "runtime/engine/admin/jobs.php",
-      "sha256": "69babbbd74a5442c8b4c589d5903b67b976965731dd1d8aa267add5661e63fe0"
+      "sha256": "7d120bdaba30c2f68e703dc3498d24be0585c3db935a4bfab0dd5103c110f217"
     },
     {
       "path": "runtime/engine/admin/legacy-zero.php",
@@ -29933,7 +29933,7 @@
     },
     {
       "path": "runtime/engine/admin/management.php",
-      "sha256": "de885e4e732fae6dd9c96b4284675c33a91cce295b2b524b4ccbd6d3cd638ec8"
+      "sha256": "b13b3fb98111b890b66050f23a00283e06080332ad4f1bc9c35dccb98747b628"
     },
     {
       "path": "runtime/engine/admin/retention.php",
@@ -29945,7 +29945,7 @@
     },
     {
       "path": "runtime/engine/admin/space-db.php",
-      "sha256": "cc9c1cff13731683627d7d191af78ee8c1c1d87e27b51586e8d014262cea69ea"
+      "sha256": "6e8cf0d76aa44d275395f3724275c31e69038f676abf255c0835250bca1ea2a1"
     },
     {
       "path": "runtime/engine/admin/space-subjects.php",
@@ -30125,7 +30125,7 @@
     },
     {
       "path": "runtime/engine/entrypoints/content.php",
-      "sha256": "7a0b940b0375f7da7248ff5893f09b0a6034d4b2bddd67600d8546366b650f40"
+      "sha256": "502b507d479ab0123c5e6aea130bbb523010079cfa428f4219a762ffd7bc7682"
     },
     {
       "path": "runtime/engine/entrypoints/cron.php",
@@ -30397,7 +30397,7 @@
     },
     {
       "path": "runtime/engine/shared/jwt.php",
-      "sha256": "a3db04aab87b3af20ed70ef46858ab4a1ff72b971eb1c7851b38a3ddf695a75a"
+      "sha256": "75afc25e1b042e64faced8e387aed2cc64d11568d93173cf9cf910383f27db90"
     },
     {
       "path": "runtime/engine/shared/lock.php",
@@ -30457,7 +30457,7 @@
     },
     {
       "path": "runtime/engine/shared/security-telemetry.php",
-      "sha256": "e72115fc05414b158b35ad3e68e841f99503f48f90cbfaf887679f1ce984875c"
+      "sha256": "2b0045d4d1e0281276396180898a3adf72a90aac807585379078894c7f73d089"
     },
     {
       "path": "runtime/engine/shared/server-file.php",
@@ -30497,7 +30497,7 @@
     },
     {
       "path": "runtime/engine/shared/storage.php",
-      "sha256": "067f3eeaaf031e5234ac706b4872f0167aaf383db1c4378c4ca792b51c681119"
+      "sha256": "8c7aa91a9d73245d3458487d585cce67cafa12ff5d075286d0494001fdca8655"
     },
     {
       "path": "runtime/engine/shared/streaming.php",
@@ -30657,7 +30657,7 @@
     },
     {
       "path": "runtime/tests/callback-drain.test.ts",
-      "sha256": "453cd9eaacd3f59202b0d25e2a06ab3ac55c7e7352ab6a2ec65f93b8dece281d"
+      "sha256": "8581ba93e3ed58793b5e8f41241cb405fd1a3f2cbc5d842d7884e67da422b87b"
     },
     {
       "path": "runtime/tests/cas.test.ts",
@@ -31153,7 +31153,7 @@
     },
     {
       "path": "runtime/tests/unit.php",
-      "sha256": "a03e996614f91f0bdc7f2f5c1abc7bd316731022cfe3091776a7d1fe21030a0e"
+      "sha256": "782f41bea3a27c50ef05335ce97c31f15e53ed8ff5eb4fde9b06ae61615e4b0c"
     },
     {
       "path": "runtime/tests/uploads.test.ts",

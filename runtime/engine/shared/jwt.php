@@ -973,7 +973,7 @@ function _stattic_jwt_replay_storage_failure(string $phase, ?array $error): arra
         }
     }
     $failure = ['phase' => $phase, 'operation' => $operation, 'reason' => $reason];
-    error_log('spacefast runtime replay_guard_unavailable ' . json_encode($failure, JSON_UNESCAPED_SLASHES));
+    error_log('spacefast runtime replay_guard_unavailable ' . json_encode($failure, JSON_UNESCAPED_SLASHES) . _stattic_runtime_management_log_suffix());
     return $failure;
 }
 

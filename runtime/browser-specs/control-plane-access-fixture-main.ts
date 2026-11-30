@@ -329,8 +329,8 @@ export async function main(): Promise<void> {
       throw new Error(`access page compilation failed: ${JSON.stringify(compileErrors)}`);
     }
 
-    // Mint a real share link and open its token through the one way in,
-    // `/__spacefast/in/<token>`, as a deep link to the canonical document path
+    // Mint a real share link and open its token through the reserved entry
+    // path `/__/<token>`, as a deep link to the canonical document path
     // (`?return=/custom/`). The stored landing path is normalized without its
     // trailing slash, so landing there would add a directory-slash hop that has
     // nothing to do with the credential.
@@ -344,7 +344,7 @@ export async function main(): Promise<void> {
       target: { kind: "live" },
       createdBy: seed.userId,
     });
-    const linkToken = new URL(link.url).searchParams.get("__");
+    const linkToken = new URL(link.url).hash.slice(1);
     if (!linkToken) throw new Error("share link fixture produced no branded URL token");
 
     // Record the checkout's engine on a box row linked via `spaces.boxId` so
@@ -424,7 +424,7 @@ export async function main(): Promise<void> {
         host: hostname,
         pageUrl: `http://${hostname}:${port}/custom/`,
         defaultPageUrl: `http://${hostname}:${port}/`,
-        linkPageUrl: `http://${hostname}:${port}/__spacefast/in/${encodeURIComponent(linkToken)}?return=${encodeURIComponent("/custom/")}`,
+        linkPageUrl: `http://${hostname}:${port}/__/${encodeURIComponent(linkToken)}?return=${encodeURIComponent("/custom/")}`,
         requestLifecycleEmail,
         requestStateUrl: `http://127.0.0.1:${exchange.port}/__fixture/request-state`,
         exchangeEffectsUrl: `http://127.0.0.1:${exchange.port}/__fixture/exchange-effects`,

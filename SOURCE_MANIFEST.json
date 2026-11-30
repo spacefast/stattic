@@ -1,7 +1,7 @@
 {
-  "revision": "f52efdb8740661480b6d33346303555e4009403a",
-  "sourceHash": "6ba3e64a93bf9f6170008ca01e0a9fe26e2833f941d48fe9c586a8ed2b79644c",
-  "manifestSha256": "509338e86448e23f38f4d5fc1b193967b3f588b33cd28858c2751778b2605a56",
+  "revision": "e0dc13cd7ce97fd3f3d5a1c875fb789f5df956c4",
+  "sourceHash": "76226d41a25c8c9733c90d519444bae65435665f19123d33a0be5d2ce4a7f346",
+  "manifestSha256": "0f4ed75d9647ae7e0c6a00ce9e4aaedbc082d36425f02ab766faf4b951a8f4fb",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "8748222176b5129d7b8fa1e92c29ec21a99c562bb357efc36e47f38f7f8ad823"
+      "sha256": "c25617fd2c3b2b4b0506bda03ffd6909a1199979c0ef1909a002c434f01e0547"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "1595bd2db81f11eaa3b7990661d3a9510501a0ce2051e677851c9ccfa455819b"
+      "sha256": "3533fd2cedd37add38deb69b39cd5bf989ee739f33472d1124a84aba45e0ecab"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -29813,7 +29813,7 @@
     },
     {
       "path": "runtime/browser-specs/control-plane-access-fixture-main.ts",
-      "sha256": "4734d742d6046910531ceb666ad1ae39aff2f6e43e50f94f5bf15f1116d311f4"
+      "sha256": "047d130f1b0bf44d6cfcee11d57919a50c0ad4cdae2d005fa4546074b2f27070"
     },
     {
       "path": "runtime/browser-specs/control-plane-access-fixture.ts",
@@ -30177,15 +30177,15 @@
     },
     {
       "path": "runtime/engine/runtime/access-legacy-compat.php",
-      "sha256": "56fc78dcf5f24675ffd4ddfe45ff0dbc93e0fb619c6b03fe0750eca42da15292"
+      "sha256": "dad4173d94fd640538e11fab77e0319b118f0efd96916418b44cb3000896bfbb"
     },
     {
       "path": "runtime/engine/runtime/access-legacy-redeem.php",
-      "sha256": "9ad2a0d32be7e94739ccb613a0f5c6b25093e0e205908e11bebde7a2d45b9082"
+      "sha256": "9cccda50c5de847168fd77193c33393b307637d64b4c4c4de9a9332640695c74"
     },
     {
       "path": "runtime/engine/runtime/access-rules.php",
-      "sha256": "246a7b06142f7eb713e5fa56982df615e87681a3549deaf23308fd3f3d9ec9c1"
+      "sha256": "35c74c000b11b2765509cb022d83b14bedfca157bfdfde4f31c0e78455641313"
     },
     {
       "path": "runtime/engine/runtime/cli-invoke.php",
@@ -30257,7 +30257,7 @@
     },
     {
       "path": "runtime/engine/runtime/share-oauth.php",
-      "sha256": "71341cf1a0bc881b561ffe6a525f169c0ae3cdf8897abbdee175c7af1110bf53"
+      "sha256": "d814f27ba1fb20d4939a4b6de2305892731723105df24f4ec761067bb22a9ed8"
     },
     {
       "path": "runtime/engine/runtime/space-bar.php",
@@ -30293,7 +30293,7 @@
     },
     {
       "path": "runtime/engine/shared/artifacts.php",
-      "sha256": "5f9cf25ab8b203645ccd042277054a4521b16f51fb026c23815b6f5133fac77e"
+      "sha256": "a6824d634e86e54bc9325785402c02ee3be1758595da0fff80b65c6b385b0d19"
     },
     {
       "path": "runtime/engine/shared/bootstrap-config.php",
@@ -30341,7 +30341,7 @@
     },
     {
       "path": "runtime/engine/shared/context.php",
-      "sha256": "e1b16234a9ea0c1e076a40bdd5e984586af49fe651d754155422a3abfc009045"
+      "sha256": "f2da3351fdd043e57026f7c03945da4137e368e445b4c0549570a86e071b2ed1"
     },
     {
       "path": "runtime/engine/shared/control-paths.php",
@@ -30605,11 +30605,11 @@
     },
     {
       "path": "runtime/tests/access-chain.test.ts",
-      "sha256": "8e3f5fa90a37e85aa8fa0b7ab0d1106bb857c882248e35964e52f8457e7de53d"
+      "sha256": "05026df5bda4a7c0c87ebfe450c5cb4a9ed29e9f3685cff7f25075b97d66bc44"
     },
     {
       "path": "runtime/tests/access-page.test.ts",
-      "sha256": "6203c0bf99174c8617efb858d57d4821f251611b021478e6db0a17e68e5b2651"
+      "sha256": "c30cd96e658207290375b01871c64193b30da16016c6812f33454dc8ebe98426"
     },
     {
       "path": "runtime/tests/access-rules-digest-parity.test.ts",
@@ -31145,7 +31145,7 @@
     },
     {
       "path": "runtime/tests/unit.php",
-      "sha256": "3a2205499c5750ea763e6c329fd5b389bf46c7c7421c878d33c4016a45d91976"
+      "sha256": "172a28f4bb12e7d5bcec7ab6cabda7108a74d743876e377fc61d56401e6b2fae"
     },
     {
       "path": "runtime/tests/uploads.test.ts",

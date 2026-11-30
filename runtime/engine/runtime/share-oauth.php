@@ -444,17 +444,6 @@ function _stattic_share_oauth_callback(array $serving, string $requestHost): nev
         'Content-Type: application/x-www-form-urlencoded',
     ];
     $result = _stattic_access_exchange_post(_stattic_share_oauth_token_url($serving, $issuer), $fields, $headers);
-    // An older control plane refuses any Authorization on a Space client's
-    // exchange (`invalid_client`) before it spends the code. Send it once more
-    // with the older credential alone; the code is still unspent.
-    if (($result['status'] ?? null) === 401 && ($result['body']['error'] ?? null) === 'invalid_client') {
-        $withoutToken = array_values(array_filter($headers, static fn (string $header): bool => stripos($header, 'authorization:') !== 0));
-        if (count($withoutToken) !== count($headers)) {
-            require_once __DIR__ . '/../shared/space-identity.php';
-            _stattic_space_identity_refused(_stattic_access_private_root(), _stattic_serving_space_id($serving), 401);
-            $result = _stattic_access_exchange_post(_stattic_share_oauth_token_url($serving, $issuer), $fields, $withoutToken);
-        }
-    }
     $token = $result['body']['spacefast_handoff']['token'] ?? null;
     if (($result['status'] ?? null) === 200 && is_string($token)) {
         $stored = null;

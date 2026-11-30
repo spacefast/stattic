@@ -861,8 +861,7 @@ function _stattic_v4_authorization_projection(array $overlay): ?array
         'accessPage' => is_array($overlay['access_page'] ?? null)
             ? $overlay['access_page']
             : null,
-        // Absent on an overlay an older engine wrote: the session key then
-        // comes from the exchange credential until the next route sync.
+        // Absent until the Space's first route sync on this box, which mints it.
         'sessionKey' => is_string($overlay['session_key'] ?? null) ? $overlay['session_key'] : null,
         'spaceClaimed' => ($overlay['space_claimed'] ?? null) === true,
         'grantIndex' => $grants,

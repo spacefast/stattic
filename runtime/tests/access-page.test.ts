@@ -1064,16 +1064,6 @@ test("the /__ trampoline unfurls for chat apps, uses the Space card, and redeems
   expect(landed.headers.get("referrer-policy")).toBe("no-referrer");
   const cookie = sessionCookie(landed);
   expect((await get(runtime, LANES_HOST, "/docs/", { headers: { cookie } })).status).toBe(200);
-  const legacyUnlockPost = await get(runtime, LANES_HOST, "/__spacefast/unlock", {
-    method: "POST",
-    headers: {
-      "content-type": "application/x-www-form-urlencoded",
-      origin: `https://${LANES_HOST}`,
-    },
-    body: new URLSearchParams({ link: LINK_TOKEN }),
-  });
-  expect(legacyUnlockPost.status).toBe(303);
-  expect(legacyUnlockPost.headers.get("location")).toBe("/docs/");
   const crossSite = await get(runtime, LANES_HOST, "/__", {
     method: "POST",
     headers: {
@@ -2197,6 +2187,18 @@ test("an access URL sets a session and redirects to a clean live URL", async () 
   const head = await get(runtime, LANES_HOST, `/__/${LINK_TOKEN}`, { method: "HEAD" });
   expect(head.status).toBe(303);
   expect(head.headers.get("location")).toBe("/docs/");
+
+  // A deep link names its page; an off-origin return falls back to the link's own.
+  const deep = await get(runtime, LANES_HOST, `/__/${LINK_TOKEN}?return=%2Fdocs%2Fguide%2F`);
+  expect(deep.status).toBe(303);
+  expect(deep.headers.get("location")).toBe("/docs/guide/");
+  const offOrigin = await get(
+    runtime,
+    LANES_HOST,
+    `/__/${LINK_TOKEN}?return=${encodeURIComponent("//elsewhere.example/")}`,
+  );
+  expect(offOrigin.status).toBe(303);
+  expect(offOrigin.headers.get("location")).toBe("/docs/");
 });
 
 test("a link holder is never silently probed into an account", async () => {

@@ -595,13 +595,9 @@ function _stattic_access_public_profile(mixed $value): ?array
 // label is what stops one verifying as another.
 //
 // The material is the Space's own session key, which this box minted at its
-// first route sync (`_stattic_space_session_key`) and which never leaves it.
-// From then on a cookie signed the older way, under the runtime exchange
-// credential the control plane derives from its own secret, verifies nothing:
-// one sign-out per box, and a leaked control-plane secret forges no session.
-// An overlay written before that sync has no key, so the box keeps the older
-// derivation until it syncs. A Space without an exchange holds no session
-// either way.
+// first route sync (`_stattic_space_session_key`) and which never leaves it, so
+// a leaked control-plane secret forges no session. An overlay without a key, or
+// a Space without an exchange, holds no session.
 function _stattic_access_session_hmac_key(array $serving, string $label): ?string
 {
     $exchange = _stattic_access_page_exchange($serving);
@@ -609,10 +605,7 @@ function _stattic_access_session_hmac_key(array $serving, string $label): ?strin
         return null;
     }
     $own = $serving['authorization']['sessionKey'] ?? null;
-    if (_stattic_space_session_key_valid($own)) {
-        return hash_hmac('sha256', $label, $own);
-    }
-    return _stattic_access_legacy_hmac_key($exchange, $label);
+    return _stattic_space_session_key_valid($own) ? hash_hmac('sha256', $label, $own) : null;
 }
 
 function _stattic_space_session_key_valid(mixed $key): bool
@@ -2098,40 +2091,12 @@ function _stattic_authorization_projection_compiled(mixed $value): bool
 }
 
 /**
- * The projection this engine can decide with, upgraded on read.
- *
- * A Space that never republishes keeps the overlay its last publish wrote, so
- * the serve path meets projections compiled by older engines indefinitely.
- * Refusing them is a uniform deny of a Space that was serving fine yesterday,
- * which is why the version bump alone must not be an access decision.
- *
- * A recompile is not available here: the overlay stores the compiled grant
- * index, never the raw Grants it came from, and only the management lane ever
- * sees those. Version 4 does not need them. It added `hasFrameLinks` to the
- * index and `frameOrigin`/`generation` to each compiled Grant — and a version-3
- * index predates the `frameOrigin` constraint entirely, so no Grant in it can
- * carry one and the flag is false by construction. Every version-4 reader of
- * the two per-Grant fields already treats an absent one as null. Deriving the
- * flag here therefore yields exactly what recompiling the same Grants would.
- *
- * Version 5 added `teamReference` to the index and `teamId` /
- * `membershipEpoch` to the envelope. A version-4 index predates team-shaped
- * Grants entirely, so no Grant in it was compiled against a team reference
- * and null is exactly what recompiling the same Grants would yield.
- *
- * Anything older stays refused, as it already was before version 4: those
- * shapes are not reconstructible from what the overlay keeps.
+ * The projection this engine can decide with. Every route sync recompiles the
+ * overlay at the current version, so any other shape is refused.
  */
 function _stattic_authorization_projection_current(mixed $value): ?array
 {
-    if (!is_array($value)) {
-        return null;
-    }
-    if (_stattic_authorization_projection_compiled($value)) {
-        return $value;
-    }
-    $value = _stattic_authorization_projection_upgrade_legacy($value);
-    return _stattic_authorization_projection_compiled($value) ? $value : null;
+    return is_array($value) && _stattic_authorization_projection_compiled($value) ? $value : null;
 }
 
 function _stattic_authorization_grant_index(array $projection): ?array
@@ -4266,13 +4231,13 @@ function _stattic_access_exchange_headers(array $exchange, array $context, strin
     if ($agent !== '') {
         $headers[] = 'Spacefast-Visitor-User-Agent: ' . $agent;
     }
-    if (_stattic_is_anonymous_id($context['browser'] ?? null)) {
-        $own = $serving['authorization']['sessionKey'] ?? null;
-        $browserKey = _stattic_space_session_key_valid($own)
-            ? hash_hmac('sha256', 'visitor-browser', $own)
-            : (string) _stattic_access_legacy_hmac_key($exchange);
+    $own = $serving['authorization']['sessionKey'] ?? null;
+    if (_stattic_is_anonymous_id($context['browser'] ?? null) && _stattic_space_session_key_valid($own)) {
         $headers[] = 'Spacefast-Visitor-Browser: '
-            . _stattic_access_browser_header_value($context['browser'], $browserKey);
+            . _stattic_access_browser_header_value(
+                $context['browser'],
+                hash_hmac('sha256', 'visitor-browser', $own)
+            );
     }
     return $headers;
 }
@@ -6455,11 +6420,6 @@ function _stattic_access_render_unlock_card(
 
 function _stattic_access_handle_unlock_post(array $serving, string $requestHost, string $privateRoot): never
 {
-    // Legacy seam: `/__` tabs loaded before `/__` became self-contained still
-    // POST `link` here. Remove once rolled out everywhere.
-    if (is_string($_POST['link'] ?? null) && trim($_POST['link']) !== '') {
-        _stattic_access_redeem_link_post($serving, $requestHost, $privateRoot);
-    }
     $host = _stattic_canonicalize_host($requestHost);
     $returnTo = _stattic_safe_return_path(
         is_string($_POST['return'] ?? null) ? (string) $_POST['return'] : '/'

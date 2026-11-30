@@ -958,12 +958,17 @@ test("control-plane mint and JWKS drive a real private runtime session", async (
 });
 
 test("a /__sf/redeem handoff signs the person in on this engine", async () => {
-  // The URL the control plane builds for a handoff path too long for an engine
-  // without short links, and an older control plane builds for every handoff.
-  const { oldEngineLongHandoffUrl } =
-    await import("../../apps/control-plane/src/compat/old-engine.ts");
+  // The URL the 1a4bc192f5 control plane builds for a box it has no release
+  // recorded for, or for a handoff path too long for an engine without short links.
+  const redeemUrl = (token: string, returnTo: string, silent = false) => {
+    const url = new URL("/__sf/redeem", `https://${HOST}`);
+    url.searchParams.set("sf_token", token);
+    url.searchParams.set("return", returnTo);
+    if (silent) url.searchParams.set("silent", "1");
+    return url;
+  };
   const token = await mintCallbackToken();
-  const legacy = oldEngineLongHandoffUrl({ host: HOST, token, returnTo: "/docs/" });
+  const legacy = redeemUrl(token, "/docs/");
   expect(legacy.pathname).toBe("/__sf/redeem");
   const callback = await get(runtime, HOST, `${legacy.pathname}${legacy.search}`);
   expect(callback.status).toBe(303);
@@ -974,7 +979,7 @@ test("a /__sf/redeem handoff signs the person in on this engine", async () => {
   expect((await get(runtime, HOST, "/docs/", { headers: { cookie } })).status).toBe(200);
 
   expect((await redeemHandoff(runtime, HOST, token, "/docs/")).status).toBe(404);
-  const silent = oldEngineLongHandoffUrl({ host: HOST, token, returnTo: "/docs/", silent: true });
+  const silent = redeemUrl(token, "/docs/", true);
   const bounced = await get(runtime, HOST, `${silent.pathname}${silent.search}`);
   expect(bounced.status).toBe(303);
   expect(bounced.headers.get("location")).toBe("/docs/");

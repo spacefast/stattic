@@ -726,27 +726,17 @@ check(
         && ($unclaimedProjection['grantIndex']['authorities'] ?? null) === [],
     'historical access projections retain existing lanes without browser-token exchange'
 );
-// Visitor-session keys. An overlay an older engine wrote carries no session
-// key: the box signs and verifies exactly as that engine did, under the
-// exchange credential, until its next route sync. Once the box has its own
-// key, a cookie signed the older way verifies nothing.
+// Visitor-session keys come from the box's own key alone: an overlay without
+// one holds no session.
 if (is_array($unclaimedProjection)) {
-    $legacyServing = ['space_id' => 'spc_unit_session', 'authorization' => $unclaimedProjection];
+    $keylessServing = ['space_id' => 'spc_unit_session', 'authorization' => $unclaimedProjection];
     $ownServing = [
         'space_id' => 'spc_unit_session',
         'authorization' => [...$unclaimedProjection, 'sessionKey' => str_repeat('ab', 32)],
     ];
     check(
-        _stattic_access_session_hmac_key($legacyServing, 'spacefast-access-session')
-            === hash_hmac('sha256', 'spacefast-access-session', str_repeat('x', 32)),
-        'an overlay without a session key derives the session key from the exchange credential, as older engines do'
-    );
-    $legacyCookie = _stattic_anonymous_session_encode($legacyServing, 'unit.test', ['anonymousId' => 'pg1_' . str_repeat('A', 43)]);
-    check(
-        is_string($legacyCookie)
-            && _stattic_anonymous_session_decode($legacyServing, 'unit.test', $legacyCookie) !== null
-            && _stattic_anonymous_session_decode($ownServing, 'unit.test', $legacyCookie) === null,
-        'a session signed under the exchange credential stops verifying once the box has its own key'
+        _stattic_access_session_hmac_key($keylessServing, 'spacefast-access-session') === null,
+        'an overlay without a session key holds no session'
     );
     $ownCookie = _stattic_anonymous_session_encode($ownServing, 'unit.test', ['anonymousId' => 'pg1_' . str_repeat('A', 43)]);
     check(
@@ -894,27 +884,14 @@ check(
     'runtime projection compilation rejects Grants beyond the hard ceiling'
 );
 
-// A Space that never republishes keeps the overlay its last publish wrote, so
-// this engine meets projections an older one compiled forever. Version 3 is
-// upgraded on read rather than denied: it predates the frameOrigin constraint,
-// so no Grant in it can carry one and the flag it lacks is false by
-// construction. The upgrade must decide identically to the current shape.
-$version3Projection = $publicProjection;
-$version3Projection['compiledVersion'] = 3;
-unset($version3Projection['grantIndex']['hasFrameLinks']);
-$upgraded = _stattic_authorization_projection_current($version3Projection);
+// Every route sync recompiles the overlay, so an older compiled shape is
+// refused rather than upgraded.
+$version4Projection = $publicProjection;
+$version4Projection['compiledVersion'] = 4;
+unset($version4Projection['grantIndex']['teamReference']);
 check(
-    !_stattic_authorization_projection_compiled($version3Projection)
-        && is_array($upgraded)
-        && $upgraded['grantIndex']['hasFrameLinks'] === false
-        && count(_stattic_grant_candidates($upgraded, [])) === 1,
-    'a projection compiled by the previous engine is upgraded on read, not denied'
-);
-$version2Projection = $version3Projection;
-$version2Projection['compiledVersion'] = 2;
-check(
-    _stattic_authorization_projection_current($version2Projection) === null,
-    'a projection older than the upgrade window stays refused'
+    _stattic_authorization_projection_current($version4Projection) === null,
+    'a projection compiled at an older version is refused'
 );
 
 // Team-shaped Grants: one Grant per team, never expanded per member. The epoch
@@ -1011,20 +988,6 @@ check(
     ]) === null,
     'a negative membership epoch is refused'
 );
-// Version 4 overlays predate team-shaped Grants, so their team reference is
-// null by construction. Upgrade on read like version 3.
-$version4Projection = $publicProjection;
-$version4Projection['compiledVersion'] = 4;
-unset($version4Projection['grantIndex']['teamReference']);
-$upgraded4 = _stattic_authorization_projection_current($version4Projection);
-check(
-    !_stattic_authorization_projection_compiled($version4Projection)
-        && is_array($upgraded4)
-        && $upgraded4['grantIndex']['teamReference'] === null
-        && _stattic_authorization_projection_compiled($upgraded4),
-    'version 4 compiled projections upgrade on read with a null team reference'
-);
-
 $nestedIndexGrant = $indexedGrant(0, ['kind' => 'public']);
 $nestedIndexGrant['resources'] = ['include' => ['/docs/**'], 'exclude' => ['/docs/index.html/index.html']];
 $legacyIndexProjection = _stattic_compile_authorization_projection($projectionEnvelope([$nestedIndexGrant]));
@@ -5054,7 +5017,7 @@ if (is_array($capProjection)) {
 
     // A session signed under the cap carries it in its signed claims, and the
     // claim version an older engine refuses.
-    $capServing = ['space_id' => 'spc_cap', 'authorization' => $capProjection];
+    $capServing = ['space_id' => 'spc_cap', 'authorization' => [...$capProjection, 'sessionKey' => str_repeat('cd', 32)]];
     $GLOBALS['SPACEFAST_PAGE_SERVING'] = $capServing;
     $now = time();
     $entry = static fn (string $reference, ?array $cap, ?string $origin = null): array => [
@@ -5208,7 +5171,7 @@ if (is_array($capProjection)) {
     try {
         check(is_array($capWithLinkProjection), 'real-authority: link+account projection compiles');
         if (is_array($capWithLinkProjection)) {
-            $linkServing = ['space_id' => 'spc_cap', 'authorization' => $capWithLinkProjection];
+            $linkServing = ['space_id' => 'spc_cap', 'authorization' => [...$capWithLinkProjection, 'sessionKey' => str_repeat('cd', 32)]];
             $GLOBALS['SPACEFAST_PAGE_SERVING'] = $linkServing;
             $linkClaims = [
                 'v' => 1,

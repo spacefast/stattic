@@ -38,6 +38,11 @@ function _stattic_spacefast_bar_config(array $serving, string $requestHost): ?ar
     if ($bar === null) {
         return null;
     }
+    $routeName = is_string($serving['route_name'] ?? null) ? $serving['route_name'] : '';
+    $isLiveHost = empty($serving['immutable']) && in_array($routeName, ['', 'production', 'live'], true);
+    if (($bar['previews_only'] ?? false) === true && $isLiveHost) {
+        return null;
+    }
     $public = _stattic_access_anonymous_admits($serving, _stattic_canonicalize_host($requestHost), '/');
     // A Space anyone may open keeps its overlay for anyone, unless the
     // control plane said this engine may offer the bar there too
@@ -115,6 +120,7 @@ function _stattic_spacefast_bar_projection(array $serving): ?array
         'frame' => $frame,
         'dashboard' => $dashboard,
         'public' => ($bar['public_spaces'] ?? false) === true,
+        'previews_only' => ($bar['previews_only'] ?? false) === true,
         'white_label' => ($bar['white_label'] ?? false) === true,
         'brand_name' => $brandName,
         'brand_logo' => $brandLogo,

@@ -67,6 +67,7 @@ const KNOWN_CONFIG_KEYS: &[&str] = &[
     "security",
     "sell",
     "space",
+    "spaceBar",
     "superpowers",
     // Control-plane-only system-space manifest. Recognized here so it is not
     // stripped as an unknown key, then passed through verbatim: the control
@@ -344,6 +345,19 @@ fn validate_config_shape(
     }
     for key in ["cleanUrls", "listing", "markdownNegotiation"] {
         validate_optional_bool(object, key, key, diagnostics);
+    }
+    if let Some(value) = object.get("spaceBar") {
+        let valid = value.is_boolean()
+            || value
+                .as_str()
+                .is_some_and(|mode| matches!(mode, "off" | "previews" | "everywhere"));
+        if !valid {
+            invalid(
+                diagnostics,
+                "spaceBar",
+                r#"a boolean or one of "off", "previews", "everywhere""#,
+            );
+        }
     }
     if let Some(values) = object.get("templates") {
         if !values.as_array().is_some_and(|values| {
@@ -1633,6 +1647,12 @@ pub fn public_json_schema() -> Value {
             "cleanUrls": { "type": "boolean" },
             "listing": { "type": "boolean" },
             "markdownNegotiation": { "type": "boolean" },
+            "spaceBar": {
+                "oneOf": [
+                    { "type": "boolean" },
+                    { "type": "string", "enum": ["off", "previews", "everywhere"] }
+                ]
+            },
             "meta": {
                 "type": "object",
                 "properties": {
@@ -1704,6 +1724,7 @@ export type SpaceConfig = {
   fallback?: string | { path: string; status: number };
   cleanUrls?: boolean;
   listing?: boolean;
+  spaceBar?: boolean | "off" | "previews" | "everywhere";
   meta?: { title?: string; description?: string; image?: string; favicon?: string };
   superpowers?: {
     enabled?: boolean;
@@ -2435,5 +2456,33 @@ mod tests {
             None
         );
         assert!(bad.iter().any(|item| item.path.as_deref() == Some("app")));
+    }
+
+    #[test]
+    fn space_bar_surface_and_boolean_values_are_accepted_and_invalid_values_fail_at_path() {
+        for raw in [
+            r#"{"spaceBar":false}"#,
+            r#"{"spaceBar":true}"#,
+            r#"{"spaceBar":"off"}"#,
+            r#"{"spaceBar":"previews"}"#,
+            r#"{"spaceBar":"everywhere"}"#,
+        ] {
+            let mut diagnostics = Vec::new();
+            let config = parse_config(raw, "sf.jsonc", &mut diagnostics);
+            assert_eq!(diagnostics, Vec::new(), "unexpected diagnostics for {raw}");
+            assert!(config
+                .as_ref()
+                .and_then(|value| value.get("spaceBar"))
+                .is_some());
+        }
+
+        let mut bad = Vec::new();
+        assert_eq!(
+            parse_config(r#"{"spaceBar":"never"}"#, "sf.jsonc", &mut bad),
+            None
+        );
+        assert!(bad
+            .iter()
+            .any(|item| item.path.as_deref() == Some("spaceBar")));
     }
 }

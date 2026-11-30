@@ -5527,6 +5527,38 @@ check(
     $invalidWlBar === null,
     'space-bar.php rejects non-https dashboard_url even on white-label bar config'
 );
+$previewsOnlyServing = [
+    'sdk' => [
+        'config' => [
+            'bar' => [
+                'frame_url' => 'https://access.spacefast.com/bar/spc_prev',
+                'dashboard_url' => 'https://my.spacefast.com/spaces/spc_prev',
+                'public_spaces' => true,
+                'previews_only' => true,
+            ],
+        ],
+    ],
+];
+check(
+    _stattic_spacefast_bar_config($previewsOnlyServing, 'app.space.fast') === null,
+    'space-bar.php hides previews_only bar on live hosts'
+);
+$previewsOnlyImmutable = _stattic_spacefast_bar_config(
+    [...$previewsOnlyServing, 'immutable' => true],
+    'ver-1--app.space.fast'
+);
+check(
+    is_array($previewsOnlyImmutable) && $previewsOnlyImmutable['previews_only'] === true,
+    'space-bar.php keeps previews_only bar on immutable preview hosts'
+);
+$previewsOnlyBranch = _stattic_spacefast_bar_config(
+    [...$previewsOnlyServing, 'immutable' => false, 'route_name' => 'branch-feat-ui'],
+    'br-feat-ui--app.space.fast'
+);
+check(
+    is_array($previewsOnlyBranch) && $previewsOnlyBranch['previews_only'] === true,
+    'space-bar.php keeps previews_only bar on branch preview hosts'
+);
 
 // --- identity app origins ------------------------------------------------------
 // Each identity plugin vouches only for its own REST namespace: SpacePress's

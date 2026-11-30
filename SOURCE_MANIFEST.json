@@ -1,7 +1,7 @@
 {
-  "revision": "3c26b51d7e06c31a306251dc5a6558cc5fef50f9",
-  "sourceHash": "89f82bd49388dc4c46e8a48941161884c35d40a3019c9022e5d7e608b8869d67",
-  "manifestSha256": "82718aa4692bb4f5447847c8268e6f58fe075d6cf285990a2509e2445d4e0b9d",
+  "revision": "6b08f9229c91438a8241cd0b8b59dd90b42b3654",
+  "sourceHash": "0f474df931c3f308ac538a51231292089dd1c69fd346f7ee13eba943623bfb1a",
+  "manifestSha256": "47d17539e41fc647f61c165e4565f411e8cbb40a7cc7f3a33e6f8a38e37cb911",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "52b85a69de282ea7005529e2c553a7ac4d37dc45518d5886ee5a6b418e32d9b7"
+      "sha256": "ef84b39a48f49e9ecb2002727160f6a6e899c1df931b2e3be333082ffa9c8fad"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "646fe43d09ebaaa360d367c7deb284a19400a0832cee6c864b1ff2a54f1ad04d"
+      "sha256": "4d010484962570755c077903ffdd52e62d2cb01b69cb8bf77a5bc3ac54f2d8d0"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -16357,7 +16357,7 @@
     },
     {
       "path": "crates/stattic-runtime-core/src/config/current.rs",
-      "sha256": "217840625f53385e547df277c5f1156e4a51296a6c72472af0748845d9663cc0"
+      "sha256": "056496aac6812b20c8b36e5632ed1673736279ca69800785ecc87a8ec4c5feeb"
     },
     {
       "path": "crates/stattic-runtime-core/src/config/diagnostics.rs",
@@ -16561,7 +16561,7 @@
     },
     {
       "path": "crates/stattic-runtime-core/src/transforms/effective.rs",
-      "sha256": "10d863aa9beae8565a88dec0e5678587493d2463fc4ac107902eeffddb1e1dad"
+      "sha256": "199808d17850fa8449a89a870efbab717e959391216fa33608fb871d1754d5f0"
     },
     {
       "path": "crates/stattic-runtime-core/src/transforms/html.rs",
@@ -30261,7 +30261,7 @@
     },
     {
       "path": "runtime/engine/runtime/space-bar.php",
-      "sha256": "66937fbc2b55d1cdbb8042d0a8f6d3c18f5e9320cfc80f02cc0dcb5fa94e8bea"
+      "sha256": "b73e5d79426714acc39b8d3975d481cc3153c1cd702961b78985a4d290257216"
     },
     {
       "path": "runtime/engine/runtime/space-client/sdk.js",
@@ -30529,7 +30529,7 @@
     },
     {
       "path": "runtime/engine/wordpress/components.json",
-      "sha256": "954b062719927be5624f4024eb1c7eed395c2ba22b85a71bff53306796e8b5c1"
+      "sha256": "6b797cf458ed1060d97fa6dbc66a2a53b0b03ebf77e4c901cdeb7f1787051c6f"
     },
     {
       "path": "runtime/engine/wordpress/content-admin-api.php",
@@ -31153,7 +31153,7 @@
     },
     {
       "path": "runtime/tests/unit.php",
-      "sha256": "79a6b4763426c30438ee3fee2e235eddd03bc54de9e995ba81a7a7e5d8f5057d"
+      "sha256": "0aa32a9e95493382081732bfef5b1c5dab94b22f3f09e92e4390b2d37d471aa4"
     },
     {
       "path": "runtime/tests/uploads.test.ts",

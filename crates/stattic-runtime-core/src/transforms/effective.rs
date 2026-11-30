@@ -14,6 +14,7 @@ const CONFIG_KEYS: &[&str] = &[
     "fallback",
     "cleanUrls",
     "listing",
+    "spaceBar",
     "meta",
     "superpowers",
     "templates",

@@ -2,7 +2,7 @@
   "format": "spacefast.wordpress-components",
   "version": 1,
   "platformRelease": "source-tree",
-  "digest": "sha256:69e6e539bcc784be946f3884638e8cb6f76fa3902ca78046434f86289395f706",
+  "digest": "sha256:694a20da9f0a37ad850f266f7393533d336275ba1e51c3d9455f5fe3fd3ac1fe",
   "components": [
     {
       "id": "spacefast-identity",
@@ -47,6 +47,7 @@
         "runtime.space-bar.v1",
         "runtime.space-bar-panels.v1",
         "runtime.space-bar-public.v1",
+        "runtime.space-bar-public-silent.v1",
         "runtime.share-gate-proof.v1",
         "runtime.space-identity.v1",
         "runtime.session-keys.v1",

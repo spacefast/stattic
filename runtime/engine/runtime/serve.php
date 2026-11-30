@@ -1254,15 +1254,12 @@ function _stattic_v4_send_entry(array $context, array $entry, string $requestPat
         $serving = is_array($context['serving']) ? $context['serving'] : [];
         $sdkTag = _stattic_static_page_sdk_tag($serving, $tagPreviewToken, (string) $blobSha);
         $stream = _stattic_v4_open_blob($absolutePath);
-        $head = stream_get_contents($stream, min($length, 65536));
+        $head = stream_get_contents($stream, min($length, STATTIC_HTML_STATIC_HEAD_BYTES));
         if (!is_string($head)) {
             fclose($stream);
             _stattic_render_runtime_invariant_error_lazy('file-missing', 'Runtime response blob could not be read.');
         }
         fclose($stream);
-        // A page with no `<head` or `<html` is a fragment (an htmx or Turbo
-        // partial, an include): it passes through unchanged, so a swap
-        // never runs the SDK again or breaks a table or select context.
         $normalized = _stattic_normalize_auto_share_image(
             $head,
             $status === 200
@@ -1273,7 +1270,7 @@ function _stattic_v4_send_entry(array $context, array $entry, string $requestPat
             (string) $context['version_id']
         );
         if ($sdkTag !== '') {
-            $normalized = _stattic_splice_head_markup($normalized, $sdkTag);
+            $normalized = _stattic_splice_sdk_tag($normalized, $sdkTag);
         }
         if ($normalized !== $head) {
             $normalizedHead = $normalized;

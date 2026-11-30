@@ -1,7 +1,7 @@
 {
-  "revision": "6b08f9229c91438a8241cd0b8b59dd90b42b3654",
-  "sourceHash": "0f474df931c3f308ac538a51231292089dd1c69fd346f7ee13eba943623bfb1a",
-  "manifestSha256": "47d17539e41fc647f61c165e4565f411e8cbb40a7cc7f3a33e6f8a38e37cb911",
+  "revision": "4588cfe528455532c36db6be564c3fcf07dea7bd",
+  "sourceHash": "ba82d31b6d445f562167c80a8edd5cd4923704b90651255f79b3e09cd461376d",
+  "manifestSha256": "324ba0c62d89cb11a9583bb3e62bba4862a99a078d1dce27ef9ef4497a86558d",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "ef84b39a48f49e9ecb2002727160f6a6e899c1df931b2e3be333082ffa9c8fad"
+      "sha256": "500f78553f0d8e439bc174c604eda14c1e94a99a7fcb95d6f2f9fc9fad92e721"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "4d010484962570755c077903ffdd52e62d2cb01b69cb8bf77a5bc3ac54f2d8d0"
+      "sha256": "ee44d7c95cf0f5a44d31b72ab86d611cd8a78d8a1a2ed352fc18ff539d6ebea1"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30253,7 +30253,7 @@
     },
     {
       "path": "runtime/engine/runtime/serve.php",
-      "sha256": "6199778c20c38eafd0f99e8b1c7b01039d8e87bf0874644599d15d7d07218c14"
+      "sha256": "8c8ea099ede1d74ed915a66fa5e1328bad75a0501a1ad380686b008403413010"
     },
     {
       "path": "runtime/engine/runtime/share-oauth.php",
@@ -30385,7 +30385,7 @@
     },
     {
       "path": "runtime/engine/shared/html-insert.php",
-      "sha256": "6996d0c7d6f91c91d11d8d4b2c76a27a19d9dda6cd66edd3dd8c2055c36edb2c"
+      "sha256": "f38762bb2b4b7e2244d98496b258c67158f84a3fbe646d524f89cdf7ea69c2f4"
     },
     {
       "path": "runtime/engine/shared/http.php",
@@ -31105,7 +31105,7 @@
     },
     {
       "path": "runtime/tests/spacefast-sdk.test.ts",
-      "sha256": "1a0e7b4bca5445c3cd14f0257ce29848abb4336d2327796d3d9d895e8af61c12"
+      "sha256": "6b5f9c2277b2e5d45c77fff76b332407c441b11bf04a770d5f463d00e134557e"
     },
     {
       "path": "runtime/tests/spacepress-bar.test.ts",
@@ -31153,7 +31153,7 @@
     },
     {
       "path": "runtime/tests/unit.php",
-      "sha256": "0aa32a9e95493382081732bfef5b1c5dab94b22f3f09e92e4390b2d37d471aa4"
+      "sha256": "a03e996614f91f0bdc7f2f5c1abc7bd316731022cfe3091776a7d1fe21030a0e"
     },
     {
       "path": "runtime/tests/uploads.test.ts",

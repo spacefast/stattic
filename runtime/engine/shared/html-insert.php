@@ -30,9 +30,9 @@ declare(strict_types=1);
 //   * The head snippets and the SDK tag go after the first `<head` start tag
 //     (or `<html` with no head) inside the first 16 KiB, never one inside
 //     `<template>`, `<svg>` or `<math>`, and bytes are held only until that
-//     is settled (D94). With neither, the response is a fragment: nothing is
-//     inserted, as on main, and the miss is journaled. Bytes are lexed once
-//     however the body is chunked.
+//     is settled (D94). When the document omits both tags, its leading HTML5
+//     doctype can still take the SDK. Fragments pass through unchanged.
+//     Bytes are lexed once however the body is chunked.
 //   * Past the head, bytes stream through and only a bounded partial token is
 //     held for the bodyStart and bodyEnd anchors. A token longer than 64 KiB
 //     ends that search: the rest is relayed as it is, and the SDK tag, when it
@@ -44,6 +44,7 @@ require_once __DIR__ . '/context.php';
 require_once __DIR__ . '/injection-plan.php';
 
 const STATTIC_HTML_INSERT_SCAN_LIMIT_BYTES = 16384;
+const STATTIC_HTML_STATIC_HEAD_BYTES = 65536;
 // What a stream may hold while one token is still open: an attribute list,
 // a comment, or the closing tag of a raw-text element.
 const STATTIC_HTML_INSERT_TOKEN_LIMIT_BYTES = 65536;
@@ -245,6 +246,17 @@ function _stattic_html_head_anchor(string $html, bool $final, int $limit, array 
         || $consumed >= $limit
         || strlen($html) >= $limit + STATTIC_HTML_INSERT_TOKEN_LIMIT_BYTES;
     return $settled ? ($head ?? $scan['root']) : false;
+}
+
+// A complete HTML document can omit html, head and body. Put the SDK just
+// after its doctype to preserve standards mode.
+function _stattic_html_doctype_end(string $html, int $limit): ?int
+{
+    // Only a BOM, HTML whitespace and comments can precede the doctype.
+    $doctype = '~\A (?:\xEF\xBB\xBF)?
+        (?: [\t\n\f\r ]++ | <!-- (?> -?> | .*? --!?> ) )*+
+        <!doctype [\t\n\f\r ]+ html [\t\n\f\r ]* > ~isx';
+    return preg_match($doctype, substr($html, 0, $limit), $match) === 1 ? strlen($match[0]) : null;
 }
 
 // The engine's SDK tag, or '' when the plan has `sdk-tag` off for the served
@@ -455,19 +467,18 @@ function _stattic_html_insert_withholds_validators(array $payload): bool
 const STATTIC_HTML_INSERT_WITHHELD_REQUEST_HEADERS = ['if-none-match', 'if-modified-since'];
 
 /**
- * Splices `$markup` in just past the head anchor of a buffered page, or
- * returns it unchanged. A page with neither `<head` nor `<html` in the window
- * is a fragment and keeps its bytes.
+ * Places the SDK in an explicit or implied document head on a static page.
  */
-function _stattic_splice_head_markup(string $html, string $markup): string
+function _stattic_splice_sdk_tag(string $html, string $sdk): string
 {
-    if ($markup === '') {
+    if ($sdk === '') {
         return $html;
     }
     // The static lane's head window is the compiler's 64 KiB, all of it held.
     $scan = [];
-    $at = _stattic_html_head_anchor($html, true, 65536, $scan);
-    return !is_int($at) ? $html : substr($html, 0, $at) . $markup . substr($html, $at);
+    $at = _stattic_html_head_anchor($html, true, STATTIC_HTML_STATIC_HEAD_BYTES, $scan)
+        ?? _stattic_html_doctype_end($html, STATTIC_HTML_STATIC_HEAD_BYTES);
+    return !is_int($at) ? $html : substr($html, 0, $at) . $sdk . substr($html, $at);
 }
 
 
@@ -550,18 +561,46 @@ function _stattic_html_insert_filter(array &$state, array &$payload, string $chu
     $state['held'] .= $chunk;
     if ($state['mode'] === 'head') {
         $held = $state['held'];
-        $anchor = _stattic_html_head_anchor($held, $final, STATTIC_HTML_INSERT_SCAN_LIMIT_BYTES, $state['scan']);
+        $anchor = $state['implicitAnchor'] ?? _stattic_html_head_anchor($held, $final, STATTIC_HTML_INSERT_SCAN_LIMIT_BYTES, $state['scan']);
         if ($anchor === false) {
             return '';
         }
         if ($anchor === null) {
-            // A fragment (an htmx or Turbo partial, even one with a <body>)
-            // keeps every byte, as on main: no SDK tag and no snippets, so a
-            // swap never runs either again.
-            _stattic_html_insert_journal_miss($state);
-            $state['held'] = '';
-            $state['mode'] = 'off';
-            return $held;
+            $anchor = _stattic_html_doctype_end($held, STATTIC_HTML_INSERT_SCAN_LIMIT_BYTES);
+            if ($anchor === null) {
+                _stattic_html_insert_journal_miss($state);
+            }
+            if ($anchor === null || $payload['sdk'] === '') {
+                $state['held'] = '';
+                $state['mode'] = 'off';
+                return $held;
+            }
+            // Save the fallback across writes, so the prologue is read once.
+            $state['implicitAnchor'] = $anchor;
+        }
+        if (isset($state['implicitAnchor'])) {
+            $sdk = $payload['sdk'];
+            $alreadyInserted = substr_compare($held, $sdk, $anchor, strlen($sdk)) === 0;
+            // A worker may relay a static page whose explicit head lies beyond
+            // the stream's normal probe. Test the same prefix as static serving
+            // once before placing an SDK at the doctype.
+            if (!$alreadyInserted && !$final && strlen($held) < STATTIC_HTML_STATIC_HEAD_BYTES) {
+                return '';
+            }
+            $lateAnchor = null;
+            if (!$alreadyInserted && strlen($held) > STATTIC_HTML_INSERT_SCAN_LIMIT_BYTES) {
+                $staticScan = [];
+                $prefix = substr($held, 0, STATTIC_HTML_STATIC_HEAD_BYTES);
+                $lateAnchor = _stattic_html_head_anchor($prefix, true, STATTIC_HTML_STATIC_HEAD_BYTES, $staticScan);
+            }
+            if ($alreadyInserted || $lateAnchor !== null) {
+                $state['held'] = '';
+                $state['mode'] = 'off';
+                return $held;
+            }
+            // Only the SDK can use an implied head. Customer snippets follow
+            // the same placement rules as the finalizer.
+            $payload = ['sdk' => $sdk, 'head' => '', 'bodyStart' => '', 'bodyEnd' => ''];
         }
         // Nothing has been emitted yet, so headers can still change. The
         // upstream's validators describe bytes this filter is about to change,

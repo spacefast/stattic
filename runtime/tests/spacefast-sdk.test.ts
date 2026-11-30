@@ -2635,7 +2635,14 @@ test("on a public Space the bar loads only behind the sign-in marker, and only a
   await deploy(runtime, {
     spaceId: "spc_open_bar",
     versionId: "ver_open_bar_1",
-    files: { "index.html": "<h1>Open</h1>\n" },
+    files: { "index.html": "<!doctype html><title>Open</title><h1>Open</h1>" },
+    serving: {
+      config: {
+        inject: {
+          bodyEnd: ['<script defer src="/__spacefast/sdk.js" data-spacefast-sdk="v1"></script>'],
+        },
+      },
+    },
     activate: {
       route_name: "production",
       config: await activate(true),
@@ -2680,8 +2687,22 @@ test("on a public Space the bar loads only behind the sign-in marker, and only a
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     return { body: sessionResponseSchema.parse(await response.json()), cookie, documentCookie };
   };
+  // Follow the SDK tag in the published document, including when its author
+  // left the html, head, and body tags implicit.
+  const document = await get(runtime, host, "/");
+  expect(document.status).toBe(200);
+  const sdkPaths: string[] = [];
+  await new HTMLRewriter()
+    .on("script[data-spacefast-sdk]", {
+      element(script) {
+        sdkPaths.push(script.getAttribute("src") ?? "");
+      },
+    })
+    .transform(document)
+    .text();
+  expect(sdkPaths).toEqual(["/__spacefast/sdk.js"]);
   const sdkFor = async (cookie?: string) => {
-    const response = await get(runtime, host, "/__spacefast/sdk.js", {
+    const response = await get(runtime, host, sdkPaths[0] ?? "", {
       headers: cookie ? { cookie } : {},
     });
     expect(response.status).toBe(200);

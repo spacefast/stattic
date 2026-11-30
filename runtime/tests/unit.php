@@ -4646,14 +4646,14 @@ $huge = '<html><body><!--' . str_repeat('x', STATTIC_HTML_INSERT_TOKEN_LIMIT_BYT
 $relayed = $streamThrough($huge, $bodyPayload + ['sdk' => $sdkTag]);
 check(str_ends_with($relayed, '</body></html>' . $sdkTag) && substr_count($relayed, $sdkTag) === 1, 'an oversized token still leaves the response with one engine SDK tag');
 $headProbe = '<!--<head>fake--><script>"<head>"</script><html><head data-value=">">';
-check(_stattic_splice_head_markup($headProbe, '<meta name="insert">') === $headProbe . '<meta name="insert">', 'head insertion skips comments, raw text, and quoted angle brackets');
+check(_stattic_splice_sdk_tag($headProbe, '<meta name="insert">') === $headProbe . '<meta name="insert">', 'head insertion skips comments, raw text, and quoted angle brackets');
 // One head anchor rule for the runtime and the finalizer: both suites read
 // these cases (crates/stattic-runtime-core/src/content/mod.rs reads them too).
 $anchorFixture = json_decode((string) file_get_contents(__DIR__ . '/fixtures/html-head-anchor.json'), true, 512, JSON_THROW_ON_ERROR);
 // The head filter over a whole stream written `$size` bytes at a time.
-$filterHead = static function (string $html, int $size, string $head = '<meta name="injected">'): array {
+$filterHead = static function (string $html, int $size, array $payload = ['head' => '<meta name="injected">']): array {
     $state = ['mode' => 'head', 'held' => '', 'lex' => [], 'scan' => [], 'journaled' => true];
-    $payload = ['head' => $head, 'bodyStart' => '', 'bodyEnd' => '', 'sdk' => ''];
+    $payload += ['head' => '', 'bodyStart' => '', 'bodyEnd' => '', 'sdk' => ''];
     $chunks = str_split($html, $size);
     $output = '';
     foreach ($chunks as $index => $chunk) {
@@ -4664,8 +4664,42 @@ $filterHead = static function (string $html, int $size, string $head = '<meta na
 foreach ($anchorFixture['cases'] as $case) {
     $source = $case['html'] ?? $case['before'] . $case['after'];
     $expected = isset($case['html']) ? $case['html'] : $case['before'] . '<meta name="injected">' . $case['after'];
-    check(_stattic_splice_head_markup($source, '<meta name="injected">') === $expected, "head anchor (static lane): {$case['name']}");
+    check(_stattic_splice_sdk_tag($source, '<meta name="injected">') === $expected, "head anchor (static lane): {$case['name']}");
     check($filterHead($source, 3)[0] === $expected, "head anchor (streamed in 3-byte writes): {$case['name']}");
+}
+// Only the SDK gets the implied head. Direct and worker-relayed responses
+// keep the author's bytes, with one tag even when both serving paths run.
+$implicitPage = '<title>Comments</title><h1>Comments</h1>';
+$implicitPayload = $bodyPayload + ['head' => '<script src="/customer.js"></script>', 'sdk' => $sdkTag];
+foreach (['<!doctype html>', "\xEF\xBB\xBF\n<!-- exported -->\t<!DoCtYpE\fHTML >"] as $prologue) {
+    $source = $prologue . $implicitPage;
+    $expected = $prologue . $sdkTag . $implicitPage;
+    check(_stattic_splice_sdk_tag($source, $sdkTag) === $expected, 'a static document with implied tags gets the SDK');
+    check($filterHead($source, 3, $implicitPayload)[0] === $expected, 'a streamed document with implied tags gets only the SDK');
+    check($filterHead($expected, 3, $implicitPayload)[0] === $expected, 'relaying this static document keeps one SDK');
+    check($filterHead($source, 3, ['head' => $implicitPayload['head']])[0] === $source, 'without an SDK an implied document keeps its bytes');
+}
+foreach (['<!-- <!doctype html> -->', '<template><!doctype html></template>', '<!doctype htmlish>'] as $prefix) {
+    $fragment = $prefix . '<p>Partial</p>';
+    check($filterHead($fragment, 3, $implicitPayload)[0] === $fragment, 'a fragment with doctype-like text keeps its bytes');
+}
+$splitAfterDoctype = str_repeat(' ', STATTIC_HTML_INSERT_SCAN_LIMIT_BYTES - strlen('<!doctype html>')) . '<!doctype html>' . $sdkTag . $implicitPage;
+check($filterHead($splitAfterDoctype, STATTIC_HTML_INSERT_SCAN_LIMIT_BYTES, $implicitPayload)[0] === $splitAfterDoctype, 'the SDK on a relayed page may start in the next chunk');
+// Static serving can place the SDK at an explicit head beyond the stream's
+// normal probe. Relaying that page must keep the static representation.
+$lateHead = '<!doctype html><!--' . str_repeat('x', STATTIC_HTML_INSERT_SCAN_LIMIT_BYTES) . '--><html><head></head>';
+$lateStatic = _stattic_splice_sdk_tag($lateHead, $sdkTag);
+check($lateStatic === str_replace('<head>', '<head>' . $sdkTag, $lateHead), 'the static lane finds the late head');
+foreach ([1024, strlen($lateStatic)] as $chunkSize) {
+    check($filterHead($lateStatic, $chunkSize, $implicitPayload)[0] === $lateStatic, 'a relayed late head keeps its one static SDK tag');
+}
+// Without any head, a long page still gets its SDK at the doctype on both lanes.
+foreach ([STATTIC_HTML_INSERT_SCAN_LIMIT_BYTES, STATTIC_HTML_STATIC_HEAD_BYTES] as $length) {
+    $longImplicit = '<!doctype html>' . $implicitPage . '<p>' . str_repeat('x', $length) . '</p>';
+    $longStatic = _stattic_splice_sdk_tag($longImplicit, $sdkTag);
+    check($longStatic === '<!doctype html>' . $sdkTag . substr($longImplicit, strlen('<!doctype html>')), 'a long static document with implied tags gets the SDK');
+    check($filterHead($longImplicit, 1024, $implicitPayload)[0] === $longStatic, 'a long streamed document with implied tags gets the SDK');
+    check($filterHead($longStatic, 1024, $implicitPayload)[0] === $longStatic, 'relaying a long static document keeps one SDK');
 }
 // A body trickled in small writes is lexed once, not once per write: the head
 // pass and the body pass each read a byte about once, so the bytes their

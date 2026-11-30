@@ -503,6 +503,9 @@ function _stattic_content_admin_landing(array $access): string
 {
     if (is_string($access['path'] ?? null)) {
         $path = $access['path'];
+        if ($path === '/wp-admin/new' || str_starts_with($path, '/wp-admin/new/')) {
+            return $path;
+        }
         return $path . (str_contains($path, '?') ? '&' : '?') . 'classic=1';
     }
     if ($access['surface'] === 'zero') {

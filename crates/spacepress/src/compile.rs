@@ -369,6 +369,26 @@ enum Resolved {
     Global(&'static str),
 }
 
+#[derive(Clone)]
+struct Refinement {
+    path: String,
+    yes: Option<Ty>,
+    no: Option<Ty>,
+}
+
+impl Refinement {
+    fn branches(path: String, mut yes: Ty, mut no: Ty, negate: bool) -> Self {
+        if negate {
+            std::mem::swap(&mut yes, &mut no);
+        }
+        Self {
+            path,
+            yes: Some(yes),
+            no: Some(no),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum DbMode {
     /// Full database reads/writes and host effects (hooks, actions, jobs, routes, pages).
@@ -3310,13 +3330,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
     // ---- narrowing ------------------------------------------------------------
 
     /// `x`, `!x`, `x === null`, `x != null`, `x && ...` narrow `x` in branches.
-    fn narrowing(&mut self, test: &Expr) -> Vec<(String, Ty, Ty)> {
+    fn narrowing(&mut self, test: &Expr) -> Vec<Refinement> {
         let mut out = Vec::new();
         self.collect_narrowing(test, false, &mut out);
         out
     }
 
-    fn collect_narrowing(&mut self, test: &Expr, negate: bool, out: &mut Vec<(String, Ty, Ty)>) {
+    fn collect_narrowing(&mut self, test: &Expr, negate: bool, out: &mut Vec<Refinement>) {
         match &test.kind {
             ExprKind::Call {
                 callee,
@@ -3329,20 +3349,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     && let Ty::Predicate(index, target) = *result
                     && let Some(ArrEl::Item(argument)) = args.get(index)
                     && let Some((path, original)) = self.path_ty(argument)
+                    // The guard tests the value its argument had when it was read. An argument that
+                    // writes the path (`isStr(x, (x = null))`) runs after that read, so no fact holds.
+                    && args.iter().all(|(ArrEl::Item(e) | ArrEl::Spread(e))| self.refinement_survives(e, &path))
                 {
                     let refined = *target;
-                    out.push(if negate {
-                        (path, original.clone(), refined)
-                    } else {
-                        (path, refined, original)
-                    });
+                    out.push(Refinement::branches(path, refined, original, negate));
                 }
             }
             ExprKind::Ident(_) | ExprKind::Member { .. } | ExprKind::Chain(_) => {
                 if let Some((n, t)) = self.path_ty(test) {
                     // A truthy value is neither nullish nor `false`.
                     let (yes, no) = (t.non_null().without_bool(false), t.clone());
-                    out.push(if negate { (n, no, yes) } else { (n, yes, no) });
+                    out.push(Refinement::branches(n, yes, no, negate));
                 }
             }
             ExprKind::Unary(UnOp::Not, inner) => self.collect_narrowing(inner, !negate, out),
@@ -3357,11 +3376,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     && !self.classes[&id].javascript
                 {
                     let instance = self.classes[&id].instance.clone();
-                    out.push(if negate {
-                        (path, original.clone(), instance)
-                    } else {
-                        (path, instance, original)
-                    });
+                    out.push(Refinement::branches(path, instance, original, negate));
                 }
             }
             // `"key" in x` keeps the object-union members that declare `key` (TypeScript's `in`
@@ -3374,11 +3389,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     // TypeScript narrows `unknown` to `object & Record<key, unknown>`; reads
                     // through it stay checked (`dataGet`), whatever object the value is.
                     let yes = Ty::Obj([(key.clone(), (Ty::Unknown, false))].into_iter().collect());
-                    out.push(if negate {
-                        (path, Ty::Unknown, yes)
-                    } else {
-                        (path, yes, Ty::Unknown)
-                    });
+                    out.push(Refinement::branches(path, yes, Ty::Unknown, negate));
                 } else if let ExprKind::Str(key) = &key.kind
                     && let Some((path, original)) = self.path_ty(object)
                     && let Ty::Union(items) = &original
@@ -3402,6 +3413,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                                 }
                                 None => miss.push(item.clone()),
                             },
+                            // A nullish operand throws before either branch (`"k" in x!`).
+                            Ty::Null | Ty::Undefined | Ty::Void => {}
                             other => {
                                 hit.push(other.clone());
                                 miss.push(other.clone());
@@ -3409,7 +3422,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         }
                     }
                     let (yes, no) = (Ty::union(hit), Ty::union(miss));
-                    out.push(if negate { (path, no, yes) } else { (path, yes, no) });
+                    out.push(Refinement::branches(path, yes, no, negate));
                 }
             }
             ExprKind::IsNullish(inner, negated) => {
@@ -3421,7 +3434,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     } else {
                         (t.non_null(), t.nullish())
                     };
-                    out.push((n, yes, no));
+                    out.push(Refinement::branches(n, yes, no, false));
                 }
             }
             ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), l, r) => {
@@ -3441,11 +3454,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 {
                     let hit = scalar_typeof_part(&original, &target, true);
                     let miss = scalar_typeof_part(&original, &target, false);
-                    out.push(if (*op == BinOp::Eq) != negate {
-                        (path, hit, miss)
-                    } else {
-                        (path, miss, hit)
-                    });
+                    out.push(Refinement::branches(path, hit, miss, (*op == BinOp::Ne) != negate));
                     return;
                 }
                 // `item.layout === "hero"` picks that member of a blocks item union.
@@ -3469,7 +3478,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     } else {
                         (Ty::union(miss), Ty::union(hit))
                     };
-                    out.push((n, yes, no));
+                    out.push(Refinement::branches(n, yes, no, false));
                     return;
                 }
                 // `user === false` and `user !== false` split a union on its boolean literal, as
@@ -3486,11 +3495,23 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 {
                     let hit = Ty::union(items.iter().filter(|item| item.bool_literal() == Some(value)).cloned());
                     let miss = t.without_bool(value);
-                    out.push(if (*op == BinOp::Eq) != negate {
-                        (n, hit, miss)
-                    } else {
-                        (n, miss, hit)
-                    });
+                    out.push(Refinement::branches(n, hit, miss, (*op == BinOp::Ne) != negate));
+                    return;
+                }
+                // `x === "editor"` and `x !== "editor"` narrow a string, string-literal union, or
+                // unknown value to the matched literal on one side and remove it on the other.
+                let str_lit = match (&l.kind, &r.kind) {
+                    (_, ExprKind::Str(value)) => Some((l, value.as_str())),
+                    (ExprKind::Str(value), _) => Some((r, value.as_str())),
+                    _ => None,
+                };
+                if let Some((subject, value)) = str_lit
+                    && let Some((n, t)) = self.path_ty(subject)
+                    && t.can_be_str_literal(value)
+                {
+                    let hit = t.str_literal_part(value);
+                    let miss = t.without_str(value);
+                    out.push(Refinement::branches(n, hit, miss, (*op == BinOp::Ne) != negate));
                     return;
                 }
                 let (subject, other) = match (&l.kind, &r.kind) {
@@ -3516,7 +3537,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     } else {
                         (remaining, target)
                     };
-                    out.push((n, yes, no));
+                    out.push(Refinement::branches(n, yes, no, false));
                 }
             }
             ExprKind::Logical(op @ (LogOp::And | LogOp::Or), l, r) if (*op == LogOp::And) != negate => {
@@ -3530,26 +3551,41 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 self.fx().scopes.pop();
                 let right = out.split_off(start + left.len());
                 out.truncate(start);
-                out.extend(
-                    left.into_iter()
-                        .filter(|(name, _, _)| self.refinement_survives(r, name)),
-                );
-                out.extend(right);
-                // Both operands hold only on the conjunction's true side or
-                // the disjunction's false side. Keep the other side conservative:
-                // the declared type, or for a member path (`input.q`, which has no
-                // declaration of its own) both sides together, the type it had.
-                for entry in &mut out[start..] {
-                    entry.2 = self
-                        .declared_path_ty(&entry.0)
-                        .unwrap_or_else(|| Ty::union([entry.1.clone(), entry.2.clone()]));
+                let mut left_by_path = HashMap::new();
+                let mut right_by_path = HashMap::new();
+                let mut order = Vec::new();
+                // A fact holds when its own operand finishes. Drop a left fact on a path the right
+                // operand can change, and a right fact on a path the left operand can change (it
+                // was computed with the left facts applied). An operand's own writes don't undo its
+                // fact: `isNamed(item)` still holds after the call, even if the call may write `item`.
+                for fact in left.into_iter().filter(|fact| self.refinement_survives(r, &fact.path)) {
+                    if !left_by_path.contains_key(&fact.path) {
+                        order.push(fact.path.clone());
+                    }
+                    left_by_path.insert(fact.path, (fact.yes, fact.no));
+                }
+                for fact in right.into_iter().filter(|fact| self.refinement_survives(l, &fact.path)) {
+                    if !left_by_path.contains_key(&fact.path) && !right_by_path.contains_key(&fact.path) {
+                        order.push(fact.path.clone());
+                    }
+                    right_by_path.insert(fact.path, (fact.yes, fact.no));
+                }
+                for path in order {
+                    let (left_yes, left_no) = left_by_path.remove(&path).unwrap_or_default();
+                    let (right_yes, right_no) = right_by_path.remove(&path).unwrap_or_default();
+                    // Both tests hold on the conjunction side. If one test supplies no fact on
+                    // the other side, keep the incoming type by leaving that side without an
+                    // override. In particular, the left test can skip an optional member read.
+                    let yes = right_yes.or(left_yes);
+                    let no = left_no.zip(right_no).map(|(left, right)| Ty::union([left, right]));
+                    out.push(Refinement { path, yes, no });
                 }
             }
             ExprKind::Logical(LogOp::And | LogOp::Or, _, _) => {
                 let start = out.len();
                 self.collect_narrowing(test, !negate, out);
-                for (_, yes, no) in &mut out[start..] {
-                    std::mem::swap(yes, no);
+                for fact in &mut out[start..] {
+                    std::mem::swap(&mut fact.yes, &mut fact.no);
                 }
             }
             _ => {}
@@ -3566,9 +3602,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
         !self.effects.changes_refinement(expression.span, local.binding, &view)
     }
 
-    /// `ctx.user` → ("ctx.user", its type) for paths rooted at a local.
-    fn path_ty(&mut self, e: &Expr) -> Option<(String, Ty)> {
+    /// `ctx.user` → ("ctx.user", its type) for paths rooted at a local. For `x!` it is the type of
+    /// `x` itself: the assertion doesn't remove `null` from the path, so neither may a branch.
+    fn path_ty(&mut self, mut e: &Expr) -> Option<(String, Ty)> {
         let path = self.path_of(e)?;
+        while let ExprKind::NonNull(inner) = &e.kind {
+            e = inner;
+        }
         let saved_tmp = self.fx().tmp;
         let t = self.expr(e).ok().map(|o| o.ty);
         self.fx().tmp = saved_tmp;
@@ -3599,17 +3639,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
         matches!(&e.kind, ExprKind::Ident(name) if self.scope_local(name).is_some_and(|local| local.native_object))
     }
 
-    /// The type a path had before any narrowing in the current branch stack (outermost entry).
-    fn declared_path_ty(&self, name: &str) -> Option<Ty> {
-        self.fx
-            .as_ref()?
-            .scopes
-            .iter()
-            .find_map(|s| s.get(name))
-            .or_else(|| self.scope_local(name))
-            .map(|l| l.ty.clone())
-    }
-
     /// A narrowed type recorded for a member path (`ctx.user` after `if (ctx.user)`).
     fn narrowed_path(&self, path: &str) -> Option<Ty> {
         self.fx
@@ -3627,9 +3656,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
             })
     }
 
-    fn apply_narrowing(&mut self, n: &[(String, Ty, Ty)], truthy: bool) {
-        for (name, yes, no) in n {
-            let t = if truthy { yes.clone() } else { no.clone() };
+    fn apply_narrowing(&mut self, facts: &[Refinement], truthy: bool) {
+        for Refinement { path: name, yes, no } in facts {
+            let Some(t) = (if truthy { yes } else { no }).clone() else {
+                continue;
+            };
             if name.contains('.') {
                 let mut parts = name.split('.');
                 let (binding, mut constraint) = match self.resolve(parts.next().unwrap(), Span::NONE) {
@@ -4466,7 +4497,22 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     return err(span, format!("can't treat {} as {}", v.ty.describe(), t.describe()));
                 }
                 if v.ty == Ty::Dynamic {
-                    return Ok(v);
+                    // Typed code narrows a JavaScript value to a primitive with a run-time check,
+                    // so `buf.toString("hex") as string` is a string from there on. A chained
+                    // assertion (`1n as unknown as number`) stays a checked JavaScript value.
+                    let primitive = match t {
+                        _ if matches!(x.kind, ExprKind::As(..)) => None,
+                        Ty::Str => Some("string"),
+                        Ty::Num => Some("number"),
+                        Ty::Bool => Some("boolean"),
+                        _ => None,
+                    };
+                    return Ok(match primitive {
+                        Some(kind) if !self.javascript_module(module) => {
+                            Out::atom(format!("\\SpacePress\\Js::dynamicAs({}, {})", v.php, php_str(kind)), t)
+                        }
+                        _ => v,
+                    });
                 }
                 Out { ty: t, ..v }
             }
@@ -4864,6 +4910,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Resolved::Global("Infinity") => Ok(Out::atom("INF", Ty::Num)),
             Resolved::Global("Math") => Ok(Out::atom("\\SpacePress\\Js::dynamicNamespace('Math')", Ty::Dynamic)),
             Resolved::Global("Boolean") => Ok(boolean_function()),
+            Resolved::Global("crypto") => Ok(self.web_crypto_value()),
+            Resolved::Global("CryptoKey") => Ok(self.web_crypto_key_constructor()),
             Resolved::Global("AbortSignal") if self.javascript_module(self.fx.as_ref().expect("fn").module) => Ok(
                 Out::atom("\\SpacePress\\Js::dynamicNamespace('AbortSignal')", Ty::Dynamic),
             ),
@@ -4874,6 +4922,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     Ty::Dynamic,
                 ))
             }
+            Resolved::Global("Buffer") => Ok(self.buffer_value()),
             Resolved::Global(g @ ("process" | "navigator")) => err_help(
                 span,
                 format!(
@@ -5054,11 +5103,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 format!("`{n}` can't be used as a value"),
                 format!("call it directly: `{n}(...)`"),
             ),
-            Value::Builtin(Builtin::NodeCrypto(_)) => err_help(
-                span,
-                format!("`{n}` from \"node:crypto\" can't be used as a value"),
-                "call it where it's used, e.g. `createHash(\"sha256\").update(text).digest(\"hex\")`",
-            ),
+            Value::Builtin(Builtin::NodeModule(module, export)) => Ok(self.node_value(*module, *export)),
             Value::Builtin(Builtin::Mail) => err_help(
                 span,
                 "`mail` can't be used as a value",
@@ -5142,9 +5187,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     name
                 };
                 let javascript = self.javascript_module(self.fx.as_ref().expect("fn").module);
-                let ty = match &b.ann {
-                    _ if javascript => Ty::Dynamic,
-                    Some((ann, module)) => self.resolve_runtime_ann(ann, *module)?,
+                let ty = match self.declared_type(b, javascript)? {
+                    Some(ty) => ty,
                     None => {
                         let keys = Ty::union(c.entries.iter().map(|(k, _)| widen_fresh_literals(&ty_of_data(k))));
                         let values = Ty::union(c.entries.iter().map(|(_, v)| widen_fresh_literals(&ty_of_data(v))));
@@ -5194,7 +5238,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Ok(Out::atom(format!("\\SpacePressApp\\{name}()"), Ty::Dynamic))
             }
             Value::Native(native) => {
-                if !self.javascript_module(self.fx.as_ref().expect("fn").module) {
+                if !self.javascript_module(self.fx.as_ref().expect("fn").module)
+                    && !crate::eval::TYPED_BINARY_GLOBALS.contains(&native.constructor)
+                {
                     return err_help(
                         span,
                         format!("`{n}` is {}, which typed code can't use yet", v.describe()),
@@ -5286,14 +5332,29 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 validate_captured_data(data, span, &mut HashSet::new())?;
                 let javascript = self.javascript_module(self.fx.as_ref().expect("fn").module);
-                let ty = match &b.ann {
-                    _ if javascript => Ty::Dynamic,
-                    Some((ann, module)) => self.resolve_runtime_ann(ann, *module)?,
+                let ty = match self.declared_type(b, javascript)? {
+                    Some(ty) => ty,
                     None => inferred_binding_type(&ty_of_data(data), member),
                 };
                 let ty = self.effects.captured_data_type(data, &ty);
                 Ok(Out::atom(self.captured_data(data)?, ty))
             }
+        }
+    }
+
+    /// A captured binding's declared type. An import carries the type its module declared; when
+    /// that type is one compiled code can't resolve (`React.CSSProperties`, `any`), the value's
+    /// own type stands in, as it did before imports carried types. A local declaration's type is
+    /// always resolved, so a bad one is an error.
+    fn declared_type(&mut self, b: &Binding, javascript: bool) -> Result<Option<Ty>> {
+        if javascript {
+            return Ok(Some(Ty::Dynamic));
+        }
+        let Some((ann, module)) = &b.ann else { return Ok(None) };
+        match self.resolve_runtime_ann(ann, *module) {
+            Ok(ty) => Ok(Some(ty)),
+            Err(_) if *module != self.fx.as_ref().expect("fn").module => Ok(None),
+            Err(e) => Err(e),
         }
     }
 
@@ -9816,9 +9877,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         let name = match &x.kind {
             ExprKind::Member { obj, prop, .. }
-                if crate::eval::HOST_OBJECTS.contains(&prop.as_str()) && global(self, obj) == Some("globalThis") =>
+                if (prop == "crypto" || crate::eval::HOST_OBJECTS.contains(&prop.as_str()))
+                    && global(self, obj) == Some("globalThis") =>
             {
                 return Ok(Some("object"));
+            }
+            ExprKind::Member { obj, prop, .. } if prop == "CryptoKey" && global(self, obj) == Some("globalThis") => {
+                return Ok(Some("function"));
             }
             ExprKind::Member {
                 obj, prop, prop_span, ..
@@ -9832,9 +9897,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 None => return Ok(None),
             },
         };
+        if name == "crypto" {
+            return Ok(Some("object"));
+        }
         if matches!(
             name,
-            "require" | "crypto" | "fetch" | "setTimeout" | "Promise" | "eval" | "Function"
+            "require" | "fetch" | "setTimeout" | "Promise" | "eval" | "Function"
         ) {
             return err_help(
                 x.span,
@@ -9963,7 +10031,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 format!("\\SpacePress\\Js::isFinite(\\SpacePress\\Js::toNumber({}))", v.php),
                 Ty::Bool,
             ),
-            ("process" | "navigator" | "crypto" | "Buffer", _) => {
+            ("Buffer", _) => {
+                return err_help(
+                    span,
+                    "`Buffer()` is deprecated in Node",
+                    "use `Buffer.from(value)` or `Buffer.alloc(size)`",
+                );
+            }
+            ("process" | "navigator" | "crypto", _) => {
                 return err_help(
                     span,
                     format!("`{g}` can't be called"),
@@ -14108,8 +14183,12 @@ mod host_secret_tests {
     #[test]
     fn host_secrets_match_the_runtime() {
         let php = include_str!("../runtime/SpacePress/Env.php");
-        let start = php.find("HOST_SECRETS = [").expect("Env::HOST_SECRETS");
-        let list = &php[start..start + php[start..].find("];").unwrap()];
+        let list = php
+            .split_once("const HOST_SECRETS")
+            .and_then(|(_, rest)| rest.split_once('='))
+            .and_then(|(_, rest)| rest.split_once(';'))
+            .expect("Env::HOST_SECRETS")
+            .0;
         let runtime: Vec<&str> = list.split('\'').skip(1).step_by(2).collect();
         assert_eq!(
             runtime, HOST_SECRETS,

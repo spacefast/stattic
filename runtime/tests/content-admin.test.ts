@@ -471,3 +471,32 @@ echo json_encode([
     role: "administrator",
   });
 });
+
+test("_stattic_content_admin_landing keeps SpacePress /wp-admin/new paths clean without classic=1", async () => {
+  const script = String.raw`
+require_once $argv[1];
+echo json_encode([
+  'spacepress_root' => _stattic_content_admin_landing(['surface' => 'wordpress', 'path' => '/wp-admin/new/']),
+  'spacepress_edit' => _stattic_content_admin_landing(['surface' => 'wordpress', 'path' => '/wp-admin/new/collections/posts/hello-world']),
+  'classic_edit' => _stattic_content_admin_landing(['surface' => 'wordpress', 'path' => '/wp-admin/post.php?post=12&action=edit']),
+  'classic_default' => _stattic_content_admin_landing(['surface' => 'wordpress']),
+]);
+`;
+  const proc = Bun.spawn(["php", "-r", script, modulePath], {
+    cwd: repoRoot,
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  expect(exitCode, stderr).toBe(0);
+  expect(JSON.parse(stdout)).toEqual({
+    spacepress_root: "/wp-admin/new/",
+    spacepress_edit: "/wp-admin/new/collections/posts/hello-world",
+    classic_edit: "/wp-admin/post.php?post=12&action=edit&classic=1",
+    classic_default: "/wp-admin/index.php?classic=1",
+  });
+});

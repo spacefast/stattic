@@ -32,6 +32,10 @@ pub const KINDS: &[(&str, &str)] = &[
     // PHP functions imported from "php/wordpress" (later "php/<slug>" or "php"), recorded as
     // `<source>:<function>`.
     ("php", "calls the PHP function"),
+    // `"use client"` modules the plugin's package ships, as `<package>/<path>@sha256-<hex>`.
+    // Browser code runs outside the compiler's capability checks, so each island, and each change
+    // to its code, is a lock entry the owner reviews.
+    ("browser", "ships the browser island"),
 ];
 
 pub const LOCK_PATH: &str = "sp/_generated/plugins.lock.json";
@@ -45,8 +49,11 @@ pub struct Plugin {
     pub root: PathBuf,
     pub package: String,
     pub version: String,
-    /// `sha256-<hex>` over every module the plugin's package reaches, by project-relative path.
+    /// `sha256-<hex>` over every module the plugin reaches, named by package.
     pub integrity: String,
+    legacy_integrity: Option<String>,
+    /// The `"use client"` modules the package reaches, as `<path>@<digest>`, each with its span.
+    pub islands: Vec<(String, Span)>,
 }
 
 /// A capability one compiled function of a plugin uses.
@@ -182,6 +189,8 @@ pub fn identify(program: &Program, name: &str, span: Span) -> Result<Plugin> {
         version: field("version"),
         root,
         integrity: String::new(),
+        legacy_integrity: None,
+        islands: Vec::new(),
     })
 }
 
@@ -246,30 +255,127 @@ pub fn isolate(program: &Program, plugins: &mut [Plugin]) -> Result<()> {
                 }
             }
         }
-        let mut files: Vec<(String, &Path)> = seen
+        let relative_name = |m: usize| {
+            let path = &program.modules[m].path;
+            path.strip_prefix(&project)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/")
+        };
+        let mut files: Vec<(String, usize)> = seen
             .iter()
             .map(|&m| {
-                let path = &program.modules[m].path;
-                (
-                    path.strip_prefix(&project)
-                        .unwrap_or(path)
-                        .to_string_lossy()
-                        .replace('\\', "/"),
-                    path.as_path(),
-                )
+                let name = package_path(program, &program.modules[m].path).unwrap_or_else(|| relative_name(m));
+                (name, m)
             })
             .collect();
         files.sort();
-        let mut hash = Sha256::new();
-        for (name, path) in files {
-            hash.update(name.as_bytes());
-            hash.update([0]);
-            hash.update(program.fs.read_to_string(path).unwrap_or_default().as_bytes());
+        // Each island by `<package>/<path in package>` and a hash of its browser code (the island and
+        // what it imports), so a package update that changes an approved island is a lock change
+        // too. Neither depends on where the package sits on disk: a linked or hoisted package
+        // resolves outside the project.
+        plugins[i].islands = files
+            .iter()
+            .filter(|(_, m)| program.modules[*m].use_client)
+            .map(|(name, m)| {
+                let module = &program.modules[*m];
+                let span = Span {
+                    file: module.file,
+                    start: 0,
+                    end: 0,
+                };
+                let path = package_path(program, &module.path).unwrap_or_else(|| name.clone());
+                (format!("{path}@{}", browser_digest(program, *m)), span)
+            })
+            .collect();
+        let hash_files = |files: Vec<(String, usize)>, legacy: bool| {
+            let mut hash = Sha256::new();
+            for (name, m) in files {
+                hash.update(name.as_bytes());
+                hash.update([0]);
+                let path = &program.modules[m].path;
+                if legacy {
+                    hash.update(program.fs.read_to_string(path).unwrap_or_default().as_bytes());
+                } else {
+                    hash.update(program.fs.read(path).unwrap_or_default());
+                }
+                hash.update([0]);
+            }
+            hash
+        };
+        // A prior compiler used paths relative to the project. Recognize that digest so
+        // upgrading the compiler alone can't reset an owner's narrowed grant.
+        if plugins[i].islands.is_empty() {
+            let mut legacy: Vec<_> = seen.iter().map(|&m| (relative_name(m), m)).collect();
+            legacy.sort();
+            plugins[i].legacy_integrity = Some(format!("sha256-{}", crate::hex(hash_files(legacy, true).finalize())));
+        }
+        let mut hash = hash_files(files, false);
+        // An island's browser code reaches files that aren't modules (a stylesheet's `@import`s,
+        // its `url()` assets): a change to one is a change to the package, not an owner's edit.
+        for (island, _) in &plugins[i].islands {
+            hash.update(island.as_bytes());
             hash.update([0]);
         }
         plugins[i].integrity = format!("sha256-{}", crate::hex(hash.finalize()));
     }
     Ok(())
+}
+
+/// `<package>/<path in package>` for a file in an installed package, named by its own manifest.
+pub(crate) fn package_path(program: &Program, path: &Path) -> Option<String> {
+    let root = package_root(program, path)?;
+    let name = program
+        .fs
+        .read_to_string(&root.join("package.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Json>(&s).ok())?
+        .get("name")?
+        .as_str()?
+        .to_string();
+    let rest = path.strip_prefix(&root).ok()?;
+    Some(format!("{name}/{}", rest.to_string_lossy().replace('\\', "/")))
+}
+
+/// `sha256-<hex>` over a `"use client"` module and every module it imports, each named as
+/// [`package_path`] names it (the file name alone otherwise). A stylesheet counts as its bundled
+/// output, so the files it `@import`s and the assets its `url()`s name count too.
+fn browser_digest(program: &Program, island: usize) -> String {
+    let mut reached = BTreeSet::from([island]);
+    let mut queue = vec![island];
+    while let Some(m) = queue.pop() {
+        for (spec, _) in import_spans(program, m) {
+            if let Some(&target) = program.resolved.get(&(m, spec))
+                && reached.insert(target)
+            {
+                queue.push(target);
+            }
+        }
+    }
+    let mut files: Vec<(String, usize)> = reached
+        .iter()
+        .map(|&m| {
+            let path = program.modules[m].path.as_path();
+            let name = package_path(program, path)
+                .unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            (name, m)
+        })
+        .collect();
+    files.sort();
+    let mut hash = Sha256::new();
+    for (name, m) in files {
+        hash.update(name.as_bytes());
+        hash.update([0]);
+        match program.assets.get(&m) {
+            Some(asset) => {
+                hash.update(&asset.bytes);
+                hash.update(asset.text.as_deref().unwrap_or_default().as_bytes());
+            }
+            None => hash.update(program.fs.read(&program.modules[m].path).unwrap_or_default()),
+        }
+        hash.update([0]);
+    }
+    format!("sha256-{}", crate::hex(hash.finalize()))
 }
 
 /// What the build decided about the plugins.
@@ -353,6 +459,21 @@ pub fn settle(
         Some(lock) => parse_lock(lock)?,
         None => BTreeMap::new(),
     };
+    // Islands are uses registration implies: granted like any other, never part of a handler's flow.
+    let uses: Vec<Use> = uses
+        .iter()
+        .cloned()
+        .chain(plugins.iter().enumerate().flat_map(|(plugin, p)| {
+            p.islands.iter().map(move |(path, span)| Use {
+                plugin,
+                function: String::new(),
+                kind: "browser",
+                value: path.clone(),
+                span: *span,
+            })
+        }))
+        .collect();
+    let uses = uses.as_slice();
     let mut entries = serde_json::Map::new();
     let mut changes = Vec::new();
     let mut report = Vec::new();
@@ -386,8 +507,9 @@ pub fn settle(
             }
             Some((integrity, granted)) => {
                 let excess = excess(granted);
+                let source_changed = *integrity != p.integrity && p.legacy_integrity.as_ref() != Some(integrity);
                 match excess {
-                    None if !frozen && *integrity != p.integrity => {
+                    None if !frozen && source_changed => {
                         changes.push(format!(
                             "plugin \"{}\" ({}@{}): new package source, grant unchanged",
                             p.name, p.package, p.version
@@ -395,7 +517,7 @@ pub fn settle(
                         ("locked", granted.clone())
                     }
                     None => ("locked", granted.clone()),
-                    Some(u) if frozen || *integrity == p.integrity => {
+                    Some(u) if frozen || !source_changed => {
                         let allowed: Vec<_> = granted[u.kind].iter().cloned().collect();
                         let only = if allowed.is_empty() {
                             format!("grants it no `{}`", u.kind)

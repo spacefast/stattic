@@ -4,35 +4,191 @@
 use crate::diag::Diag;
 use crate::diag::Span;
 
-/// A Node built-in module the compiler supplies itself. Nothing is loaded for it; its functions
-/// lower in compile/host.rs.
+/// A Node built-in module the compiler supplies itself. Nothing is loaded for it: an import is the
+/// runtime module object `SpacePress\Node\Module::get(<name>)`, reached through checked JavaScript
+/// dispatch in typed TypeScript and imported JavaScript alike (compile/host.rs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinModule {
-    /// `"node:crypto"` / `"crypto"`, lowered onto `SpacePress\Crypto`.
-    NodeCrypto,
+    Crypto,
+    Buffer,
+    Path,
+    QueryString,
+    StringDecoder,
+    Events,
+    Util,
+    Zlib,
 }
 
 impl BuiltinModule {
-    /// The functions the module exports in SpacePress code.
+    const ALL: [BuiltinModule; 8] = [
+        BuiltinModule::Crypto,
+        BuiltinModule::Buffer,
+        BuiltinModule::Path,
+        BuiltinModule::QueryString,
+        BuiltinModule::StringDecoder,
+        BuiltinModule::Events,
+        BuiltinModule::Util,
+        BuiltinModule::Zlib,
+    ];
+
+    /// The bare name, which is also the runtime module's name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            BuiltinModule::Crypto => "crypto",
+            BuiltinModule::Buffer => "buffer",
+            BuiltinModule::Path => "path",
+            BuiltinModule::QueryString => "querystring",
+            BuiltinModule::StringDecoder => "string_decoder",
+            BuiltinModule::Events => "events",
+            BuiltinModule::Util => "util",
+            BuiltinModule::Zlib => "zlib",
+        }
+    }
+
+    pub const fn specifier(self) -> &'static str {
+        match self {
+            BuiltinModule::Crypto => "node:crypto",
+            BuiltinModule::Buffer => "node:buffer",
+            BuiltinModule::Path => "node:path",
+            BuiltinModule::QueryString => "node:querystring",
+            BuiltinModule::StringDecoder => "node:string_decoder",
+            BuiltinModule::Events => "node:events",
+            BuiltinModule::Util => "node:util",
+            BuiltinModule::Zlib => "node:zlib",
+        }
+    }
+
+    /// The exports SpacePress code may import. A module with none isn't available yet.
     pub const fn exports(self) -> &'static [&'static str] {
         match self {
-            BuiltinModule::NodeCrypto => &[
+            BuiltinModule::Crypto => &[
                 "createHash",
                 "createHmac",
                 "randomBytes",
                 "randomUUID",
                 "timingSafeEqual",
+                "hash",
+                "randomInt",
+                "randomFillSync",
+                "getRandomValues",
+                "pbkdf2Sync",
+                "pbkdf2",
+                "hkdfSync",
+                "hkdf",
+                "getHashes",
+                "getCiphers",
+                "constants",
+                "generateKeyPairSync",
+                "generateKeyPair",
+                "createPrivateKey",
+                "createPublicKey",
+                "createSecretKey",
+                "KeyObject",
+                "createSign",
+                "createVerify",
+                "sign",
+                "verify",
+                "publicEncrypt",
+                "privateDecrypt",
+                "privateEncrypt",
+                "publicDecrypt",
+                "createCipheriv",
+                "createDecipheriv",
+                "webcrypto",
+                "subtle",
+            ],
+            BuiltinModule::Buffer => &["Buffer", "constants", "kMaxLength", "atob", "btoa"],
+            BuiltinModule::Path => &[
+                "join",
+                "resolve",
+                "normalize",
+                "relative",
+                "dirname",
+                "basename",
+                "extname",
+                "isAbsolute",
+                "parse",
+                "format",
+                "sep",
+                "delimiter",
+                "posix",
+                "toNamespacedPath",
+            ],
+            BuiltinModule::QueryString => &["parse", "decode", "stringify", "encode", "escape", "unescape"],
+            BuiltinModule::StringDecoder => &["StringDecoder"],
+            BuiltinModule::Events => &["EventEmitter", "once"],
+            BuiltinModule::Util => &[
+                "format",
+                "inspect",
+                "promisify",
+                "callbackify",
+                "inherits",
+                "deprecate",
+                "types",
+                "isDeepStrictEqual",
+                "TextEncoder",
+                "TextDecoder",
+            ],
+            BuiltinModule::Zlib => &[
+                "gzipSync",
+                "gunzipSync",
+                "deflateSync",
+                "inflateSync",
+                "deflateRawSync",
+                "inflateRawSync",
+                "unzipSync",
+                "gzip",
+                "gunzip",
+                "deflate",
+                "inflate",
+                "deflateRaw",
+                "inflateRaw",
+                "unzip",
+                "constants",
             ],
         }
     }
+
+    /// `name` among the exports, or a located refusal naming the closest one.
+    pub fn export(self, name: &str, span: Span) -> Result<&'static str, Diag> {
+        let exports = self.exports();
+        if let Some(f) = exports.iter().find(|f| **f == name) {
+            return Ok(f);
+        }
+        if self == BuiltinModule::Path && name == "win32" {
+            return Err(
+                Diag::new(span, "`node:path.win32` is unavailable: SpacePress runs on Linux")
+                    .help("use the POSIX methods of node:path"),
+            );
+        }
+        if self == BuiltinModule::Zlib && (name.starts_with("create") || name.to_lowercase().contains("brotli")) {
+            return Err(
+                Diag::new(span, format!("`node:zlib.{name}` is unavailable in SpacePress code"))
+                    .help("use gzipSync, gunzipSync, deflateSync or inflateSync"),
+            );
+        }
+        let d = Diag::new(
+            span,
+            format!("\"{}\" has no `{name}` in SpacePress code", self.specifier()),
+        );
+        Err(match crate::diag::suggest(name, exports.iter().copied()) {
+            Some(s) => d.help(format!("did you mean `{s}`?")),
+            None => d.help(format!(
+                "SpacePress compiles {} from {} to PHP",
+                exports.join(", "),
+                self.specifier()
+            )),
+        })
+    }
 }
 
-/// The one lookup for Node built-in modules, shared by `import ... from` and `require(...)`.
+/// The one lookup for Node built-in modules, shared by `import ... from` and `require(...)`:
+/// `node:x` or the bare `x`, as Node resolves a core module before any package.
 pub fn module(spec: &str) -> Option<BuiltinModule> {
-    match spec {
-        "node:crypto" | "crypto" => Some(BuiltinModule::NodeCrypto),
-        _ => None,
-    }
+    let name = spec.strip_prefix("node:").unwrap_or(spec);
+    BuiltinModule::ALL
+        .into_iter()
+        .find(|m| m.name() == name && !m.exports().is_empty())
 }
 
 #[derive(Clone, Copy)]
@@ -808,16 +964,16 @@ mod tests {
     #[test]
     fn runtime_contract_is_current() {
         let mut php = String::from(
-            "<?php\n\ndeclare(strict_types=1);\n\nnamespace SpacePress;\n\n// Generated from src/builtins.rs; UPDATE_BUILTINS=1 cargo test --lib builtins::tests\nfinal class Builtins\n{\n",
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace SpacePress;\n\n// Generated from src/builtins.rs; UPDATE_BUILTINS=1 cargo test --lib builtins::tests\nfinal class Builtins {\n\n",
         );
         let quoted: Vec<String> = ERROR_CONSTRUCTORS.iter().map(|name| format!("'{name}'")).collect();
         writeln!(
             php,
-            "    /** The built-in Error constructors (src/builtins.rs ERROR_CONSTRUCTORS). */\n    public const ERROR_CONSTRUCTORS = [{}];\n",
+            "\t/** The built-in Error constructors (src/builtins.rs ERROR_CONSTRUCTORS). */\n\tpublic const ERROR_CONSTRUCTORS = [{}];\n",
             quoted.join(", ")
         )
         .unwrap();
-        php.push_str("    private const ARITIES = [\n");
+        php.push_str("\tprivate const ARITIES = [\n");
         let mut keys = std::collections::HashSet::new();
         for (surface, names, c) in CONTRACTS {
             assert!(!c.overload.is_empty());
@@ -835,10 +991,11 @@ mod tests {
                         }
                     )
                 });
-                writeln!(php, "        '{key}' => {bounds},").unwrap();
+                writeln!(php, "\t\t'{key}' => {bounds},").unwrap();
             }
         }
-        php.push_str("    ];\n\n    public static function has(string $surface, string $name): bool\n    {\n        $key = $surface . '.' . $name;\n        if (!array_key_exists($key, self::ARITIES)) { return false; }\n        if (self::ARITIES[$key] === null) { throw new JsError('Unsupported built-in ' . $key, 'TypeError'); }\n        return true;\n    }\n\n    public static function check(string $surface, string $name, int $count): void\n    {\n        $key = $surface . '.' . $name;\n        if (!array_key_exists($key, self::ARITIES)) { return; }\n        $arity = self::ARITIES[$key];\n        if ($arity === null || $count < $arity[0] || $count > $arity[1]) {\n            throw new JsError('Unsupported overload of ' . $key . ' (' . $count . ' arguments)', 'TypeError');\n        }\n    }\n}\n");
+        php.push_str("\t];\n\n\tpublic static function has(string $surface, string $name): bool {\n\t\t$key = $surface . '.' . $name;\n\t\tif (!array_key_exists($key, self::ARITIES)) {\n\t\t\treturn false;\n\t\t}\n\t\tif (null === self::ARITIES[$key]) {\n\t\t\tthrow new JsError('Unsupported built-in ' . $key, 'TypeError');\n\t\t}\n\t\treturn true;\n\t}\n\n\tpublic static function check(string $surface, string $name, int $count): void {\n\t\t$key = $surface . '.' . $name;\n\t\tif (!array_key_exists($key, self::ARITIES)) {\n\t\t\treturn;\n\t\t}\n\t\t$arity = self::ARITIES[$key];\n\t\tif (null === $arity || $count < $arity[0] || $count > $arity[1]) {\n\t\t\tthrow new JsError('Unsupported overload of ' . $key . ' (' . $count . ' arguments)', 'TypeError');\n\t\t}\n\t}\n}\n");
+        let php = crate::php_layout::format(&php);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/SpacePress/Builtins.php");
         if std::env::var_os("UPDATE_BUILTINS").is_some() {
             std::fs::write(&path, &php).unwrap();

@@ -489,10 +489,16 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
       await accountOf(fixture.docs.spaceId, current),
     );
     // Today's Comments overlay, with the bar as its only way in: no orb. The
-    // button opens the comments list, as the rail's Sidebar button would.
-    // That a comment can then be started is bar-comments.test.ts's.
+    // button reveals pins on the page with a docked tool strip; its Sidebar
+    // button opens the Comments drawer. That a comment can then be started is
+    // bar-comments.test.ts's.
     await expectUi(page.locator("spacefast-collab .sf-pins-host")).toHaveCount(1);
     expect(await page.locator("spacefast-collab .sf-orb").count()).toBe(0);
+    await expectUi(page.locator("spacefast-collab .sf-bar-dock")).toBeVisible();
+    await page
+      .locator("spacefast-collab .sf-bar-dock")
+      .getByRole("button", { name: "Sidebar" })
+      .click();
     await expectUi(
       page.locator("spacefast-collab .sf-sidebar .sf-tab[aria-selected='true']"),
     ).toHaveText("Comments");

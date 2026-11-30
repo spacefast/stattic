@@ -109,6 +109,7 @@ function spacefast_tp_install(): void
     add_filter('user_has_cap', 'spacefast_tp_installation_ceiling', PHP_INT_MAX, 4);
     add_action('wp_abilities_api_categories_init', 'spacefast_tp_register_ability_category');
     add_action('wp_abilities_api_init', 'spacefast_tp_register_abilities');
+    add_action('rest_api_init', 'spacefast_sp_register_bar_rest_route');
 }
 
 /**
@@ -489,4 +490,308 @@ function spacefast_tp_realtime_named(string $compiledRoot): bool
         if (!is_string($config[$field] ?? null) || $config[$field] === '') return false;
     }
     return true;
+}
+
+/** Register the Space bar's authenticated SpacePress navigation & current-page context route. */
+function spacefast_sp_register_bar_rest_route(): void
+{
+    if (!function_exists('register_rest_route')) return;
+    if (!class_exists('\SpacePress\Wp\Runtime') || \SpacePress\Wp\Runtime::plugin() === null) return;
+    register_rest_route('spacefast/v1', '/spacepress/bar', [
+        'methods' => 'GET',
+        'permission_callback' => 'spacefast_sp_bar_can_access',
+        'callback' => 'spacefast_sp_bar_rest_callback',
+        'args' => [
+            'path' => [
+                'type' => 'string',
+                'default' => '/',
+            ],
+        ],
+    ]);
+}
+
+/** Only signed-in users who can manage or edit content see SpacePress navigation in the Space bar. */
+function spacefast_sp_bar_can_access(): bool
+{
+    if (!function_exists('is_user_logged_in') || !is_user_logged_in()) return false;
+    if (class_exists('\SpacePress\Wp\CoreAccess') && \SpacePress\Wp\CoreAccess::viewer() === null) return false;
+    return function_exists('current_user_can') && (
+        current_user_can('edit_posts')
+        || current_user_can('edit_pages')
+        || current_user_can('manage_options')
+    );
+}
+
+function spacefast_sp_bar_normalize_path(mixed $raw): string
+{
+    if (!is_string($raw) || $raw === '') return '/';
+    $path = wp_parse_url($raw, PHP_URL_PATH);
+    if (!is_string($path) || $path === '' || $path[0] !== '/') return '/';
+    return $path;
+}
+
+function spacefast_sp_bar_singular_label(string $name, array $collection, mixed $postTypeObj = null): string
+{
+    $explicit = trim((string) ($collection['singularLabel'] ?? ''));
+    if ($explicit !== '') return $explicit;
+    if (is_object($postTypeObj) && is_object($postTypeObj->labels ?? null)) {
+        $wpSingular = trim((string) ($postTypeObj->labels->singular_name ?? ''));
+        if ($wpSingular !== '' && $wpSingular !== trim((string) ($collection['label'] ?? ''))) {
+            return $wpSingular;
+        }
+    }
+    $label = trim((string) ($collection['label'] ?? $name));
+    if ($label === '') return 'Item';
+    if (strlen($label) > 3 && str_ends_with($label, 'ies')) return substr($label, 0, -3) . 'y';
+    if (strlen($label) > 2 && str_ends_with($label, 's') && !str_ends_with($label, 'ss')) return substr($label, 0, -1);
+    return $label;
+}
+
+function spacefast_sp_bar_resolve_current(object $plugin, string $path): ?array
+{
+    $postId = 0;
+    if (function_exists('url_to_postid') && function_exists('home_url')) {
+        $postId = (int) url_to_postid(home_url($path));
+    }
+    if ($postId < 1 && $path === '/' && function_exists('get_option') && get_option('show_on_front') === 'page') {
+        $postId = (int) get_option('page_on_front');
+    }
+    if ($postId < 1 && method_exists($plugin->schema, 'app')) {
+        $app = $plugin->schema->app();
+        $trimmed = $path === '/' ? '/' : rtrim($path, '/');
+        if (is_array($app) && is_array($app['routes'] ?? null)) {
+            $routePages = class_exists('\SpacePress\Wp\RoutePages') ? \SpacePress\Wp\RoutePages::instance()?->pages() : null;
+            foreach ($app['routes'] as $route) {
+                if (!is_array($route) || !is_string($route['pattern'] ?? null) || !is_string($route['id'] ?? null)) continue;
+                $pattern = $route['pattern'] === '/' ? '/' : rtrim($route['pattern'], '/');
+                if ($pattern !== $trimmed) continue;
+                $candidateId = is_array($routePages) ? (int) ($routePages[$route['id']] ?? 0) : 0;
+                if ($candidateId < 1 && class_exists('\SpacePress\Wp\ContentPages')) {
+                    $candidateId = (int) (\SpacePress\Wp\ContentPages::pageId($route['id']) ?? 0);
+                }
+                if ($candidateId > 0) {
+                    $postId = $candidateId;
+                    break;
+                }
+            }
+        }
+    }
+    if ($postId < 1 || !function_exists('get_post')) return null;
+    $post = get_post($postId);
+    if (!$post instanceof WP_Post) return null;
+    if (
+        !function_exists('current_user_can')
+        || !current_user_can('edit_post', $post->ID)
+        || !current_user_can('read_post', $post->ID)
+    ) {
+        return null;
+    }
+
+    $postTypeObj = function_exists('get_post_type_object') ? get_post_type_object($post->post_type) : null;
+    foreach ($plugin->schema->collections() as $colName => $col) {
+        if (!is_array($col) || !empty($col['auth']) || !empty($col['ui']['hidden'])) continue;
+        if (($col['wp']['postType'] ?? null) !== $post->post_type) continue;
+        $singular = spacefast_sp_bar_singular_label((string) $colName, $col, $postTypeObj);
+        $editPath = is_string($post->post_name) && $post->post_name !== ''
+            ? '/wp-admin/new/collections/' . rawurlencode((string) $colName) . '/' . rawurlencode($post->post_name)
+            : '/wp-admin/new/types/' . rawurlencode($post->post_type) . '/edit/' . $post->ID;
+        return [
+            'label' => 'Edit ' . $singular,
+            'title' => trim((string) $post->post_title),
+            'path' => $editPath,
+            'kind' => 'collection',
+        ];
+    }
+
+    if (is_object($postTypeObj) && !empty($postTypeObj->show_ui)) {
+        $singular = trim((string) ($postTypeObj->labels->singular_name ?? $postTypeObj->labels->name ?? 'Item')) ?: 'Item';
+        return [
+            'label' => 'Edit ' . $singular,
+            'title' => trim((string) $post->post_title),
+            'path' => '/wp-admin/new/types/' . rawurlencode($post->post_type) . '/edit/' . $post->ID,
+            'kind' => 'post',
+        ];
+    }
+    return null;
+}
+
+/** Build the SpacePress navigation and contextual edit payload for the Space bar. */
+function spacefast_sp_bar_payload(object $plugin, string $rawPath = '/'): array
+{
+    $path = spacefast_sp_bar_normalize_path($rawPath);
+    $viewer = class_exists('\SpacePress\Wp\CoreAccess') ? \SpacePress\Wp\CoreAccess::viewer() : null;
+    $hasAccess = class_exists('\SpacePress\Access') && $viewer !== null;
+    $collections = is_array($plugin->schema->collections()) ? $plugin->schema->collections() : [];
+    $globals = is_array($plugin->schema->globals()) ? $plugin->schema->globals() : [];
+    $frontendEnabled = !method_exists($plugin->schema, 'frontend') || $plugin->schema->frontend() !== false;
+
+    $contentItems = [];
+    $commerceItems = [];
+    $dataItems = [];
+    $createItems = [];
+    $ownedPostTypes = ['attachment' => true];
+    $mediaRelevant = false;
+
+    foreach ($collections as $name => $collection) {
+        if (!is_array($collection)) continue;
+        $postType = is_string($collection['wp']['postType'] ?? null) ? $collection['wp']['postType'] : null;
+        if ($postType !== null) {
+            $ownedPostTypes[$postType] = true;
+            $mediaRelevant = true;
+        }
+        foreach ((array) ($collection['columns'] ?? []) as $col) {
+            if (in_array($col['type'] ?? '', ['media', 'mediaList'], true)) $mediaRelevant = true;
+        }
+        if (!empty($collection['ui']['hidden']) || !empty($collection['auth'])) continue;
+        if ($hasAccess) {
+            $rules = \SpacePress\Access::collectionRules($collection);
+            $readRule = $rules['read'] ?? null;
+            if ($readRule !== null && !isset($readRule['fn']) && \SpacePress\Access::evaluate($readRule, $viewer, 'read') === false) {
+                continue;
+            }
+            $createRule = $rules['create'] ?? null;
+            $canCreate = $createRule === null || isset($createRule['fn']) || \SpacePress\Access::evaluate($createRule, $viewer, 'create') !== false;
+        } else {
+            $canCreate = true;
+        }
+
+        $label = trim((string) ($collection['label'] ?? $name)) ?: (string) $name;
+        $colPath = '/wp-admin/new/collections/' . rawurlencode((string) $name);
+        $isCommerce = !empty($collection['commerce']);
+        if ($isCommerce) {
+            $commerceItems[] = ['label' => $label, 'path' => $colPath, 'icon' => 'store'];
+        } elseif ($postType !== null) {
+            $contentItems[] = ['label' => $label, 'path' => $colPath, 'icon' => 'post'];
+        } else {
+            $dataItems[] = ['label' => $label, 'path' => $colPath, 'icon' => 'table'];
+        }
+        if ($canCreate && !$isCommerce && count($createItems) < 5) {
+            $ptObj = $postType !== null && function_exists('get_post_type_object') ? get_post_type_object($postType) : null;
+            $createItems[] = [
+                'label' => spacefast_sp_bar_singular_label((string) $name, $collection, $ptObj),
+                'path' => $colPath . '/-/new',
+            ];
+        }
+    }
+
+    $pagesRelevant = false;
+    if (function_exists('sp_admin_pages_relevant')) {
+        $pagesRelevant = (bool) sp_admin_pages_relevant();
+    } else {
+        $app = method_exists($plugin->schema, 'app') ? $plugin->schema->app() : null;
+        if ($app === null) {
+            $pagesRelevant = true;
+        } else {
+            foreach ((array) ($app['routes'] ?? []) as $route) {
+                if (!empty($route['contentPage']) || str_ends_with((string) ($route['page'] ?? ''), '.md')) {
+                    $pagesRelevant = true;
+                    break;
+                }
+            }
+        }
+        if (!$pagesRelevant && function_exists('wp_count_posts')) {
+            $counts = wp_count_posts('page');
+            if (is_object($counts)) {
+                foreach (['publish', 'draft', 'future', 'pending', 'private'] as $status) {
+                    if (!empty($counts->$status)) {
+                        $pagesRelevant = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if ($pagesRelevant) $mediaRelevant = true;
+
+    if (function_exists('get_post_types')) {
+        $nativeTypes = get_post_types(['show_ui' => true, 'show_in_menu' => true, 'show_in_rest' => true], 'objects');
+        foreach ($nativeTypes as $pt) {
+            if (!is_object($pt) || !is_string($pt->name ?? null) || isset($ownedPostTypes[$pt->name])) continue;
+            if ($pt->name === 'page' && !$pagesRelevant) continue;
+            $editCap = is_object($pt->cap ?? null) ? (string) ($pt->cap->edit_posts ?? 'edit_posts') : 'edit_posts';
+            if (function_exists('current_user_can') && !current_user_can($editCap)) continue;
+            $label = trim((string) ($pt->labels->name ?? $pt->name)) ?: $pt->name;
+            $contentItems[] = [
+                'label' => $label,
+                'path' => '/wp-admin/new/types/' . rawurlencode($pt->name) . '/list',
+                'icon' => $pt->name === 'page' ? 'page' : 'post',
+            ];
+            $createCap = is_object($pt->cap ?? null) ? (string) ($pt->cap->create_posts ?? $editCap) : $editCap;
+            if (count($createItems) < 5 && (!function_exists('current_user_can') || current_user_can($createCap))) {
+                $singular = trim((string) ($pt->labels->singular_name ?? $label)) ?: $label;
+                $createItems[] = [
+                    'label' => $singular,
+                    'path' => '/wp-admin/new/types/' . rawurlencode($pt->name) . '/new',
+                ];
+            }
+        }
+    }
+
+    if (!$mediaRelevant && function_exists('wp_count_posts')) {
+        $attCounts = wp_count_posts('attachment');
+        if (is_object($attCounts) && !empty($attCounts->inherit)) $mediaRelevant = true;
+    }
+    if ($mediaRelevant && (!function_exists('current_user_can') || current_user_can('upload_files'))) {
+        $contentItems[] = ['label' => 'Media', 'path' => '/wp-admin/new/media', 'icon' => 'media'];
+    }
+
+    $siteItems = [];
+    if ($frontendEnabled && function_exists('current_user_can') && current_user_can('edit_theme_options')) {
+        $siteItems[] = ['label' => 'Styles', 'path' => '/wp-admin/new/design/styles', 'icon' => 'design'];
+        $siteItems[] = ['label' => 'Navigation', 'path' => '/wp-admin/new/design/navigation', 'icon' => 'nav'];
+        if (function_exists('current_theme_supports') && current_theme_supports('block-templates')) {
+            $siteItems[] = ['label' => 'Templates', 'path' => '/wp-admin/new/types/wp_template', 'icon' => 'template'];
+        }
+    }
+    foreach ($globals as $name => $global) {
+        if (!is_array($global) || !empty($global['ui']['hidden'])) continue;
+        if ($hasAccess) {
+            $readRule = \SpacePress\Access::globalRules($global)['read'] ?? null;
+            if ($readRule !== null && !isset($readRule['fn']) && \SpacePress\Access::evaluate($readRule, $viewer, 'read') === false) {
+                continue;
+            }
+        }
+        $siteItems[] = [
+            'label' => trim((string) ($global['label'] ?? $name)) ?: (string) $name,
+            'path' => '/wp-admin/new/globals/' . rawurlencode((string) $name),
+            'icon' => 'globe',
+        ];
+    }
+
+    $systemItems = [];
+    if (function_exists('current_user_can') && current_user_can('list_users')) {
+        $systemItems[] = ['label' => 'Users', 'path' => '/wp-admin/new/users', 'icon' => 'users'];
+    }
+    if (function_exists('current_user_can') && current_user_can('manage_options')) {
+        $systemItems[] = ['label' => 'Settings', 'path' => '/wp-admin/new/settings/general', 'icon' => 'settings'];
+    }
+
+    $sections = [];
+    if ($contentItems !== []) $sections[] = ['id' => 'content', 'label' => 'Content', 'items' => $contentItems];
+    if ($commerceItems !== []) $sections[] = ['id' => 'commerce', 'label' => 'Commerce', 'items' => $commerceItems];
+    if ($dataItems !== []) $sections[] = ['id' => 'data', 'label' => 'Data', 'items' => $dataItems];
+    if ($siteItems !== []) $sections[] = ['id' => 'site', 'label' => 'Site', 'items' => $siteItems];
+    if ($systemItems !== []) $sections[] = ['id' => 'system', 'label' => 'System', 'items' => $systemItems];
+
+    return [
+        'adminPath' => '/wp-admin/new/',
+        'siteTitle' => function_exists('get_bloginfo') ? trim((string) get_bloginfo('name')) : '',
+        'current' => spacefast_sp_bar_resolve_current($plugin, $path),
+        'editSitePath' => ($frontendEnabled && function_exists('current_user_can') && current_user_can('edit_theme_options'))
+            ? '/wp-admin/new/design/styles'
+            : null,
+        'create' => $createItems,
+        'sections' => $sections,
+    ];
+}
+
+function spacefast_sp_bar_rest_callback(WP_REST_Request $request): WP_REST_Response
+{
+    $plugin = class_exists('\SpacePress\Wp\Runtime') ? \SpacePress\Wp\Runtime::plugin() : null;
+    if ($plugin === null) {
+        return new WP_REST_Response(['code' => 'spacepress_unavailable', 'message' => 'No SpacePress app is active.'], 404);
+    }
+    $response = new WP_REST_Response(spacefast_sp_bar_payload($plugin, $request->get_param('path')), 200);
+    $response->header('Cache-Control', 'private, no-store');
+    return $response;
 }

@@ -1,7 +1,7 @@
 {
-  "revision": "f62a0882a1d0cf47fe3101407e3d300cda6965dd",
-  "sourceHash": "733f0082a74635ef14f6ca0c960d16017be797507deb7d237971741ef5bfc782",
-  "manifestSha256": "767c7a1f3473bcec21fc6979e759b216a781cca6f081871e6684d04e34b58d94",
+  "revision": "e8b43718acfb92406289b02ec88caf035ae96513",
+  "sourceHash": "821edf154b756601b17f1376409bb50a77c303d20bf0ce0a45c7caf09cbfdafe",
+  "manifestSha256": "25504e0f825e7cf5e38909f039e859436dd7937100fb1675fc1ef4f8666a21d0",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "d666b7fd5d0d4a051e95d0a3731bee9b0aae34c80b8b0b3e7170121446c17a54"
+      "sha256": "d7b59b0d926d3c3646a5fed784f079343ea2a44f774277f39575e83a57874652"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "3ff1b02a4729a11321b64665c3f5eacdad73b4f2c4804874eb51dc6c95263574"
+      "sha256": "eb2dbc89b0565c687ce9cb6f62a6db6cd223322423ff797d9c7efb4ba2129ef9"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -73,7 +73,7 @@
     },
     {
       "path": "crates/spacepress/SOURCE.json",
-      "sha256": "d064173bc091d6d82083fddb4ab7c6af0f9d8f041a83d64d2203de7e04ac6029"
+      "sha256": "6fa3f0bfdced2ef171e38b439984976bb400c66f6277dc56965c772ccc13ca32"
     },
     {
       "path": "crates/spacepress/build.rs",
@@ -113,7 +113,7 @@
     },
     {
       "path": "crates/spacepress/examples/blog/playground-seed.php",
-      "sha256": "35cc718d6c6ea77b9305fcd33414e9b0d959194b349da40c22190df9c0d14005"
+      "sha256": "03d1c159f3a65f1f3bd04d8de8db621f6cfc1a23eacaf53c4a839c82006223a8"
     },
     {
       "path": "crates/spacepress/examples/blog/playground.json",
@@ -145,11 +145,11 @@
     },
     {
       "path": "crates/spacepress/examples/blog/sp/_generated/client/client.js",
-      "sha256": "056d70f06fa700cd6bc5e4cf9b8a147de10933b89c9006943d43042350d93e9a"
+      "sha256": "f8d4ec5b13227586b8c6fa6dc34f76edc0cb79995ef903d5db508ced8c451c7c"
     },
     {
       "path": "crates/spacepress/examples/blog/sp/_generated/client/index.ts",
-      "sha256": "0153208a80efdd90464a515437a4505308f736ef512c83a3a1eb0050a06855b2"
+      "sha256": "82a705ee58ab38fbe12c6f2f270dc7f512e7457aae3d6d7038172c65d7a35c4a"
     },
     {
       "path": "crates/spacepress/examples/blog/sp/_generated/client/react.ts",
@@ -261,7 +261,7 @@
     },
     {
       "path": "crates/spacepress/examples/kitchen-sink/sp/_generated/client/client.js",
-      "sha256": "24e5439a714693ee34bb6699df941a71f79c2b58f0cba264b414d204a5b377ae"
+      "sha256": "c3aaa53f08b6d1791a2c9514c35a8e49cf61c1e1383a5936f7800352507a75c2"
     },
     {
       "path": "crates/spacepress/examples/kitchen-sink/sp/_generated/client/commerce.ts",
@@ -269,7 +269,7 @@
     },
     {
       "path": "crates/spacepress/examples/kitchen-sink/sp/_generated/client/index.ts",
-      "sha256": "a98fdeb33d47bbee526a959b3c00f96392ce9a51ecbb05ec3975dea88b88e4f0"
+      "sha256": "0b3bde965fd40913f05e70b6549f58e2d8c3b62a4415d73d79e41ef54c19dddf"
     },
     {
       "path": "crates/spacepress/examples/kitchen-sink/sp/_generated/client/react.ts",
@@ -301,7 +301,7 @@
     },
     {
       "path": "crates/spacepress/examples/kitchen-sink/sp/_generated/plugins.lock.json",
-      "sha256": "02d389916d5f668c6002ceb58027f060c007e5a34432a9c3654cdda9358b8462"
+      "sha256": "e04d0386caf7d11c1d211fdd6b9f933a6428f65220531bebc19ebb35407bd43d"
     },
     {
       "path": "crates/spacepress/examples/kitchen-sink/sp/_generated/routes.d.ts",
@@ -545,7 +545,7 @@
     },
     {
       "path": "crates/spacepress/examples/pantry/playground-seed.php",
-      "sha256": "80265c8ff24d03154979d4ec11fb097a9bd784641f19ccba8b8dfeb05e5e436b"
+      "sha256": "bcc75b3f9e0f89e3111f11cdd85d070842052d8eff403cfda1dbd20fc032591c"
     },
     {
       "path": "crates/spacepress/examples/pantry/playground.json",
@@ -573,11 +573,11 @@
     },
     {
       "path": "crates/spacepress/examples/pantry/sp/_generated/client/client.js",
-      "sha256": "8fbb8e461bd7c4c2bdb271e4297bcf8589fd4dccdc4b2a7bb3a41f76dd9e57bd"
+      "sha256": "6aefd61d6b5f90ea3c5c7a97f0830d65e1cbeac53873e1e7cb745f0d1b8a1840"
     },
     {
       "path": "crates/spacepress/examples/pantry/sp/_generated/client/index.ts",
-      "sha256": "0153208a80efdd90464a515437a4505308f736ef512c83a3a1eb0050a06855b2"
+      "sha256": "82a705ee58ab38fbe12c6f2f270dc7f512e7457aae3d6d7038172c65d7a35c4a"
     },
     {
       "path": "crates/spacepress/examples/pantry/sp/_generated/client/react.ts",
@@ -637,39 +637,39 @@
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Abilities/Module.php",
-      "sha256": "df1a8b563318434da9670a328c84fac9c6a37f8f78c57c673fb83391bcc008ac"
+      "sha256": "c5a779a5c5cc0430bed1536a44142abeefe638df11780eebb124cd415dab53aa"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Access.php",
-      "sha256": "cee4c830d337ba2e4b542258ec58d3d40c5317174117a1256dc91f4b877f1cbc"
+      "sha256": "fd4435cbe1ef5f906176c24f2522b17871b4a332db8a9c97745e309d059f4b12"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/App.php",
-      "sha256": "651f52110021572d7871fc7a417643faeebc06aeb5de19e4adc88af7e9da883d"
+      "sha256": "81fe5f660e4fafbc102d562c1ed5dd33e27cfa5bff28732bc787e464514ddb5f"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Assets.php",
-      "sha256": "bebdac491147a2eb3701bf6c0ebeca7258f02b8e995b04965afa47285121b084"
+      "sha256": "a35cd23c9c0a540e4db04c321d03ea56f0e8e0e2c253e49bf47c7df8039db12b"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Auth.php",
-      "sha256": "08ad379c366b5ae433564ccf4fe49dfbbc6b99896da6fec3560cf070d19f1f2b"
+      "sha256": "2d141181f8e323b7d0e86126511ae87dc14849e9ded756ff2e5118a10b0fcec0"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Auth/Issuer.php",
-      "sha256": "90e9bb1deb36a91d4ade2b34d00885bce16f63f97c4411805cdfcf924a38cea5"
+      "sha256": "57a4deeea3c0b45fd8eafc11400324c9124cb318a1a0a55ae05fa472d23fcb74"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Auth/Module.php",
-      "sha256": "e0c67e902ef2be7f6e29116d376a4dd499cdf2d0935407325ac241e660a035cd"
+      "sha256": "afc80094e0ad988155932c34e3637acf5258fdb3e6ce3bfac124cf494ed5baec"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Builtins.php",
-      "sha256": "254c3f90797bb92e25c847980662b5da553185b7f4aa4343fdcdafd62287b8c4"
+      "sha256": "77877a32234d5bfeac597f8615b40e91ce6536ff557e901dc82a286efcc162da"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/BulkUpdate.php",
-      "sha256": "773d1f17dc78c2613f47618f469095d6f88c806a0dc91bf327571b15ee5ea253"
+      "sha256": "2805857c615adb7138dc0d82f340611217923e6180171e9e8e89817d5f8f1eb7"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Cli/commands.json",
@@ -677,27 +677,27 @@
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/ColumnRef.php",
-      "sha256": "6656a3414ced46dc0ea49f3cbadb1f3243d760a2759189ea3312b4828f34ae98"
+      "sha256": "44921b41ad1feaee1622c7f145740c421db1941ad3de9e6f64eddd3260d8905c"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Commerce/CartHandoff.php",
-      "sha256": "a068edabe096362f589d77730ec62de94e4bce020bad7dfd0c36889dc60a7832"
+      "sha256": "1878efa991326517b1d2ff2d650165e2452b862c7175da024743ea96f6c9b959"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Commerce/Module.php",
-      "sha256": "2cd203d181f8b0ee63bb1a69060c947a87be9bb7a7edb36c086a8587f9493818"
+      "sha256": "ce33c439304f46f6ade0814bedb9e1a8bc1a404998fceceba2993db06eeb4d1c"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Commerce/Operations.php",
-      "sha256": "c210ceeff5d1343b8ae93ddda0ad7c071040ab779a250e70b88a45aeb4a7bd4f"
+      "sha256": "0c3893937a83b7c7fa7bafa12e0dbc5a47da1677e7ca8a53d2df563cdf37ebc0"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Commerce/Store.php",
-      "sha256": "194eb759f2cc3f3aeb475db26ff6c248c421496a80e58d00370f415197359742"
+      "sha256": "a786db6a51eac320451b5876b507bf35cc13b295f497a8d37ae97ff8d15c9a62"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Commerce/StoreApiPolicy.php",
-      "sha256": "db9aa7fd38c2cc19fe5389d4e75da4b528e1cef61909dfcce3788017ed8b458f"
+      "sha256": "db063d141bb74325ab076418aa7500cb96e6944139d7f2d157b2e8a699613f2d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Commerce/operations.json",
@@ -705,23 +705,23 @@
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Connectors.php",
-      "sha256": "46c2311cb66b71166cf85d7b4b6032ba74c29955ce75342d86d07401d237b5a8"
+      "sha256": "299e98d8cc5cd618131b756e81460220d001d9a2c1d6205f9f4f31cbd5abbe76"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Content/ApiReference.php",
-      "sha256": "342698c2423cd8593dfa71b63501a8567530e2053fde892aae2f1b33d178db73"
+      "sha256": "72561d0fd94535c24bed6a3854f58ea855ed2dad9fb529f5a8c8ea314c3b67ab"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Content/Blocks.php",
-      "sha256": "1e644dd7802f093632f49460ad53c6c6b6ad9dc8942fdf0a7f8b792ba4571af8"
+      "sha256": "23693a9812e82ad9d2e2ef896ea33bac17fa193a31b31101cdc9d28740bbc8de"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Content/Code.php",
-      "sha256": "227c179d492fd1cea9748c3abeb8937892144a71b364373de298528f6398cb47"
+      "sha256": "3e72406658578d0d908bb93dec9f70f4b69ec235790684b50c9b9907a2d9aedb"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Content/Nav.php",
-      "sha256": "c9569f95b26e0f3d4f0ca279330937eaea85f0878a47af56b368df7e0239725b"
+      "sha256": "22d53bed39300ae8c6f0daea70804f48f05eb24effa25086b8b5cdf6eced3c16"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Content/client/blocks.js",
@@ -733,275 +733,275 @@
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Crypto.php",
-      "sha256": "c386291f235c3be6094d1b845153ee785a2fabd0be28d167068500a31e6573af"
+      "sha256": "653e475010e3b6ebdaa3c0afefef52d34030c0461983bad7e82147e32f95c2b9"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Db.php",
-      "sha256": "9359b1b5c5021d02f78c92039eb028fb2419827e7abb61cd117d1c3efaed6b16"
+      "sha256": "16c9f7efd58390262552b2022538c688657287244afba282b4f7c52de097a044"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Deployment/Artifact.php",
-      "sha256": "dc4f4162ae6c22539b0e720f11e05b8c5615ba7fa52b6eeb4fb53c21176592d4"
+      "sha256": "57604c3eb24faee026813a85b9a86f34a822d81979098d31fe10b51af9c96e4a"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Deployment/Local.php",
-      "sha256": "c8487a11e32b0e8969bf79b7ff357a0b06641c2d59d79111c59cad0586262f3c"
+      "sha256": "eb5a1c816093bda85e70e1bb9e17bca7a8042c6f6a5ad6388ca828488838b499"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Dialect.php",
-      "sha256": "7df689ae08c250c7903e3d238b2d197f30cb47d5cddde20fdc65bde53ec422d4"
+      "sha256": "24760245a777034106e8f1055ed71acb3a551cb14b8774dd4f2af39565c37a3f"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Env.php",
-      "sha256": "1dc73ed0b0069d2216f42a2c88bbe60926da7f0a49c713c93d53e180f4d32d82"
+      "sha256": "e8dbd5ccb40fbdb65fc014d931273514defaa48f82f334a38e2693f5b019711b"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Extensions.php",
-      "sha256": "d59516ad2991e70a27aaa4094f7ef3279a623aaab0d273888f9de23030aab837"
+      "sha256": "27f56ec12b4532689af6c494809e88d9743846a3274546520c8282c91a83a943"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Features.php",
-      "sha256": "959322c219fd4daffd9d0ae78e3ba889ad8b53d3c406a7afd9f708b9ff4fa97c"
+      "sha256": "09d4f82dfcf4ab3e8f9cbb7e935816c90168182bb106699de03ceffdf280f94d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Fetch.php",
-      "sha256": "191a07ad78e1890872a0678aabf177eb33a23bd7c309b819b26014bf99d74885"
+      "sha256": "88f956e9ff7dab2a5d1eacb6d7643a215dfc278b5593f2e752ddb19513950602"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/FetchHeaders.php",
-      "sha256": "dc22ad1186d5c9d824375948d27766121582fe2997f6bcb4912d0ecedf082527"
+      "sha256": "c98452662e6b3812731a2eb9646d5dbf95374bb260e73e56716a888bc4c353be"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/FetchResponse.php",
-      "sha256": "73fcf6cbb7e7a4ec1e459b290e54dfcf65ca794c09e9de2f84f6a425cfb69d24"
+      "sha256": "6a3995afa76b760d8a9f71c6ef75fa2c9fb821a3548504b308f8662d7c2a3ee0"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/FieldAccess.php",
-      "sha256": "60a407db64766574374300fe6b661d31ea4e0353096daf0aaf8511f5bdad7c09"
+      "sha256": "00543911c3edb78e756f38945247ddde77fc4af8c83087f99a37fb361332f7ae"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Host.php",
-      "sha256": "87a13e96b12ae153279f78bac73f7a1376d58c8e9b5dd5f6ec63b9a515f93530"
+      "sha256": "26a5752b99d8a5e19266700f47879ef2fd0b309e42569ffb83dcc716f3fc1c52"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Html.php",
-      "sha256": "a6e0fb35b054ac3be6da2b1266b212b64f87fce8adfeed44a0a51d4feb5bbf9c"
+      "sha256": "7a6e1a46c399c084f3875a912c924b6d48f4ba706e6b6750971677e2be3db6bc"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Http.php",
-      "sha256": "2bcb5cb359874f0e83a05fc753636d5a2742022372b3d9252ee5875c4b20ba13"
+      "sha256": "e1f3396928a4f1293e8825e4f16bc31d7a00468d257f7201330eb6f48a78a45b"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/HttpError.php",
-      "sha256": "99e3fc2864cbfc89b4a7c24f5d732c33db55389cffd3f034f2c7e7bca618893c"
+      "sha256": "30e82291dfd08c8cfda3d7c1eab68efba1ebd1760f61506a1170e14fe6b16805"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/InputShape.php",
-      "sha256": "0c3d663114de2e9553fc609a7aa8dce2601f5ccd4b39b98a4f6f1a5631055551"
+      "sha256": "8201b06ad0fa6004aad3015dffb7bf64cfa69f6ecd84758e06195f6291c5598a"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Islands.php",
-      "sha256": "67bc256321200d8ed60074cc7e8a0a87dbcadc4cd4b2534a908a07856b84e282"
+      "sha256": "af5241f0c89df5aea55432f05bd51819ba920376ac4175bba6b33ea07de661c9"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Jobs/Jobs.php",
-      "sha256": "226c5bf22ccd13e1ed2ef217b1f91cb384dac3ef5a94d0191a0a0626802b4a56"
+      "sha256": "ca8db2d07505c37b065203764e2f94fb0c4f3920b0097533262dfbb84526ab51"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Jobs/Module.php",
-      "sha256": "0086b0fec480d6ae680a907610bf38999bce4deb6dcecc93cc5846ee6dbf9a53"
+      "sha256": "c8e5303b9a69f05d1e30356e98ce40d91242f964bbb93ed6a1ea9500c64c295d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Jobs/Receipts.php",
-      "sha256": "9fb93c1cc8452a75ed7729599dd8f8f2d7e345e6a9926c932c169307290d7909"
+      "sha256": "03139d0def8c06b279529a14e9a68740319ff61ee4870c914c2f6a558ec8b039"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Jobs/Runner.php",
-      "sha256": "081afbbd95594eeb15447fe88fba495e153e1d80c77a2b152d11d3e6b68cf7af"
+      "sha256": "5dd142eba412dee6f70097655576d0bf1ebe8ade1d8f9bd8000f58263343da8d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Jobs/Storage.php",
-      "sha256": "d3ef58b24b9f7602384632ad1cf4b2fb5af038110cf609f3ec68e2e7d15302cc"
+      "sha256": "efcf059665c868c5b451f147d4779455be5ffeb1a09393009141bdf4ab094325"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Jobs/Tick.php",
-      "sha256": "9ac47bde808909eed9f9c460197ee1c6b9467c93c206d78a8acf513cf65cab41"
+      "sha256": "6791d60c75dc1257a9973ccd8493edfa1fc35fd0360e5b7d37f660afdc1ae6a6"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Jobs/Webhooks.php",
-      "sha256": "890b8194e6cc10aecbe055bc42874d95ca3bd8d9b5a138fd4477381f1d76d637"
+      "sha256": "baf7600a0eb1387e3c5d5890784b8c849717886ba1d9bc7337e87b9e21819d18"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Js.php",
-      "sha256": "e40d666797095032953f561b3d27cc9a1a78f3609f8ea3248f64f91b8dd9202f"
+      "sha256": "ba077577dcb4d8a4665eb03d882e6ec4f0fba9b91c61cf84d34971befbad60ae"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsAbortController.php",
-      "sha256": "7607d3c594caf06d5de8f72bc035e01012ce8c2227f15a993541befb117bd595"
+      "sha256": "c88193eba4722ec40d6efc50c35aaf306e7d032462a4db6ede022fb685f9fdfb"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsAbortSignal.php",
-      "sha256": "d0a06895f952c1b8c66f0a4e5c03ed4ab444959a555aaaf0bd7014a1220546b3"
+      "sha256": "b5251ed8d0f17994367121d99be1c3a11656a6e43db1ef9be37e2377e172603e"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsArguments.php",
-      "sha256": "668e09862f52988cc63abbc62bbe9d398d2542bef5b0230d8b7e84da311fa32b"
+      "sha256": "1fb9dcd4377b99d48e100e0b2255d82ecd6630d29d320471e5adda0debaee868"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsArray.php",
-      "sha256": "9c33ad8df2b5ffc1fbc46ce64bde4042b357da8d725354223f3bcc848390b1ba"
+      "sha256": "7bcfaf74d053e858beaf39792e005aac902a2bfce6b5540fae163a143dd454fc"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsArrayBuffer.php",
-      "sha256": "8e3c92a6124444f18c45294c4ba69f08deb644b8e4ee1f4e92b490313d66b801"
+      "sha256": "b660e4cfd64a4dffc2c17d9f2ed9d81a96f46a1b3d9a41d480c66c4ec7ad1bef"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsAsync.php",
-      "sha256": "52cb2209d5f3450f478301a12a37af3317216cf56e92ea539a41fd2cbdf9c5d1"
+      "sha256": "8853a099492f995cd1e07915dea4a4064003eee34f3b160d82a1265f8102a70d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsAsyncGenerator.php",
-      "sha256": "6b03d331b8298df7450e258da38aa62c3e77be8cd034a1ff39c0efc4a59bc60c"
+      "sha256": "310778b50afa6e4f9be3cef7acdb830dc272a4fe5dff1229aafaa5a2d500bf52"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsBigInt.php",
-      "sha256": "010bc93460f090601e6e0b5e80ac488b1aead3b0bdc94de98ac7bf4009453d35"
+      "sha256": "86b27fc41739009eac835630fb1ca957d0c3d04fafa2d930f19370adcbaa6b17"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsBinary.php",
-      "sha256": "82431c9f5a60d2841eb4db71c6346e5adc6e870af9be09606388f30638fe52cb"
+      "sha256": "44471e28eac3eda9197b13231a4e2f5ba0264865f4bfd5e670cab67c379ea5b5"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsBlob.php",
-      "sha256": "b4b22f97e92d632ff41071210731bf233ec8d9d31a1b7ac6acc0df974f47ec1d"
+      "sha256": "a87f80dd68c887ea94a3a12bda7c002d9645911bb1411d93d377d857146a9f18"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsClass.php",
-      "sha256": "a140630fc5f376547022f3c89d239b1c9f68119a139fd7ca3de55e285965f89a"
+      "sha256": "f4a47271e3524eb350d076151eac39a0ccb42f64c7bad2649c7e520d3213882e"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsConstructor.php",
-      "sha256": "61dadcfd77bb9264f2c673e2adfcaca09cbc7e0a1603396a688d682e1a1d6f75"
+      "sha256": "ed0eea1a60f429d640d9c572fb472ede61bf39c4c22a850d826e302a8c232c38"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsDataView.php",
-      "sha256": "37f5e427c04fe9018fb1250985e5a1eae0ff072be32fa1dfd087b456cee38085"
+      "sha256": "5fef910d44db288c9ec75e71e43636fa2e91ebf7f3fd85bcb3a79d4fe1b90b50"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsDate.php",
-      "sha256": "3755bbd6cb6fb749e9aa575088569e032a0da8c7548f686e2039aff045f85e55"
+      "sha256": "423d09d8509b0cccf98e9a71d792819fa90e6c5e10b49f8dc50cef5f200ee96b"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsDynamic.php",
-      "sha256": "ab658410e8bd7c4593dcab786318baa7070fd56cbb2d5a76f7b97edbc4a44030"
+      "sha256": "2364d80452247fc8f3d98379695f1a0a05b8c239f8ad9c1bbd3563a1a8353f20"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsError.php",
-      "sha256": "5db9f42d7e0d246644cec5a15d7f9f9b404c087ee5d434b8766192980aeddc8c"
+      "sha256": "92e4d8a9813b468e41ba5805990003b92acd0a130a61e35557b5782933ae1a27"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsGenerator.php",
-      "sha256": "ffce3878b9fc04f4539a8d9df2a4f3893a15aba4db2d18eea02711e1722f9ba6"
+      "sha256": "724aa7db2cb60c3140c75901aab3c246c96df95e13dd43a3fec0e2949eb7fa58"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsGeneratorReturn.php",
-      "sha256": "8d04ba61db4efa3e6888a9c1a06e0059f456a8a41168c3daf62089009bd7295f"
+      "sha256": "12a19dba328192f598fc5eadc0d0f626b7f17c19caed91931d4868455848a068"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsIter.php",
-      "sha256": "9b35bb9d6ccdf5dafd410d4aef30090fefa73a8707479e4f215281e29610e3bb"
+      "sha256": "249bb10dbd88de74634340eebc1f0333cd78d4ce21dad0fc487fc042a60ff145"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsIterator.php",
-      "sha256": "17cceeb4ba7c447289f73ed53afc2303ac77d948cab145e1b9237c6783529d52"
+      "sha256": "160acf78e465b9684ad677a2591e2479474f7bdd9682c017cd8ed447599762c8"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsJobs.php",
-      "sha256": "83d6b6b6cc4804b3a29efcd9927b51e1186567c3c97f76a69da27f615d20a7a7"
+      "sha256": "8ebb581191857f1c3d2a6b4bf033424d66c312d1d4bd2edf78f61ac59160da7f"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsMap.php",
-      "sha256": "df96a6d55775d334d7e83ac0a1b67f46116556354e3d5ca5bdb6252b4f8c20cf"
+      "sha256": "9e56d3e98c21e018a5109bc7267ff114c39434d91b292bcb040face5c69be282"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsNamespace.php",
-      "sha256": "a6381758e11d44892b9bea0410d5be08dc98e74990d623e4b8d177989131220a"
+      "sha256": "0ad27ca0ecfff23b116e39ca00d50dc1bf72e8e60c636c98f91e921d79e286ec"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsObject.php",
-      "sha256": "ca6fe78b04e912284e7326bfdd532244fb97d476e2d4729cca00e7ecc806e710"
+      "sha256": "07129c2ec1b7b0b50f666367b7a6a06f68586fcb62214db830ca5790c85ec252"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsPromise.php",
-      "sha256": "b1ca3e990ffc08049163bb8cafd635165c10cc13c76741a8ba7b72803bb6c3e3"
+      "sha256": "079851f43ead199b836068c4d8add565015f4547b0c460f7405624656b1a342c"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsPrototype.php",
-      "sha256": "d130c94b94310e63d2915412e58df2ab1020cd120526167ce05d9c7151b038cc"
+      "sha256": "7fc5e90c60d8b20b309a8ef625245364aaad1f4072132ab852448d17fe3e3585"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsReadableStream.php",
-      "sha256": "970b83390b67aff336c8b24b8ff87be0a66b091e866da89d86f573e17bdd5a7e"
+      "sha256": "6e186cc70eafb0b16267af57da74dc27b49c142abcfcb165ecaf3021ef3ebf39"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsSet.php",
-      "sha256": "262de934680f6b27cf84520ca2352e246a1b599ac6e55052d3a4d2c362281fa0"
+      "sha256": "f3c00f2a3a7cd5e9d63fecb26f13f939dbc4570f55cf0030ed0f9dc099869713"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsSort.php",
-      "sha256": "8347da00028ae2fab517dd251731a27b8134bf1fbed820c1dc81a3296c47ccb3"
+      "sha256": "d8eaf425caaf269d9c233fc10e22291e5bc105d8549cd4fb22dbbe0d2096670d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsSymbol.php",
-      "sha256": "a74836029b6e942f998d38fc558ec82fd96ff17c1d163d0b1da5aa0c5519ad87"
+      "sha256": "e0c02f75881d1be52d0ec64381563713ce0e51bf6ce8339491daf35a99046127"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsText.php",
-      "sha256": "323580bda9adc50a8a7fc032038b7d364062f8a3c5f05db2f37e553b475c8936"
+      "sha256": "f40d625384f0d1491a000bfbacbe0f6e7f9d97aeeeaf7c1ca3f1db6b38c190bf"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsThrow.php",
-      "sha256": "d56002be246f48c39d17fa45f3973cc5b5e244ab23855814f509e67459bd4f0d"
+      "sha256": "6360f4c18aff295eb5b366c72b3acc685d59c697662f80c14dfd12e3befac9b7"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsTimeout.php",
-      "sha256": "bfd5c9a25eb69c7c04f7de2defe4b236848a02a0db982a49b2eecf3fffc8fe57"
+      "sha256": "3bf1833cb42ea4562ad2ae048d4410cb10228181cd8ffe8f8b22d3e37d8fc70b"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsTransformStream.php",
-      "sha256": "6469d6b99bfc6503021415639944dc4113faf3a00dfa94b3f254fa242ecae180"
+      "sha256": "477ecb44bef08a6d24e11aff25f9e36e685050f218a0c5912c4fd227d022f623"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsTypedArray.php",
-      "sha256": "ed4fb9d1451a3260d33ca518407a41fd989e2534abe100fa87b0afc6b256d470"
+      "sha256": "40f9d0b25e417037eb815b90e9c5756f6d759df470477202e0eb7032be83383b"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsUndefined.php",
-      "sha256": "673009c758504914fae101375bb9d65491a0c8a178552a1ce193490a4db1f67c"
+      "sha256": "f4d852bf43fb8f7f9e25bc5d20831829747e8a409e03fb0a8f47e913f9c14dcc"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsUrl.php",
-      "sha256": "7e6b368c37058de23e429a524ecaa50cfc8ebaf3b10999b39752f656d4b80ee3"
+      "sha256": "fe9ebdc3c45b9d5d05243f95b377604b9a328ef78b6cdc8ac393ae705dec0c28"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsUrlSearchParams.php",
-      "sha256": "7b1a28b0d0cbddd019c216deace17ef7c8bcf7b95eb435425153cab0c45fcf75"
+      "sha256": "7fbbd3d43161b3670b383a9686286fc8c4775062484998e191c8dc1c282a1c03"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsWeakMap.php",
-      "sha256": "9600459b6ba36499272d9e23569c345d34e0c5793d3831b7bdc20af2cf0399ea"
+      "sha256": "74700b2b0f3c2b73cdf2f39e944df43261772325cb50d3cb2f873b1f2fb3c1e6"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsWeakSet.php",
-      "sha256": "20fb6cca19537d772f192016f0692cdc5cb961c5ed6850a3829b31d855bbda0b"
+      "sha256": "c598b548fe0437852cf0f1fe7ca8f8c6b96cf8d910766b436b1ef8d45a5e9e48"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/JsWritableStream.php",
-      "sha256": "839510533321c91a70d39fcbb4d5fef8bf8ed4cf33fc3ce75689e990669743d1"
+      "sha256": "aa12afc3c6b947fac73c8066f8d18b47e074a79590be2117a056d9652b67a0e4"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Json.php",
-      "sha256": "e577c3c44c58d7e8b6ff1721bce7ce7f768a00b7579493e2913a1049ad9c46da"
+      "sha256": "44cd1dd70581d2b27be91b0eec74cbeb873632c937f14bfbdc9269b6c506ada5"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/LICENSE",
@@ -1009,155 +1009,227 @@
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Links.php",
-      "sha256": "1cd69059d102258aafc70559dc8bc7f2b2d7996ee62ebd506331e01f85743ec6"
+      "sha256": "dbdf12f0b105f34f3c656179e794d562e24432e957aeb95430e17966becda38a"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Live/Module.php",
-      "sha256": "69da4c5c26cfb0e9a0e6d54c1937c9e9eb43d22f02058b30a638be92ccd0a97a"
+      "sha256": "089879ca3fd98b4c740c0d91a73af5d24df1ede986d25231144c439a17354c64"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Live/Token.php",
-      "sha256": "4b11a667954e7e9701ea6226361963dac155e1811720bd634d4fdad77993fdaa"
+      "sha256": "165948b88ee13e2d3157927c95be39eac4e808253dfb7bc0204af5ef3181335f"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Live/Versions.php",
-      "sha256": "b791be2a3b823d0d8cde3218e8e8e4e30d7cd019d0fe32bb1251dd1eea83446d"
+      "sha256": "a518459533694ce3f05fad1f180b6ef1fc2cafc2b1844de8462957cb20b721ce"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Locale/Filter.php",
-      "sha256": "8413fea9f205b4b25cd3285778167bd7c55fa7da08798a344a40a64bcc927bec"
+      "sha256": "dcdf9f3de5a4fa33e370bbed85902e10aac83f093515f2f6b36c24c2ec95f8bf"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Locale/GroupSync.php",
-      "sha256": "ca30c80ae870e663fb18fb3705cded7f962ec002e6d9ecca2287708feb764499"
+      "sha256": "cb5f1f08ac7aba20d6c1092babb820d6f600230480ab6d2e1676ef5eb6772459"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Locale/Lock.php",
-      "sha256": "2aa301acbb19a34aa20672b267188210c8b90b9073f439962fc294872a077d55"
+      "sha256": "d0632909aec434ad2a3004b5a2744c26e0a28d2a5439d9b6270fdeef03c40450"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Locale/Module.php",
-      "sha256": "7d05441c8f6601ac68c6f66580c51d3a77055792935e4fcf0bd80dfe17da20a9"
+      "sha256": "43ef9e5b071f0a90324198da7fa9e9065451370b4edb263a6d265b7ab6c4d711"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Locale/Read.php",
-      "sha256": "3515eb888a87cc0c28a60563cefc4022eb4b72ad1e9e8eb94e5e921b903e9589"
+      "sha256": "f205e05cd446a988d552c029fce9a2a1deef9227fc79dc923c84d9f43ded8d5b"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Mail.php",
-      "sha256": "d88b405dac322ae5079fd33b46c8f286e9a63018bf53bd2b3b75b249ddc94980"
+      "sha256": "94a10fd0c2e0c08b0393a0353a81a91874008f08508fecfe646d0ca2e1e75f71"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Media.php",
-      "sha256": "c9442ba97b9b21dff7ea563b3f52fff35fe6fcc4e85d16f163363b73f2196b82"
+      "sha256": "ae2a820479fd9ac852257b888c8e1484d117be42d7d5ad4adcf4b2b9ebc1c22b"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Media/FileRoutes.php",
-      "sha256": "606980589930b070bba83aeb3323da815822c4f53db145b4f18cb764a3273d64"
+      "sha256": "41e6d611117b9b20ca66d3026c358d6c9e0078f8e049ac403852a11eeaa8be15"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Media/FileStorage.php",
-      "sha256": "a8bfd458de0091939b6c2828c8b2753f297044d0c52051b178364ea0c6de80ad"
+      "sha256": "0e1178aabbc3bde6a95d6d26911a07ba0bd1ad913a42c83adb5e86db98ac0926"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Media/Files.php",
-      "sha256": "bbb6a22f4da81582ddb2e3a393ffceba7b6fdb13a32f62c0cd7c0bcfd91a1046"
+      "sha256": "ffa766d334bbad9aeec01573fea9fd402bdb0fd011ba1bf58041807748ed3e9c"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Media/Images.php",
-      "sha256": "5335d71f2c1b473e79d4d1b87eeb92d6161fa0cfc67f8082df203c081743da86"
+      "sha256": "b8f5493c32be124d0294ac7fbf73a1c3ca1c8f115114baadb92f7d4e5dec5b74"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Media/Module.php",
-      "sha256": "5c1edf2ab9ea7ae5db5047942b7f0562b7f128462aa829eb1aa4d1583e6746d2"
+      "sha256": "c8b80157f5477e66c85c3be5b952877ab05dcbf51ce39a5e736caea1e49303aa"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Media/S3.php",
-      "sha256": "b0949a0055ae2b5f1b3f33535e010a159f49dccaa156d464e14c7234f1229464"
+      "sha256": "59c3ff9061d547e48f852f9453e26aa59933ad6c20ca1759a9f12364502eaa51"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Asn1.php",
+      "sha256": "b86530269f67b65422859df1c0480088b459ec2c92edf62cb20e77aa5a636752"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Buffer.php",
+      "sha256": "360b35c35f9a9a86db983949bf418e7709599d04f5ad796392c3f30847ef7210"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Cipher.php",
+      "sha256": "98fa4b6c5170d57349565b23124b371cdaa6e99c999bac497cf0d318670f4ed8"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Crypto.php",
+      "sha256": "e73f04ae512a33a8327347b621d4aeac273b3abd90d983eade662054ac32d619"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/CryptoKey.php",
+      "sha256": "fd8a6fc7b65c4e2cd94b4a3a38498b4f7e9df404fcc40f98860dd33180f08a4f"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Ctor.php",
+      "sha256": "fbe9b5f92c4725e2c312be9721af62fdab18252ce53f45f791aa575f9ee111a9"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Dispatch.php",
+      "sha256": "6ef0d1dc8ff702424baa9e0c046300c40fc9d67f082bda9c396c263dcf59b4a2"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Events.php",
+      "sha256": "2c841907e6c5eb5ca00d1b86e1697c3c6cdb989ad3c587eb2a86f6a054b61848"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Hash.php",
+      "sha256": "cd870e719447f4aacfc8eec5fd1b4e476a14ba1aba08f3a51e26474f8ef86bc5"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/KeyObject.php",
+      "sha256": "d7784be95a248f357f7590594f8eb9e9cf08d9595031d0abd10d2c11791d7ee7"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Module.php",
+      "sha256": "db152e5df1c77823f8f96e97b95c7ada6313024c51d4e37aa8d12e8baf0c41e4"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Path.php",
+      "sha256": "b533784d506ee9be872641eabc617fb61f4582524516528a4e039bb757bd2fe6"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/QueryString.php",
+      "sha256": "227c92270dcce8eda0f2e9ee80c11ebdc9e4f16609d4de693f8a1b3f6ee6a90b"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Sign.php",
+      "sha256": "50c852b8d49178cfb3d0ca2536e8fe22c4ff4783432d44afaf69639c99935f80"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/StringDecoder.php",
+      "sha256": "d62434f6067e2ace3e6ddf14fca4be2f36cbe0cd25d6b2086a75da5baced51c4"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Subtle.php",
+      "sha256": "703a16c8ec6ef005f79a9f5dcfd7de066aa82ad48119e1e0a53042f297a66171"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Util.php",
+      "sha256": "b3395c412401a5e935eb596f88c7a005fe1cc8dd0ade2a479ab9b5626bb43693"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Node/Zlib.php",
+      "sha256": "60e49f6c5ff84eb8938278d0bd89ed213219599da589cec92e917efdf074957b"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/OpenApi.php",
-      "sha256": "c945bb5a44e545daf89e5e9d4cb4e87d9bfa1ed4ffab38bfdb945c5d20a4ecef"
+      "sha256": "b49d0fe5c6b7fb86b6493a979368e8e57b1937485a5ea71c3c120efb1b7b89a0"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Preview.php",
-      "sha256": "5d729fbd9b190fb09941d3e231d9b05805325077b59d95621d29de17fa2522e7"
+      "sha256": "35a246f64bc5ce62dc00e6d786beb0cc6593baa58c023b6beb4c29343e16f648"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/QueryString.php",
-      "sha256": "61e831d4e8ace6d51f465eb30e88f79cafa2f4e7d6fa369ce99bcf22799edfa4"
+      "sha256": "9620a101bf09710f4313708d511cd914c85ecdd88b60d3238fbc989eaaaa210e"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/RateLimit.php",
-      "sha256": "0851114e23ebfe98aef7812304c7eab5bb3c5ddbce6d10009eb526868d134ec5"
+      "sha256": "d08ec797760e0ea2b73d004d5f069da550e44bf2b8ac78a09b8062e8665e9b20"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Realtime/Module.php",
-      "sha256": "f3a34888a9ec9f671a439485e9b30e2806389778bb3a6b37b91635375c38f70e"
+      "sha256": "aea175fef77cff7b438584c6918736790adc5c00b17f40df049ce74c12a1c8fc"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Realtime/Publisher.php",
-      "sha256": "e480ff73bccfb2cbb558be98519256ea5195aa2a83f07fc2503ea51240234518"
+      "sha256": "c657aa1d11872c89d54b8d06258eae36981ab32ece9f82372beb69b830c50818"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/RegExp.php",
-      "sha256": "ae84cc44d7f98d61a8ef8b8c3b1e8c64a0b7ae562ded2641fb39bb3656642440"
+      "sha256": "26219597fcc7d253a8ee505089a7caeb32f782233057e562b59f3e42bef5332d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/Cache.php",
-      "sha256": "d9e279a7ec6aaf0ec61f11e6f87fbd5ddbdf531b35d6eece3e227f7c63f743d7"
+      "sha256": "a2e705845cff52c0c5c5829ad7fec6ae24a7c54edc44621e9432a6c2d41ccaa7"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/CommentsView.php",
-      "sha256": "ec0e84db0ce0d9f2586175bdad6656e85c0baebce64e016865c99a9bb39b60ee"
+      "sha256": "3a3fd12500e59e045feb1fe0b5a9a6927e2923a9f9a06bed3127d45e81553841"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/Email.php",
-      "sha256": "a1a52c6d2488260c61a8c7fd06d27f2664e5d5c04d472d5671779021a9098d5a"
+      "sha256": "abd158aab885af618baf11fc281afc4ade76f997b88becc41f69f15c890fc397"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/Forms.php",
-      "sha256": "a9958eeeedd845559398d256c84f2a2249b015699158f4599d77a53917c3ac7f"
+      "sha256": "9a49fac52e5cfea9ad1c4bdba065b99ec4ea6e1c6125a611b9cdfbc87c88b398"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/Halt.php",
-      "sha256": "d16a2de0a663bae23c546e9409ab466b3205484cedc089c83fb965cf27f41458"
+      "sha256": "9354f5e9d1812769a9910b9e9422d8b92dad8fc30becd87dc84fc5fd595ad7a7"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/Live.php",
-      "sha256": "576ea9a6ca6bc700277e2a69b332f96cb9258c954d6b02ee8588e5b6e7f6a3ce"
+      "sha256": "f4532412cf7126a0c04fefa0970ce6d1e63a9a68b7b696814e126c2252823a77"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/LoginView.php",
-      "sha256": "42f5f3988299ce4a4cf1dc3db694df61dad07944b1fe29ab1e0cc9b30ed5ad54"
+      "sha256": "562ce0248579c9f9ae65b18d871703e5b2db4c6f208d66d8107e8425ddd3d09f"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/Markup.php",
-      "sha256": "20abce2643c3209033ed334fd846aac83596247b11950a37fb2e3e693dc30b27"
+      "sha256": "6f4948da32acf517b720017c6c703bb9670e24aeeffbb9c50d3ee29cf037e98f"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/Navigation.php",
-      "sha256": "542ae415e986a81fd5171c308128f6d9d4384b6345aef445e8019ab655728bdc"
+      "sha256": "931911b6f85f4bc5a0f5e761fbb44be1ddd1646a8b00ce1509b27be22eeaa509"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/Pagination.php",
-      "sha256": "c40a5d650856ad712eebb6d02c4c75db41bbd1f3bb70ea4228dccfa116379fdf"
+      "sha256": "ee257ebca777b5969d89930da68d26230c06209e42305d75c2ed5e1bf1a9f929"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/Prebuilt.php",
-      "sha256": "76ca005a976787460e145483ff9b1d26c053bfa1c8fc4e7dbc8242cee214ead9"
+      "sha256": "1f475368ce603b5beaf1a932e260568f427dfa03b04cf56846071bea7da4d170"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/Reads.php",
-      "sha256": "5aa469da0cd399b6ccf5750e7f90a21de807a60291895450a95701ebdf327f53"
+      "sha256": "86d9e281d6f55715dab0b87647b1df182f781353766aa8c3745b66047e197e60"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/RoutePlan.php",
-      "sha256": "790c481a66b5cdfb0602ce5364e72832802db337522fc2954b05ebfe5dc7eec1"
+      "sha256": "b85ab3b19c6b7480d9126b6f1b1ca6fd664ef2b9860c0d0520d180294fded957"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/SearchView.php",
-      "sha256": "40b190261ddd064e19ac20590a02fd56b873a5792c470ffb2162434dd1b7f97d"
+      "sha256": "95feb779168c7bbdceb44c946a736598c462842f481a62877351486498bf4b58"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/client/live-region.js",
@@ -1169,155 +1241,155 @@
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/client/router.js",
-      "sha256": "05f9acfff89f8765b9025fff02a3c1bcb786d6d45ed2d6e2b707d81ddf1e9b40"
+      "sha256": "d7142e366756a21c232b049153e48c0f5755c26a7776933a6799db02f8660866"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Response.php",
-      "sha256": "aaff7482952e99d7ff0014c88603120bf529fec1f64481afcfa614fc37a20ad3"
+      "sha256": "c1a55cbd426c825010714c5a01349cb6247f0c1a3214152c54b32cba382577da"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/RuntimeSchema/Changes.php",
-      "sha256": "25e598409e986e2cc462f13c2c784a88d3d34513ba80a4c5e4bd6fdb123b3e49"
+      "sha256": "5fe188884ef6da56de13f763bfe85a8e27970ed997c2fdc10689eeb18741353f"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/RuntimeSchema/Deploy.php",
-      "sha256": "51616326bcd8546f0e44a36c49d5ad68ceda1bccee75aaee649ec3f6c2d1ef17"
+      "sha256": "266b7fb68231db6f094430b844efcec7de11fadc73f486cebac7be0923dd25e2"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/RuntimeSchema/Kinds.php",
-      "sha256": "a65c7ca062cb351da5d6bbba84fee1657c917419e4c1120d0006e2a6b7616c94"
+      "sha256": "bb4120c8d2f36fc76da9d49477da851512660805deaada09b4b2f250aef31dba"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/RuntimeSchema/Loader.php",
-      "sha256": "3bfe932ec747172bbf72a04f0643866c792e8d1128ad41408afc424f1825de43"
+      "sha256": "374edd15bf529894a9b934f1620c08525a2cf8135fdc9ade9f25a33b6eff9d82"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/RuntimeSchema/Module.php",
-      "sha256": "43fb6bb31ac0f229c3f89109c3b0cfde6ede372d19520e557bf4fab8ad9e4219"
+      "sha256": "88f3a5f764bd09a629cc4f85084ebaebd0ef155253dd98aa0ad170f480c7d1dd"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/RuntimeSchema/Refused.php",
-      "sha256": "4290793ebd50b66588ad5a2366cde8f5e61c2f877b4776145047126b935cfcef"
+      "sha256": "290cc285faa6b986be0ecb06ea6dbf654f916bbf21ec7809a72ec9a33de6e4de"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/RuntimeSchema/ReservedNames.php",
-      "sha256": "4f4bc2aa58ebca111532626829b0ff7777caed48060265dc94b0d0e88935bd40"
+      "sha256": "22cfce908e5c6830878189769afc3ccb73c94c8b857262bf86725dd28d4c4e7e"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/RuntimeSchema/StorageKeys.php",
-      "sha256": "2ef4815c95278b4a4fe774698e6e86d3769787c09009d7a099ed054c94c41c7d"
+      "sha256": "953eab4fc64715a57496c4f06b7aaf847ae3af985e5dab7784ff50e623532d15"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/RuntimeSchema/Surfaces.php",
-      "sha256": "9c32fecb4cc76b4fe39a1d48324c1f0ac72ab2c44ed738f0915b376d2783d948"
+      "sha256": "8b610ba3d4e92d38992caa21dec5cb1f2275c685e34061e6856a2a28608968cc"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/RuntimeSchema/Validator.php",
-      "sha256": "206efa4ed76bdc725fb58d9ab1f2ef7c9cc6d4ecc4e7f8837c870224f430701b"
+      "sha256": "b1d74aea4f46bcce4be3a21ccdff4328104134548a70ab2d6e2654f6002b8b81"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Schema.php",
-      "sha256": "a1b487d9d41ac98440e9a4d9e8b7f03e0b91bc73180b32687e2f63c6cdab81bf"
+      "sha256": "c87bca55a6413bcb24b90c07f1acd64db1a0c37f9cb12c1332c5370e92a27712"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Seam.php",
-      "sha256": "5ca48ba70bf871ec17bb9d7e596296d1775ebbc721d03422d318dd4ad818db06"
+      "sha256": "a6c6a37af27fd52817612f48783d52c2ecb64e5c26180d4076232528633d4685"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Search/Index.php",
-      "sha256": "93a50bd466832e42a99365cb7428cca8b30e1c845a8a6c08949bc9e6dd461bd7"
+      "sha256": "c481ed841987056611cbdd08017db50880c4fe2c3b2d4a61c788edfe10783200"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Search/Module.php",
-      "sha256": "b4f7f30b187f9ec42daf6bf416f142ec531bb69e721eb3cace93613ddceb36f5"
+      "sha256": "eafc3c4f2568926988682300cb550285faa6f2e5019293b81c1a1893bb571e3d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Search/Storage.php",
-      "sha256": "66a1f3bd97adc778e2df87905527403deb2e73ca6874bf4f6863b31b3699766b"
+      "sha256": "cc976bd5ba62850ae1aee39ac0667538508b691872e0ccaea32e3f8a1a71adb1"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Signer.php",
-      "sha256": "181b95fcbe6a652862c1baa1437e00728d1f346da36c74ea16a778921f37e8c9"
+      "sha256": "e3efecfc403325c3df13f28221c0c7f1294c0c4f3d32f6c340f43e77958390a2"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Source.php",
-      "sha256": "729f12fc1189726973d2eb30a5aaba02ab951b9ef05fa4f24ae9983bff65198e"
+      "sha256": "5b35f65fcbfbb2adfbd77ecfb6fca1a665c1c4c2c92c72b4821ef26f3e701005"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sql.php",
-      "sha256": "117d46ee14d0f3aee40b8a37311fe5dd6c2cfd1ff7bc24cc098c278cdb95424a"
+      "sha256": "fa870be6bb88e3abfe52e76c2f7f67eda22ae17d51165f1779e6d0d71cc3e363"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/SqlPredicate.php",
-      "sha256": "a2acd7e07319cc0297e21341e7fae204194034809e16d10aa1be751d5e720662"
+      "sha256": "d82214c361d55370dfec5bd19dd19c10188a7553abc90a7b72ac1e3c75de8fc9"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Store.php",
-      "sha256": "e9bf41ba47444636093ddae66e1fde7ea8fd7d9406cc685a85ad6163ec877ded"
+      "sha256": "2b63f83785166f9916aaad0523c76c5ce0f3cac801ac3d9815a2760048e5135c"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/Blocks.php",
-      "sha256": "942012c022a387f5ffa62a44d10fc68c149569fe33307327f27323111cdd9a6f"
+      "sha256": "6e11b637e3eb50df3a3820d7a9c247003a0c5882e0b7bd2a531d60a65134e431"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/Canon.php",
-      "sha256": "c5d0daebaa24ac83e73793d29753ffbaa2192ea2e1912fcd0fe0a07488a60b68"
+      "sha256": "cad00df7b80f3c99f5940da6ff1b57cda7cb0d2189aac9bd3be3130935254b9b"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/GitDispatch.php",
-      "sha256": "893e403f81d64965a3dbca9fe6b076fb62913eb607883740333b220172ebc5da"
+      "sha256": "c27ecbd2e9f2cc0e6aee04ece07142207de967bda0e956522b3cd8e68a25cb5c"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/Html.php",
-      "sha256": "5f48430af88c584102e91fe3ac8b6fab0d1320faa92f35c92999a83fe0c82b61"
+      "sha256": "4997b47d2aa2f787ae60e1b5df7d9c693d51eb101b3bded231509bfbdc0c3719"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/HtmlMarkdown.php",
-      "sha256": "627ee40e7898f83d9080b030e58a0d9273f74653d65ce85a0177a5a22add871e"
+      "sha256": "e7525a2598b4e0c93fef4b8ad98ffc83b65b8b7921e095f31916dbeefdda2f06"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/Lock.php",
-      "sha256": "7503810b3bd89fb25b624bbfa607e0deefead878b50e63b7621075d8f9d7131d"
+      "sha256": "3a7e69aa97f764b4063764791a1d5f0024a54e4489a499aba6a892fe857cd9c3"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/Markdown.php",
-      "sha256": "0e2716b0b71953a9ebb535b60e36355579cee443b75c9b4674ee3c39a9230a71"
+      "sha256": "ee586eb948e8285ceaaf92df148c3d0d4552d6638880f984e24751dd57f0f044"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/Merge.php",
-      "sha256": "297ccfe7d3c93a72764b5bdc9b8fce2f798e9e00684f2d558b9c11e4a8cc65e4"
+      "sha256": "e29645c595bffc8db697bafae71ae7b8d6fa7d869b6d2056d62b6598368f9e8b"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/Module.php",
-      "sha256": "8eb09eead09965f26f5e9d942869819879d46e2ef5a4da5097f86da853b60dcb"
+      "sha256": "8bb026890d952a70ec8ca92d5d957024f5b07f4f4861f4d4f529cd3944db3c21"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/Routes.php",
-      "sha256": "dc4c630c7f4b928642f6dbe75c133027c2b050a10023a358c26dfb2f8ed44afd"
+      "sha256": "117b07345bd2cf4b7952da947ff98e1730c6d50b7d7cf15fa3e0f9790d1b3e96"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/Seed.php",
-      "sha256": "91335174ac03360e1cb4ebad9cfd6612194074b122a14cef6ca1b8463462be86"
+      "sha256": "a51552f834d790cd00d39a6e67964aa2944ebd16212d08cb49850c5443c27a66"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/Trash.php",
-      "sha256": "bbb107db808c862fe99c3c2346abfb0f0a9d2a113fd6194b896ccf7794ebe1b4"
+      "sha256": "4f3833ca69919f5c4ce726a8aba176f52c830fe52d0fbed177ecad03cd39921d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/Uid.php",
-      "sha256": "5aaf975604a07ce5416c7f139bc5eddcef19004bcb6277ac5bca19a3168add16"
+      "sha256": "51f3e71381ad5ed1cba0dadf28e3979b89a08ad8f3c0751055226b1e71dbd555"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Sync/Wire.php",
-      "sha256": "50cf21e87a32125a405c342d6bc237ba8939dc4d15ba196edc07647e520e2060"
+      "sha256": "68d6a12c21d0f74406fca9f2d340bc3770a65762f374d18e6e48b9fbe27d5c77"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/SystemTables.php",
-      "sha256": "3ae04293ee728a37a98ab92ae12f77979132ee60766e2e2c4afc028f4f4abfff"
+      "sha256": "a01dca54e09d586b174839b832ed9f836d8be9983a214d2d88df1131649ec482"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Timers.php",
-      "sha256": "d526c7522bef88a27724897ac6067c91b0e33f6e3528796d03e4ce3f9c1a5b96"
+      "sha256": "aa1a49dc14763fa73e7bded6da7f8c5e39072ccc3f0aa3a41cef2490d78947df"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/URI-ENCODING-NOTICE.txt",
@@ -1325,47 +1397,47 @@
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Validator.php",
-      "sha256": "41a81fa86f08d3138841e4936c0d7cd01e45468286a0be45a28604d4d4483541"
+      "sha256": "44b82cf8433f33a74587837e97aebe49b63060add9f16a53761980bac8f5c590"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Viewer.php",
-      "sha256": "91406777901c7ac2a408453fe4e6efd3b14612907673f732f8f3371164c70221"
+      "sha256": "75d0ad6f45a47b27b40991587ad558c460799adb2edbaf835eb10a20ebad4e34"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Abilities/Call.php",
-      "sha256": "0fcbe12062d540db07201dd9bb42c9509957123845ac7cd564ec18163452bec2"
+      "sha256": "0fe5073b6a0cf977f268bf3b3bd5bf7d13a8a1c3e58db935c461174306844d5d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Abilities/Invoke.php",
-      "sha256": "65bba753e1a8d604c8483ec813983095a655bce938b6c351367f43b0092a06d6"
+      "sha256": "dc131c40917f45bb7538be95b786c92d37a297b9d87163db9a6cb74417a7af41"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Abilities/JsonSchema.php",
-      "sha256": "55a64567cafc7d3fc4b6a7d4c1ed4b60b3f8e89bfe6c034ccfe420535faee3c3"
+      "sha256": "0e960918a50fa5b63a6ea7a10cd2609cefd33cbecdc526c0d7352ee7b5984a2e"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Abilities/Register.php",
-      "sha256": "964650fed2d1cfcda484b2bafa2903cb2ee9b68b8aac8be9da6ed222687bd199"
+      "sha256": "37d54c58e017483bd262b6f50f111affd60f65d2a65e7c0bdacb3c7c168ae109"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Abilities/SpacePressAbility.php",
-      "sha256": "240806c05660c1c51534ad260c66d88af9196cb127c7d091b4eed9bec63896e6"
+      "sha256": "8a42637deb5535eb6d22c6cb136e1ce1f006c0b06edc768dcee5c0f2bb84fce3"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/AgentScope.php",
-      "sha256": "d16c7b0281799788d76f0edfc644e99304cd8f297e16f2f940725ce02775d0f1"
+      "sha256": "95ad828c42df615ad03335bd3d2fae1846f4f7421a704d8af0cb8015378e2a14"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/AppRouter.php",
-      "sha256": "04ae26d63e2b5bad5e15993b29b85dc81e8cf8a3a17dc71b85e317d8900570a4"
+      "sha256": "c1436ecc620ac5261f36069159e12800dd61c6d9df4d2cdb01861988c8d643e9"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Authors.php",
-      "sha256": "51d99a3538395f7c58413ababc7426eee87acaddf2ecf8baa1d9d43469545f88"
+      "sha256": "3b0f98c360bd67ccb65d6922d2fcd4d23603ee9a26a37ab797fcede02ea5a754"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/BlockTemplates.php",
-      "sha256": "70a418152920984aebef2aec4cc1f2d38837486151278e35f0f815e53d168293"
+      "sha256": "3382feda7421d220a96cc97f02d5ab13a0bb37b3df03ca1c6f9c115dc7e0e3dd"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/BrandUpgrade.php",
@@ -1373,91 +1445,91 @@
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Bytes.php",
-      "sha256": "b6cd9eb22cf96833b1f75051d010810db3873bbbbf6c6a10eeecdf160692dbed"
+      "sha256": "5486c7723dbee53c0a251b3f8e039a41daa1139e38a8281c720db9df9f490008"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Coediting.php",
-      "sha256": "e959d9288afd98fd6301bb0b3c2fb08c6ba00ff588718c6143c0595fd1770f6d"
+      "sha256": "d14aa70abe8f467cca92a60346251dcf7d4fcb0a995874e7e4a6b9f438ea26ef"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/CoeditingStorage.php",
-      "sha256": "8645d77bc9acfa4b268ad392f5c96314e8102dcfff624a5b9d448d79500d56ea"
+      "sha256": "36e98c33e5dfa9a698be8e02de0bd32d13005198b7c49c36b101bf75e55ffd56"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Comments.php",
-      "sha256": "ca5c68291e901652b9146151e84cdbee8c742cb0ee3b988bb7ed8e3ac48543ec"
+      "sha256": "d870f0ca2e34bf8c16294e4ffbd06ab55d8cf50d51ec64b1b150de457be3f22b"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/CompositeStore.php",
-      "sha256": "c400ba607a1fb00385625260c0bd0b20f3599e23767d387799891dce0cbb562e"
+      "sha256": "f68f09a24a713e1204f6e70fe6e022a2bca832117a0519dd51ac758202df1dfb"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Connection.php",
-      "sha256": "9fa8ca6b1a45cf870e068620a4e61de55009dfd1d079c27555f692ad32c2adca"
+      "sha256": "e243ac92f2df480f7be2071c9daf4b7bcd450031bf5deb41e542d2d5500b6572"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/ContentPages.php",
-      "sha256": "66ce42b6d585a4392e463bfeb68d1f1a2d0ffcf089571b2dbd6a3fa6a8e129e4"
+      "sha256": "d1164aa149173fa6af7f73bb169e9ace9ab4c819064e10fcef7cb8976ba7c863"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/CoreAccess.php",
-      "sha256": "9036d513d8e60563b7df1d8f53642a193c02166f69b0295d7734160e3838346b"
+      "sha256": "8c58b2a4348369c8a90cf44a043847474eec6eafd1a81a9c0c773cad2b91994e"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/DbError.php",
-      "sha256": "693c00a8ef5cb3523f76711bd4eed2f19f2df1f25fc90f33ec9c21fc948efb10"
+      "sha256": "cb3599976e6cd6c05bbf841b2454c11b6e5d79cd3d2a9f0206b17eb92321a4c1"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/DestructiveMigrations.php",
-      "sha256": "d2d40bacfacab239f6191bb6a67908c8c7d23325bcaef3fddd10e375d0623907"
+      "sha256": "065c8f5d04a1ec7f32d0277481ddc0f954eb46747c1778aa66e079b913a32c2d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/EditorSave.php",
-      "sha256": "865f4bd4503aaaee8bebca7fca48fce64b7d08711a87623d6c3913999e25e509"
+      "sha256": "59a1650cc463dfb84d870aa59ad9ee475066414f2968995e4ad0cf69c938464d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Facade.php",
-      "sha256": "9fa2c7913e6715584600d032cac7d2884240dbb58af2cfe7ca9dba29083fff73"
+      "sha256": "86e58a9648ec60269101878f12facd041e9f3d6c9f890621498e4ce1e1b2d2a1"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Functions.php",
-      "sha256": "c7296b238ba5d4190947cea441072b7b8982fc9a2ff945572563b2f067778c1f"
+      "sha256": "2bb2ffcd3236320d275e3420c2d6de1a0123b858f375c1e7340a1335e35df643"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Guard.php",
-      "sha256": "51943680daf20d2f5f775665ff91892a7c2f9e16886fa7d015c328ffc2091abf"
+      "sha256": "dd990d64b6f7f06c23171caec6a17c6320790b1a3ea06b010ba2149a5ee6153f"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Guests.php",
-      "sha256": "153bf4bad63d9ea0b3a292206b91b85f4627de1664442377e9d090fb0e062619"
+      "sha256": "903f58b0f544457e9286b573b4bae67bcf72c4f3cfaaa7b5b70f4f975dd2d2f3"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Hardening.php",
-      "sha256": "17c037fc6874025dd2d73d0165e0ec09c42495c7033d0b53c40009272f6a03dc"
+      "sha256": "59510d6d535898df3ba1be072014ce246c7a29765df63143472cc9c2cb891256"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Hooks.php",
-      "sha256": "2d8961068f842ec0f24647f8b28a0404eff0636694d079cbecbe56c80332050d"
+      "sha256": "8c1bf9694eeff901a2de78377019d6436aee15e5b61d8dfdbbabd1551e53c5f8"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/IdentityBridge.php",
-      "sha256": "77c60bd1c0d43cfccc3b5ec8d370e463a2288368f54dbf9faddf31653c3b1e82"
+      "sha256": "fc3fa08ebd959069c9a4c83810b28b10dc0ace943cec3deb067c49830060820c"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/InstallMarker.php",
-      "sha256": "d8ffd54795f6cb263454fa2c182c1ba80b40a9483d4d87f558b01e2775788ffe"
+      "sha256": "7056b5486716338bb7f8b64a31dd2f8e658ca5a3ec9081168e3c0bc2d5bdc286"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Jobs/ActionSchedulerQueue.php",
-      "sha256": "4a8b4a76a6a6a162f095daeaeede1ff73c4bf6281d5df6a23b384624b3950b31"
+      "sha256": "1b37e09b5b05c969aec04324fbe98c648bfb000b17ee90422cf4f843112fd7be"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/KindUrls.php",
-      "sha256": "8e10ae3996105903302628b09bd7729b2c450f3b1625c27b04ec38f250e557e7"
+      "sha256": "758891cd8e4bd134ff9d764c1cbd32f386d9cec14073ef1c8fd4bb711f3ebc2e"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Kinds.php",
-      "sha256": "1f82dad7f1efcc38b927674a474dbe82196d5b56c4b71a408d3322a9148fcc70"
+      "sha256": "5b3bad0a28014aa18480f524107a3e1f3b61d7bf37e594f15fbf01c8c5032f42"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Legacy.php",
@@ -1465,199 +1537,199 @@
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/LockBusy.php",
-      "sha256": "6eb1625ead304cf7827624945590f74b1df53512858d99131aee0b4bd8bc4844"
+      "sha256": "82b2ef1f9b5486632b77ae9e5b8675ac439028b7c90f404bd0f97c707e109507"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Locked.php",
-      "sha256": "0c529cf79d5e21d91de66c9c041f7035e7e1a97806cef59f61d561d0a8f2812e"
+      "sha256": "9a44d292284a908ca992eae5509b061909692aebc6ad691c8d80a1a262a6192d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/MarkdownTwins.php",
-      "sha256": "1ddb7de61111bcd2588bce9ddf256abd6161f53b6c72a401966e7e286a9161da"
+      "sha256": "868ae639e97d6257d87d395dcb9c0c3263ba3699bfc8aa205fc4afc1a146e40c"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Media/ImageCdn.php",
-      "sha256": "677b4bf34412f8c9ad53ad3a0930eb35509039904135abe13774b567263417af"
+      "sha256": "4218eee2979fa1dbe50cb0e3727057197940defb611df491b4b530457af7387f"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Media/Rest.php",
-      "sha256": "4cddfabe66a4becdfcf77fd9c465bd80d27bd560a8046bc4efc1612c1ad2d7a3"
+      "sha256": "7381dbdc48ddee2ba960e837998ec904434eb846faa7e14e880c7062ae7f4713"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/MigrationProvider.php",
-      "sha256": "82372ceef86cd7321b05d71ed7b640a80be43b440f1f2f6801ff8c9c6bc20f34"
+      "sha256": "f67ad4c391bfdacae70b9197c1a046abd408b12837c8315cc38e551b8ad72f65"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Migrator.php",
-      "sha256": "14f4020183c062e0493fce4d3782e5221251dc067f3d3e2cf738042fd4b514c9"
+      "sha256": "de30854b6d81e7b163c22c03c9310dff497af2cbfc04451a69bc5a8b0a370097"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/NativePosts.php",
-      "sha256": "c2f33e3c229cc50fc0d3a685c06527599f4820d677d8f4bf19b168e9402bba3f"
+      "sha256": "ab32837bc99a82fe6c40e05571becd4c96fc719dd6dafd639798850fcf4c26aa"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/PageCaches.php",
-      "sha256": "72533f947441828424e85c586557d136c3135bdf492ffcf00eb7a960e3bddcd6"
+      "sha256": "6690dcfd5dd3ad53b78a043d013ae8b6f898d0882017af684f2c832094cf0604"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/PendingPassword.php",
-      "sha256": "f7622424786fbe979654f6b8f0d8d43d693ca915dc0a43d9d61e8c0288bdbe1a"
+      "sha256": "ea16796cf3f509d05d010742bb92625d63d30edbc0e736b884c20d354559726d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Platform.php",
-      "sha256": "cc12b51663ed43ef45f0f8b742c1b03f76ffa416438db228810f5eac0036fb4b"
+      "sha256": "bd19a0124f29ed5a97e639a595fc2584f7747bb517f39dc279d8b077ed5cddd7"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Plugin.php",
-      "sha256": "91742db1e75bd71bd7ac143aa3b90977b3e176ac759148d3cf61e0420ee69e2b"
+      "sha256": "b31d32a6a2ae6069616db3cfd9101268a6eb78f8faba80c98d57ffa3cea9e941"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Polylang.php",
-      "sha256": "1c9d76c1d790eafc2e2589dfb7d03cd36cb0729ca013592a2951d28f37bea781"
+      "sha256": "8526d5b60f32348c6f15627f961d553edc9406bdf2ec3e3929551f58573f3e5f"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/PostMeta.php",
-      "sha256": "7270e915be1a8b056af44be6a1cff68f55dd39ced9be9623a409b6dbc041afc0"
+      "sha256": "e14fb36e993fbf50b704455a7d630794de058969f53b267e758ece21effcd159"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/PostsController.php",
-      "sha256": "ca47b9fc523a87d3f78550e55dc1141bd2bf18737d3c4b3875ec7612d1228578"
+      "sha256": "5562a0f5badfb7cb8948db645e10863e809f0dc261b42815b46049c4f1e39291"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/ProfileForm.php",
-      "sha256": "ca2cf2798a3c2ee91c86b682ba3ce2b5d8f85ab6188ae54927da8354707e43aa"
+      "sha256": "45453de2ddaf57efbceceba79d99518ac0505a88d83bb84db3e7e781412d05b0"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/PublicFiles.php",
-      "sha256": "afb6ad955dedbff1a3699e8c23c291fcbdd075d3de7600c123d462012f27dbc6"
+      "sha256": "759531391bd3948e22556a7eee80b5cfeacd55bebf108e762fb1a3d7816accc4"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Purges.php",
-      "sha256": "a60d54dd4a64e80a21b37ccf5a5cc02e141b4340db843063d85a01ea912344ee"
+      "sha256": "36e0cfad875259cf5d6cb788f1b3cb39aeb3c75db7c6dbc26a27acdeeb41c346"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Refused.php",
-      "sha256": "d15ff2b75f5b7445e923fe06c1ab3c14517ee2000a72c9323bbf1a6efd6510da"
+      "sha256": "f2e02f9f10c913593a6b2da98b983832068748bc977837d42d816ca00f2eb11d"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Retention.php",
-      "sha256": "49dfcdabe20eae64addad9a7dd510d147b3557b0a4d248199f9a7697b490f3a6"
+      "sha256": "baa9f09af5c811fba8721ea0fc8407564043ef51ce2a96a9289fc220577590b9"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Rev.php",
-      "sha256": "a7e7757120841eced86b326b8643df70c667d4f441fc62db4448894a3e8967d7"
+      "sha256": "20d3a474c28f7376debd9bff3e1485a8ffed729bd49260ef8d5cfbb2f681df81"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/RoutePages.php",
-      "sha256": "4ac6f4d7c45d0e229ef620b817fca57480b64b801d341329e21cd36ddc36c397"
+      "sha256": "d62d32357894b9431a4cc118b0919ec1c4684a552b7e23bbbf9d0c5f26a3d0c7"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/RouteRequest.php",
-      "sha256": "001a33a27d9b63be43711cbdb4fd21d2419990d037513a408ed8f01db9b78e92"
+      "sha256": "282cc305f3392606c8ed802675d0259c654dc78c98159384109442c1ec5ae389"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Runtime.php",
-      "sha256": "8081b64c447e6f921cd25824e59701a93718604ea0e52aeed3ac39926cdabbec"
+      "sha256": "be0f300ede53a8215bdccb8c645721c44f054721bdeadabd3c6f2cdf77268ec9"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Scf.php",
-      "sha256": "d2747869108f037ef1aaaec187d7a0ba527ff80f176fe763ec57b4cea5ea564a"
+      "sha256": "0f619fe4f619901ca577dd236803391b9da1588c280e9af6e0a255ef4d29dc6f"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Scf/ConditionalLogic.php",
-      "sha256": "3c0ca3726dc3b51063ee55a99d0960c5604b6c9ca3a5b0351e08b32d05fd8601"
+      "sha256": "680899f9ed39b15e9bc83e46baf4bd91e4501ae652c2e46661993f1594ff3b64"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/SchemaCheck.php",
-      "sha256": "f3313cdc20e904d74ea300407add166633c47a05825c6f40f4d4d008a5d34c37"
+      "sha256": "4f69b8f4b79ac317aa9a2d86b7ac92c158c1298aa5825f8b50f81a22b3c4c990"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/SchemaLock.php",
-      "sha256": "5c231d387e43bcd2adf3710fedfede499621ad248257c10e7d0a5d70686d40cd"
+      "sha256": "95710119fc73731fc3067cbcc740fbf1fcc9f8b9398b39e1c696da8e9cb493e6"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/SchemaRefused.php",
-      "sha256": "07b06f2127382635fbd6d83a112a7be8c838f605fff70b4267946cac3eeacf74"
+      "sha256": "7e431160105e42a27c31ffe499e02b1120e56b6c7ba46ab4271a04cab4f30190"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/SchemaVersions.php",
-      "sha256": "ccc892c721f931e0c25abbf6689dc12270bd46f6b1271e69cd3c565aae28212b"
+      "sha256": "1d5e4b41c54ccf537d2db549e223e78b8842a4700353c403c33e0a96ada4594a"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Sealed.php",
-      "sha256": "d8e15720674544a9f50993ed737aaa8c6f640a1fb41ef8facfc52d73c6766a42"
+      "sha256": "aa9b2a4b1e227b91221781bdb8ac4ecd3c89450e5360dc8fd0f19243ed04790b"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/SearchHandler.php",
-      "sha256": "4a005d3fd9fda6f0145cc6bd7f40d852c4870ff756568d64b4c5d62ac6be0650"
+      "sha256": "aa8fde8c4e3652bfd5851490f6d5c200863555a847a9e6b545c601aaa35e912a"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Sitemap.php",
-      "sha256": "95373f353d9cefcc6cb0021f45acd43fbbc944e886689bccf08d7e8a94ded8ee"
+      "sha256": "dd386b181f25e3dc036725cbe2ff7596ed0910c8e09a5738e2a1248643185aac"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/SpacePressQuery.php",
-      "sha256": "1c557e8eb1a2370efc4b41ce1f5225ab43621712294fc9b7fe43fa09497cd389"
+      "sha256": "28b41e11aeeaeabf37642d2a9fdf742d3773cab5485e0c5a2d2a8473dc600b3e"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Staged.php",
-      "sha256": "e4a05186b3d0a53e75225d7f23f15c8354cd148c1b907c09cc9f6c8c12758b53"
+      "sha256": "7e45a9d58ed7d58f69d5eee4e7529a6656688973e096c9fa6954f146de42de52"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/StaleRevision.php",
-      "sha256": "ab37a9a3a3e5c6e051e09575e05689fab5ce36b0349b63366c7e01998ebbd3bd"
+      "sha256": "3a5f0941336f5a38851e4ab651991eb9c7425d3f0b2897f4d56d2cd6305cd076"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/TableController.php",
-      "sha256": "49bbc59b94931990c408dc93e9b560335213ae34a6aa134f1da6b7aa531c1ab4"
+      "sha256": "6aed1283c77814fd7ec9fcd79c89db86b043de963c853dc6260eb29290fbbafb"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/TermMeta.php",
-      "sha256": "6668879b168e0c418ff1ac64283d1d7aa9c78c50cc56c167e82b67f1905b156f"
+      "sha256": "3c0640b563595d96397bd917b53b5800afdfb1657f7beedd0bfa0359c23358f3"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/TermsController.php",
-      "sha256": "4033a1eb8f5ad47050c8a31367a3d94c8337e54ff070fbe04e12e9e7e4ff348c"
+      "sha256": "3cf15641caf6caa604c9cb6e12c157d24638cdda2a62648d7ff1837fd31b78e7"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/ThemeStyles.php",
-      "sha256": "5a745af487d3b50397113e983b9b7a27aeed1d0b80e6d517e0ae38a8d58b16ca"
+      "sha256": "55306226ce835166615b863055e77cb6679f1429c47ccdba50c6bed63fa93348"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/Uploads.php",
-      "sha256": "937e1a6b07da568401370d827fbc46e75ba614ef60685de800691b7859f1c5f0"
+      "sha256": "00f14a4c7751874066082d057b21e166f42c4e9f6baa2ae6456ab87c0ef85655"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/UserMeta.php",
-      "sha256": "a42fc9e1fbc1e08cba16fc233088e5b105d6bbe555e0d4648227072ee496c088"
+      "sha256": "4d8b937ecad40c60c890315d76f0481ed01f38807b5e6cb1814b4ea7c6e70f14"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/WpAuth.php",
-      "sha256": "8e0924418c3f2c55721924963cbe96252a45cc1ef3db168d27d15dec820d6e4e"
+      "sha256": "539c5d4e25f35057d397ce4aef24e344d57d89c99cabde728cfb48b408afb9ab"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/WpFiles.php",
-      "sha256": "672af1dc477fbb46b399b084c5ee4c3482944be45b993b50afddc95520863fb2"
+      "sha256": "8502612c097d5e8597f964966f379bb260913ac15f51a2d810f452fb3b628362"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/WpMedia.php",
-      "sha256": "5a0ce458fe6504b58e5616942450302ee17ecb42cf176b74f5c1cc848e2b0736"
+      "sha256": "6e1f141bdacee809cce744f9abc65b5919f91198d68c7c20990a2c598c16d19c"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/WpPostStore.php",
-      "sha256": "f7b7be247ecfe79c042960979927b21eae38e4567354d88947683fcaf36832bf"
+      "sha256": "80ed08fed52b57de63d877f8cbe166409da43fa7b1892c48175a06f28bc9dcd1"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/WpTableStore.php",
-      "sha256": "00897dd603b554ed89a16509110feb950b5d773716948449dbbf932f4549b9b3"
+      "sha256": "49ad7f599c5c97a9eee6bae001ef722afabbc8830b8d4058e79bd371d4bc4f24"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/WpTermStore.php",
-      "sha256": "e76c21942fc633def29f8f2b5dc3ca0b9494a000ff43e7b3349251d56804f769"
+      "sha256": "c46df4b1a4e44dd911df00296ca51e47ec66c0604d22b0efc485508eedae50fb"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/WpUserStore.php",
-      "sha256": "ab57f9b856cc355fb38f29f337e694299f4d576e0a41c5429ab11da9690320c3"
+      "sha256": "a0eb65430143bdb0b35dc047c1e80ec10994aec16fe9a1a45b9ce01d0b55d761"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/guard.json",
@@ -1665,7 +1737,7 @@
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/bootstrap.php",
-      "sha256": "02e6d295ae8c731902a107a500791838d512ed5397442685fceebd57f8b25c15"
+      "sha256": "aa1e039e084961a4297b65b074d42d877eeee0614e56ec70fdef8cf9a88f13bc"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/theme/spacepress-default/parts/footer.html",
@@ -8309,15 +8381,15 @@
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/api/view-config.php",
-      "sha256": "bba55b80786bc876fe86574df01a51ddbd73050a522350c6f13048dbff1277d1"
+      "sha256": "421d5675b672381e8fca03ac1eacf196610920fde844d586b0a02ce77f5b604e"
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/classic-route.php",
-      "sha256": "7cce9010b6478c8f1301010be86ff7fa85fad06f130f9852984da0f3131657c0"
+      "sha256": "1fba5bb94f4e2b0f782681e91509e5ffbed182a1c0308bc1a470248680889bb0"
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/dashboards.php",
-      "sha256": "6c4cff8bb6ed58a902d80ff602fdfd945dc2312c6f78e79508a4dace41ae7ef5"
+      "sha256": "8cbb2722c9a7269b156f97ea08d4b5a57ed7f9ef2baea6637e08dc527d542d67"
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/i18n.php",
@@ -8325,7 +8397,7 @@
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/load-libs.php",
-      "sha256": "52124f57c0a28495cea15a9b6146683d84f24673b1996c271e67fff2151d1789"
+      "sha256": "8c6fd7539fed59276ae395ba7ac8ef630fbba393275dd8667c5efefc7f564ebe"
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/menu.php",
@@ -8333,7 +8405,7 @@
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/pages/admin.php",
-      "sha256": "3f5e6eb01936f870b229c7baa93553133349cdf1d604eb85818495e5209848df"
+      "sha256": "165cdfa44d0df0f1663e7726c80bc7189917cbd2ca44f1d8eac4c34cbd185311"
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/post.php",
@@ -8345,7 +8417,7 @@
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/rest-api/class-spacepress-admin-rest-editor-controller.php",
-      "sha256": "651723b3433bba6373c3c0aeb633aae6743d5549800238943893d0397be50fa4"
+      "sha256": "0cc625c6bc61047abb4c2862a41a152fa27121b643f8e4a122b54e6ef02c5c40"
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/rest-api/class-spacepress-admin-rest-field-collections-controller.php",
@@ -8369,7 +8441,7 @@
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/rest-api/core-rest-api-overrides.php",
-      "sha256": "dc8be02c08e90c54060e82ae8296c6ddea6f51528c12c622c457573104881c83"
+      "sha256": "68cbed50bc2ed00ea7436a36f3a8a53559d2f5b13496a6d8f50c5f002f36fb08"
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/rest-api/plugins-rest-api-overrides.php",
@@ -8377,7 +8449,7 @@
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/screens.php",
-      "sha256": "29dec50aca742a6922cf2e388d59c3e696ee9447fe58726268d5fce785eac58d"
+      "sha256": "e3375e01b43424d2d8051911cdc3c7335195f808cd1640c93a1e6aac43db0611"
     },
     {
       "path": "crates/spacepress/runtime/admin/lib/site-preview.php",
@@ -8413,7 +8485,7 @@
     },
     {
       "path": "crates/spacepress/runtime/admin/upstream-inventory.json",
-      "sha256": "110f8bbb6dacd71ae8ada1dc63ceee2398971baa223122b52a953cd2fb26a7a9"
+      "sha256": "54b7498ebc4ab3baefe428043cae8f2d43dac0cd8af8d4f392e902e5169de3cc"
     },
     {
       "path": "crates/spacepress/runtime/admin/upstream-metadata/adapter-originals/dashboard-widgets/core-quick-stats/package.json",
@@ -9597,11 +9669,11 @@
     },
     {
       "path": "crates/spacepress/runtime/client/index.test.ts",
-      "sha256": "3d4341de3f8fc34c9de82cb924c299663d54106cd0727ea1849822552ad80303"
+      "sha256": "51879d212310b00477f4603e778b3d0c9e4c6026348b693cd0bb1695dc7b03f9"
     },
     {
       "path": "crates/spacepress/runtime/client/index.ts",
-      "sha256": "0153208a80efdd90464a515437a4505308f736ef512c83a3a1eb0050a06855b2"
+      "sha256": "82a705ee58ab38fbe12c6f2f270dc7f512e7457aae3d6d7038172c65d7a35c4a"
     },
     {
       "path": "crates/spacepress/runtime/client/react.ts",
@@ -9641,39 +9713,39 @@
     },
     {
       "path": "crates/spacepress/runtime/identity/spacepress-identity.php",
-      "sha256": "e8cb858723018ab6ee2ab5951240f06a996cc45cfd1cee5aad26ff85a1f016a0"
+      "sha256": "3d8ffb7be78941201d9168510015a464376e1376a33b1790111b858074df365a"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Accounts.php",
-      "sha256": "61890d77e1c447a1d34299d52da01c42f6e3391fff80ba56f032990b509f0af7"
+      "sha256": "03401ac8ade300dc502bc5b9216111c9d21b6fa93914ab565c2b39209ba855ae"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Api.php",
-      "sha256": "19ec957306269dd21188cdf2c5e8a30e1265bbf678a4def278a85b5adefb6cd6"
+      "sha256": "c6876ae49a10ca8645bddacb72ca8d6f12784e43677808a30e4a8e7cddd2b0cc"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Applications.php",
-      "sha256": "f902277e12dd469381d8394f7fd41c4699cc885203a4f3966b51563f7723fcc6"
+      "sha256": "591dc5d54ae063d3c9da20a98f0dbc6e1527c8bc228f1df40651f879aeeb5469"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Bearer.php",
-      "sha256": "790198c0178e0c9860e5e68ea233f4dfb76b57bf484805e488b4fbbcfb2fdb3d"
+      "sha256": "8e6af5fb559a156e12f351a4e79092e9738895ad3403857fb274bdebd098aab4"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Cli.php",
-      "sha256": "798999526e2128f62f3b76d7ba9ea8842bc965f67a229823eef7c200c94481bd"
+      "sha256": "eedba5f1ddfa1f5634336cc5e8f9d1bd16a31b3f1bbd84a38d5dbd75d7ef87ab"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/DB.php",
-      "sha256": "76830901e976e5b68c500ed8ed38b0537aa392f89e228d75357cdc951531bc3d"
+      "sha256": "2f411fca0934e3d145474a40c3ca9121624bcc9095070545bee3c23f71345070"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Failure.php",
-      "sha256": "16520f846adad4ab85a3c726ae6c0d15ca2eb877c1abd726165d8985426b2b21"
+      "sha256": "ff6771fae83227506d93bf37600ea80cfdc8b75543a65cc03e845b8e51fc4da8"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Keys.php",
-      "sha256": "167d85f279a42d0ab84f6f2453a9d639459fa71a59e8840764ddb6b6319a7e1c"
+      "sha256": "0af884fa1ac488cd6341a06aeb39429c8467999ce566a6e66079d08698ee5ff9"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Legacy.php",
@@ -9681,79 +9753,79 @@
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Maintenance.php",
-      "sha256": "e257a4afd059bdf32d817c04a671f44a5e02ac6019ba5b20f98eddf4238d5fad"
+      "sha256": "4a07753003cc0beb82a103c7d8c999fb0bd24d2f4e6ccb474375193f522b8645"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Mfa.php",
-      "sha256": "fb6389c9d23ebc20c9b261fd41278ef50b6e64f3def38e615d71a07a2f3b096f"
+      "sha256": "5c546c618db536ff4786365c462cba2afdfdabd19cff15170b97a22247cb29b9"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/OAuth.php",
-      "sha256": "01a2e6bf7448336ff6d0d3e21cc281f99ecd55196cd9e0bcd0166e10afc3d2de"
+      "sha256": "305230979d8a78cdfe459502c973720327b18b403981453416c2f66cc10ba267"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Organizations.php",
-      "sha256": "7ca44df13ae9d162a921c0f6aa5602be462dab9564b8a982abca40633c0b7b20"
+      "sha256": "01e6b69e9d4c9778d1eb3427aa14d9cfe1f4c0bd3a3163c2d855a38ce90bc67a"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Passkeys.php",
-      "sha256": "fda88bc29b20173e29728d6ac38a71fb296d74d19c22fe5d78e7190b10549a11"
+      "sha256": "aabeee8b4c2963e5fa5ba251e3a17db433a3fd39b06bec48226392b37c2ceaff"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Plugin.php",
-      "sha256": "be17aaea0fa94fc8d14913f6ff7d86647010c78b8306dcf01082352b54567223"
+      "sha256": "30a37b0c94b5ca57b3a850241a5166d2f5b1f5b1fa53a3c09fb484c6acc2ca7d"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Privacy.php",
-      "sha256": "542239a6191949c77b13a4e35d82e85eada3ad7f9442a626adf7c0b135f5fde0"
+      "sha256": "bdeb42f80f24dc182ec7a929503b75730e7cd6ee06238e89973e61675d5bf529"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Protocol/AuthCode.php",
-      "sha256": "80d82a112be1040438b73ac7c3c318a5805e4cfe657750c7e898f582f8bf1e8b"
+      "sha256": "c9d6f80e70b42672a1918b5f82dea9beffa16eddb2b171b8218fc1d6c32af22b"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Protocol/OAuthError.php",
-      "sha256": "9822b7202da82985b32dce873a3d80621bed3fe93f354793d1d015dd7563cfb2"
+      "sha256": "51db6af76690b5f5e776f80ac8d7a3586ebffe82ee95b1d17e1e663493c8cada"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Providers.php",
-      "sha256": "61b629fce9f430b8197ebe88aae40c3efc56815780d1a8ecdd3dcdf0638c4ece"
+      "sha256": "7d672186f2f1e79f4fb6e479498dc8f93486ceb4b8415ab17b92ac337073bf0b"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Providers/OidcClient.php",
-      "sha256": "37f0da1fa115f2e3319c6dfca66984bb74baf9e89bb0de666a5eef30c55d2274"
+      "sha256": "102e32547b55efe644dc6fdf8ccebfca534a814e0f707cefe84af1d5a68734e1"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Schema.php",
-      "sha256": "f0238c1ea36124cbf9dfeb13478ec372cdb9bb6fe4580b96dbc0a3aa07c9269f"
+      "sha256": "c84e8ca45b047f22a4a151446fd158d81a71494682757ae947bd4a2b66f41d0b"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Security.php",
-      "sha256": "a75c0a003cfd76d4a04341431121f8375e145d98b202f0eea64bbaec5339650d"
+      "sha256": "7e80a7cf113eaaba40c447e43d54d85f5a53e36b0cbda0d40b745feebcf9b6a6"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Sessions.php",
-      "sha256": "273aa03cd34a78a09aa3a4bad1e7221445d9859e98a8b16a55d9525af650b50c"
+      "sha256": "09890faa9773cb6d7af6af86852a1e9153d0bd07588e52508cac18905ffe0310"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/TwoFactorProvider.php",
-      "sha256": "4ffc8fc9900c01e23dd768aed8786dfdafef49aac044671e77be3652f90980f1"
+      "sha256": "e5f33a09f420d73568b4a3e39354f4d7f7a94540c7083f6d5b1d2887ef9aa926"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/Webhooks.php",
-      "sha256": "9dac0086eca82407e4d7bc45560a739964fb163d232b1a05d94e46da2558d8d6"
+      "sha256": "22b2ce94b2a3d43305eaf1ad1efdcd5dd634176ce86f59e5c8755231f38c56f4"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/WordPressSessions.php",
-      "sha256": "ab2a79467063430adbdee9a280d7a15eb071e69db212c4f3650ec17e1df4d42d"
+      "sha256": "3ea810f32e439ed8e3266c757992344fcb7da2eedb19218e24da0d64ebfb2f07"
     },
     {
       "path": "crates/spacepress/runtime/identity/src/autoload.php",
-      "sha256": "2fa5f44f30646bdd71832be5e03de7d0cdaae15dbfe05db34cad5120ef9bc836"
+      "sha256": "4acef2d847da2995d778701ce74ac80d7d5f991d30ed4513846561e4540e28d9"
     },
     {
       "path": "crates/spacepress/runtime/identity/uninstall.php",
-      "sha256": "ff51f37ac99503664f9408591518916409528b12ea79f89548679b2810516503"
+      "sha256": "5eac37fee3b1bf2a4e2a17b6daf7994e79f6d8a09fe3ebb55260c7c33b50e05e"
     },
     {
       "path": "crates/spacepress/runtime/identity/vendor-prefixed/.manifest.json",
@@ -15321,11 +15393,11 @@
     },
     {
       "path": "crates/spacepress/runtime/spacepress-plugin/spacepress.php",
-      "sha256": "3352b505c3fb90befbad8d629de2c456db4725635fae3bb2be6b3f53edf94408"
+      "sha256": "57e931bb6ef6788de00d3af59d9f254d49d1aeef00f55904c88c24f826f59849"
     },
     {
       "path": "crates/spacepress/runtime/spacepress-plugin/src/Deployments.php",
-      "sha256": "e01e127b522bf747486a4aac0fa17740583aa1284c9234caf7ea90d79fe2dfbb"
+      "sha256": "9b7188639ed0d19ccccec29392da4b171540fb06d86db4318a6f189f3ed99466"
     },
     {
       "path": "crates/spacepress/runtime/spacepress-plugin/src/Legacy.php",
@@ -15333,51 +15405,51 @@
     },
     {
       "path": "crates/spacepress/runtime/spacepress-plugin/src/Mount.php",
-      "sha256": "2c6a958b18e690d20b7cac04e80650c836ffb69020dda148bc940cf5494a8cd8"
+      "sha256": "b669c6f7f2a51f97e1317008adcd0a6081b2af457b13b4f33752af583c53690e"
     },
     {
       "path": "crates/spacepress/runtime/spacepress-plugin/src/Receiver.php",
-      "sha256": "f4bb64f2e3378b5c292861cf48fd9319b97a3e78852e7d3cf436ee6eca76372a"
+      "sha256": "eeaa3dd82c8b13d976c40b7b6496aa9c7d34f3aa6cf979fc303e997db4269300"
     },
     {
       "path": "crates/spacepress/runtime/spacepress-plugin/src/Requirements.php",
-      "sha256": "2e79841592a527695d2c1a78f531a1dc2cf163cc3cd40da6d5c6d8462777babb"
+      "sha256": "246aa0ced765e66603dfba5e7eaedcf9960f3f2da5ecfeafb6058fef437de650"
     },
     {
       "path": "crates/spacepress/runtime/spacepress-plugin/src/Setup.php",
-      "sha256": "27475b49d60f74ef3a5e57cf229ad8e83f784c20b86689b28079a47d42af7f75"
+      "sha256": "78a56349ec3599a8274ea3fd2feee53b1bdf2fc59fe08a8361df109fc8b6f58c"
     },
     {
       "path": "crates/spacepress/runtime/spacepress-plugin/src/Site.php",
-      "sha256": "4be02fa9455bdf0ceb2754d8635849a42774a044f961f11034dc5035279c1511"
+      "sha256": "822ecff50b4b1a385e03875370febebc2c0cdbeb28cbee4ec7eb9e2f5431f4c7"
     },
     {
       "path": "crates/spacepress/runtime/spacepress-plugin/src/Trees.php",
-      "sha256": "db5be9e245d0d8272a86b196d5008a353944c32ccf55aadddca985540c9e95cd"
+      "sha256": "8761b3a828ace88a0b51c651129a791587009ed9c3c84a4b46eb053ddc9d3413"
     },
     {
       "path": "crates/spacepress/runtime/wp-plugin/spacepress-app-uninstall.php",
-      "sha256": "5f9c67b4371e5637a37eef17bad31fd6e140f46e77c9dfc13dca522e627b17cd"
+      "sha256": "8220ac1fa6b2c09d294913a7b4276d21e31df9e8bc858d9c96edc695e915207d"
     },
     {
       "path": "crates/spacepress/runtime/wp-plugin/spacepress-app.php",
-      "sha256": "0bd75ac22594812ffa6cbd8a5cf362260f2c632977cc61f03bad7925cb2d2815"
+      "sha256": "8a720059f9e10d6104689d6359f74d26004e3cc7bcdf6e5700d29e46320e5588"
     },
     {
       "path": "crates/spacepress/runtime/wp-plugin/spacepress-commerce.php",
-      "sha256": "9dc84edba8420566ce0b9fad89ce137fe5083e11063be732faa86838f6366353"
+      "sha256": "45b71261ffd802cf521125e60852363b4fa520c8c3ec697da2640be2c8ff9dc1"
     },
     {
       "path": "crates/spacepress/runtime/wp-plugin/spacepress-loader.php",
-      "sha256": "6578dc859bc0cb190dcbbb67d88b3be0dbe27a534a31e33b1e9d648889abc4d0"
+      "sha256": "330ccd8f9fc4f17366b002f659e1f810965e7d592418d7f8ef96c728a46b851c"
     },
     {
       "path": "crates/spacepress/runtime/wp-plugin/spacepress-runtime-uninstall.php",
-      "sha256": "85310de1e6acb9ea16ebb9d521e9850dc0f158d8fb4f02cc673d29aa403ace92"
+      "sha256": "302aacf94d2d0741ee572c39c009c84a4fb7fd5b9c3e2c0bd39376a19806ca8b"
     },
     {
       "path": "crates/spacepress/runtime/wp-plugin/spacepress-runtime.php",
-      "sha256": "73bc67b010461e3149b86f12d4601c26bbf4d0e2dd7cb17767894e524b347b8f"
+      "sha256": "351008a099f7709b6bc515178537ad8e40651374a7a6b24f8971e365a5bcd8fb"
     },
     {
       "path": "crates/spacepress/rustfmt.toml",
@@ -15385,7 +15457,7 @@
     },
     {
       "path": "crates/spacepress/scripts/deploy/local.php",
-      "sha256": "386fe56bd3a87d3ff52134142c64893a5c490dd4093cf3b9db063fd66050dee2"
+      "sha256": "029d3369cfe0ed3e3a7be8e913ab5d82813081fe7c42535c39cc1f981d3b61a4"
     },
     {
       "path": "crates/spacepress/scripts/dev/frontend.mjs",
@@ -15401,7 +15473,7 @@
     },
     {
       "path": "crates/spacepress/scripts/dev/setup.php",
-      "sha256": "c3f9e9be482fe07d3461223abd9073fc29f151ce7134a0f361d11238f3f032af"
+      "sha256": "11ef09976346fad7a9b94b21d758d762d24e0973598790de4b2fc4708e50ce62"
     },
     {
       "path": "crates/spacepress/scripts/dev/studio.mjs",
@@ -15433,7 +15505,7 @@
     },
     {
       "path": "crates/spacepress/src/builtins.rs",
-      "sha256": "2ad10a98b52558c6b1cb42dc3e476ec9d2a80606305fd276746c56424117d316"
+      "sha256": "22d3080890a0ea6d56301598f5c3048777e6812e5dd2831e08544acb8b93e929"
     },
     {
       "path": "crates/spacepress/src/bundle.rs",
@@ -15449,7 +15521,7 @@
     },
     {
       "path": "crates/spacepress/src/client_component.rs",
-      "sha256": "fc81410bc8899ddeacbf1270ef8fff8735069ad5879db4121a842d5c215e6e51"
+      "sha256": "3c0e38d26464f54fc73635d8199c0cfe6964a8af0edb1f40e637a824d21d3414"
     },
     {
       "path": "crates/spacepress/src/commands/abilities.rs",
@@ -15645,11 +15717,11 @@
     },
     {
       "path": "crates/spacepress/src/compile.rs",
-      "sha256": "36188f75695f67bfd734f92dc999a5d1620d0a1e87870d82d0dcaebcb4f930e1"
+      "sha256": "126eeaf214279541a1452fac109be69b7e602d2f391c3c9888666759a6305394"
     },
     {
       "path": "crates/spacepress/src/compile/annotations.rs",
-      "sha256": "f6d49147924890cefbf5a0b5be2a144b0e3339419ad74a8117a2e2af29ad8893"
+      "sha256": "fb79f2772866cc0f86c1d68c388ea9cc81ecdc8d6cfede59b9823226f940ebd4"
     },
     {
       "path": "crates/spacepress/src/compile/app.rs",
@@ -15657,7 +15729,7 @@
     },
     {
       "path": "crates/spacepress/src/compile/classes.rs",
-      "sha256": "ee5c230a3194f6b6359cea45d0e6ec328f0800e61b5a8d3918536b71052c9dfa"
+      "sha256": "f65b03bbc0a8d8582f7ef7e45bffeba06a93f5bb838604b777aad4be687489d7"
     },
     {
       "path": "crates/spacepress/src/compile/client.rs",
@@ -15673,11 +15745,11 @@
     },
     {
       "path": "crates/spacepress/src/compile/host.rs",
-      "sha256": "3c138f1e289363d41153fb8f114874e1a462d122fa84350901e438dd0b4848b7"
+      "sha256": "518db518c0160b22786c1cefd1475305a5d4f17a215032e0b4fdd61b594c23b2"
     },
     {
       "path": "crates/spacepress/src/compile/html.rs",
-      "sha256": "79da0b7b9cc133b1f4a02dc6ae9a61475a0a4df2e16a0a216432974e194c3184"
+      "sha256": "24c2d2060cf8c8e6d043dca9a2babb4a5bf40d6f5ea9f21708af0c5d725fba80"
     },
     {
       "path": "crates/spacepress/src/compile/inputs.rs",
@@ -15685,7 +15757,7 @@
     },
     {
       "path": "crates/spacepress/src/compile/javascript.rs",
-      "sha256": "ab40fe74d8016d8ed9aee71087483ba7b8bfbd9e196f693fac70de073953778c"
+      "sha256": "f9853d1ec43090fb9bab7c0592bfec71b17d0948a4a335ac14235b4a3ef2e9ef"
     },
     {
       "path": "crates/spacepress/src/compile/projection.rs",
@@ -15713,7 +15785,7 @@
     },
     {
       "path": "crates/spacepress/src/eval.rs",
-      "sha256": "c796635d341849166441066949a147846d1c170788a1157d90496472fb9e0262"
+      "sha256": "e60031de0fcf7a387d8ad55fd034faeb48dca26025477faa21e88686787d858a"
     },
     {
       "path": "crates/spacepress/src/extract.rs",
@@ -15757,7 +15829,7 @@
     },
     {
       "path": "crates/spacepress/src/loader.rs",
-      "sha256": "64652b71189758316cf4b416f0597d426de41e0847e6f33bd3cf13132e20adf8"
+      "sha256": "4382bd397bd0f24de1623da9b93623b73333bd9b3869051a80cee2d260b05c97"
     },
     {
       "path": "crates/spacepress/src/lower.rs",
@@ -15769,7 +15841,7 @@
     },
     {
       "path": "crates/spacepress/src/migrate.rs",
-      "sha256": "357a34cdbede52fed35a3d2b705148b7d9eeb16f19231421bb05e3a6a8c86a6f"
+      "sha256": "106499d88f8da8b9f19ab35a6e074fd9e25324820ea97890716b48bdd0978629"
     },
     {
       "path": "crates/spacepress/src/minify.rs",
@@ -15789,11 +15861,11 @@
     },
     {
       "path": "crates/spacepress/src/pipeline.rs",
-      "sha256": "c18233a275baa8d025f60c8ae522d6b65bb25e0bfb71f21bcd40abe6cb7cc707"
+      "sha256": "06926b7c5864cd9fe004eb3a28429f9319854b743dd4fd0f8eccdf7a09b590b8"
     },
     {
       "path": "crates/spacepress/src/pipeline/app.rs",
-      "sha256": "7e76c2cb02fdc08b1b8e006128dd5d9d7e96451e12683250219ce3ddc3182075"
+      "sha256": "115348bff7bccb6f37f3fc2bed1d4cf7da76a87293c2ca9765bdeddcdac4e8c5"
     },
     {
       "path": "crates/spacepress/src/pipeline/exports.rs",
@@ -15809,11 +15881,11 @@
     },
     {
       "path": "crates/spacepress/src/plugins.rs",
-      "sha256": "0f47a9d044b0038f628550bbf8f41508f671970d903140113db78820753a9cce"
+      "sha256": "1e70c50e19cda3853d9d8391ab36d9c00347236e3f8f8a156982b33b99f48f58"
     },
     {
       "path": "crates/spacepress/src/runtime_schema.rs",
-      "sha256": "f2222593390c8d4d809b607efc7d21eb2a9f679c4ac4265d1ed76ecc9e1a2e86"
+      "sha256": "9e6ec32e7e342cced7e6c76535d8d00292173abc64e696fb4406ca712c6b3aba"
     },
     {
       "path": "crates/spacepress/src/schema.rs",
@@ -15901,7 +15973,7 @@
     },
     {
       "path": "crates/spacepress/src/types.rs",
-      "sha256": "fdea39ecad210a698a2ee5a245f6fcf325328d85ccc620a14fc7bc46895b9cf9"
+      "sha256": "74726cd49d4c0bda9cc40d5872668d53a0bdaca64204f0c75c0929278d28d13a"
     },
     {
       "path": "crates/spacepress/src/uri.rs",
@@ -15909,7 +15981,7 @@
     },
     {
       "path": "crates/spacepress/src/value.rs",
-      "sha256": "61cf15e62b225c71f033c4ae2835bfd41c9c08270acbf6e340aa9f5d78cd3973"
+      "sha256": "746f6aa104bae79f40f2a036f94989f3ae9bcaec752ce57503bc7763b8864da4"
     },
     {
       "path": "crates/spacepress/src/wasm.rs",
@@ -15961,7 +16033,7 @@
     },
     {
       "path": "crates/spacepress/tests/compatibility/registry.json",
-      "sha256": "2dcdf34a64532181687f5fd92fc9210446b54b390ffad57788f8ede95f08bbcb"
+      "sha256": "cdcca4c0f9124f1d1fc0750b6bb66bdfcf37d619b46dda8bcd635516399c37de"
     },
     {
       "path": "crates/spacepress/tests/differential/language/bigint-helpers.mjs",
@@ -16141,7 +16213,7 @@
     },
     {
       "path": "crates/spacepress/tests/differential/language/subtle-digest.ts",
-      "sha256": "5adf43fe09d27e64a3dd72876bec91fd52c58d9939376cea79c53d3d03ed7154"
+      "sha256": "8ca30cdddd5e743391986a150811010c5a18b8394e63392d2808a11bb8a41274"
     },
     {
       "path": "crates/spacepress/tests/differential/language/tagged-templates-helpers.mjs",
@@ -29785,7 +29857,7 @@
     },
     {
       "path": "runtime/browser-specs/sign-in-flow.test.ts",
-      "sha256": "eda6d1e2839fd427a8ed6a1f0b27011eb7bf23679ae133341bd862702c7a6020"
+      "sha256": "058cd3a5cdef26cd0dfe9578cd0379289b256c2edc40df9cae2c4b186df8fb76"
     },
     {
       "path": "runtime/browser/sell-checkout-element.js",
@@ -30193,7 +30265,7 @@
     },
     {
       "path": "runtime/engine/runtime/space-client/sdk.js",
-      "sha256": "1aeeb2277f12cd8446ccf2e63a4e3c36e53fe1d1ae738e17a12a94dbb449e9b7"
+      "sha256": "59bb47ac6013d37770afc7b4fa5ba4a8075fe64457bd6030d42f7a0d7dce94ac"
     },
     {
       "path": "runtime/engine/runtime/space-users.php",
@@ -30253,7 +30325,7 @@
     },
     {
       "path": "runtime/engine/shared/content-admin.php",
-      "sha256": "5f9b6a428eb72611079fe8616d51e09113b7e902930ca90268d3fbb2068e5422"
+      "sha256": "3db86bd9711de3d71de3acce0212414a847ed029ad7b972702ea22bf2c4ba706"
     },
     {
       "path": "runtime/engine/shared/content-principal.php",
@@ -30501,7 +30573,7 @@
     },
     {
       "path": "runtime/engine/wordpress/typedpress.php",
-      "sha256": "498322942b8ab5a22fb71b5c2c75545f487bf3c4d6604037bf67dc951dd78a20"
+      "sha256": "c1e6d142254947a3518f072884ef703e49efe315e8412e38182930491bdb7b1c"
     },
     {
       "path": "runtime/identity/NOTICE.md",
@@ -30609,7 +30681,7 @@
     },
     {
       "path": "runtime/tests/content-admin.test.ts",
-      "sha256": "9bf1f56477f2bed3d52e3f6c7fc468dca622c72a44e34829b0e22b1a8ace73dd"
+      "sha256": "2aba50b509263fa84013bb1f5251a1c817f204f6816ee25f8e1b285f0c82e2f9"
     },
     {
       "path": "runtime/tests/content-html-sync.test.ts",
@@ -31026,6 +31098,10 @@
     {
       "path": "runtime/tests/spacefast-sdk.test.ts",
       "sha256": "1a0e7b4bca5445c3cd14f0257ce29848abb4336d2327796d3d9d895e8af61c12"
+    },
+    {
+      "path": "runtime/tests/spacepress-bar.test.ts",
+      "sha256": "43125b1147be252233e9cb45d76dfe8e5c994b636f3fa69951d001cebc35d540"
     },
     {
       "path": "runtime/tests/spacepress-preview-parity.test.ts",

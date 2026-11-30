@@ -1,7 +1,7 @@
 {
-  "revision": "68575b0281f1724828dca974f075109d9a9e49af",
+  "revision": "0d203ae81fe756c91c7fb05f96eb3d0da70d635c",
   "sourceHash": "76226d41a25c8c9733c90d519444bae65435665f19123d33a0be5d2ce4a7f346",
-  "manifestSha256": "71c85f8142cf9ee8c6227a344241d63cc865c9fda7ce3afa4cec4312e95b7060",
+  "manifestSha256": "cdfac704ac9c36e4da1a778849e2572311adf40ed1ff17647a6cd5cdeb3ba7fd",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "544b23547567c4d58357a1ef147d83e404a7eadc577261ed55e2937e152633a7"
+      "sha256": "e3f9c0b59afe8a9d95229b58b9c96d10c95d395ab07ba40763535e821b2f6c6a"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "a1b4a20dfe699c568df2bf8cfc7e36e8ef03fd26ce9468235efc611aca48f0c6"
+      "sha256": "e62e0eff3958ea5db124559e42eee451d1fbc1d0041260ed5c04c6526f895e18"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -31161,7 +31161,7 @@
     },
     {
       "path": "runtime/tests/wordpress-content-model.test.ts",
-      "sha256": "9e647595f4d344ae9b737f3ec820265c65c8b473e1b38630814bf041a0f3a28c"
+      "sha256": "b4838a53909dc355ac05e642291c0cebf497b443af01618afb30a015b7cc5941"
     },
     {
       "path": "runtime/tests/wp-api.test.ts",
@@ -31197,7 +31197,7 @@
     },
     {
       "path": "runtime/tests/zero-rust-runner.test.ts",
-      "sha256": "feae800bd6c3de6750767bd297e0e1cfed04e899b0248f93ae1fdee393648a36"
+      "sha256": "07e22cd46a815a197558885e5f0bf48350e1ab05a8d86eff5d7c1ab1e14fdc5c"
     },
     {
       "path": "runtime/tests/zero-v2-cordon.test.ts",

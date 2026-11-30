@@ -482,16 +482,16 @@ await globalThis.__statticRunZeroEndpoint(capsule, route);`,
         },
         {
           method: "POST",
-          path: "/api/generated/lakebed-db",
+          path: "/api/generated/zero-db",
           source: `${ZERO_RUNTIME_HOST_SOURCE}
 const route = {
   mode: "write",
   method: "POST",
-  path: "/api/generated/lakebed-db",
+  path: "/api/generated/zero-db",
 };
 const capsule = {
   endpoints: {
-    lakebedDb: {
+    zeroDb: {
       ...route,
       async handler(ctx) {
         const first = await ctx.db.messages.insert({ pinned: true, title: "first", rank: 2.5, note: "clear me" });
@@ -594,10 +594,10 @@ const capsule = {
   },
 };
 await globalThis.__statticRunZeroEndpoint(capsule, route);`,
-          schema_hash: "sha256:lakebed",
+          schema_hash: "sha256:zero-db",
           capabilities: { db: true, realtime: true },
           db: {
-            schemaHash: "sha256:lakebed",
+            schemaHash: "sha256:zero-db",
             migrationOperations: [
               {
                 op: "add_index",
@@ -648,7 +648,7 @@ await globalThis.__statticRunZeroEndpoint(capsule, route);`,
                 indexes: { by_guest: { fields: ["guest"] } },
               },
               messages: {
-                physicalName: "lakebed_items",
+                physicalName: "zero_db_items",
                 primaryKey: "id",
                 columns: {
                   id: "item_id",
@@ -1445,8 +1445,8 @@ test("rejects writes from a read handler before they reach MySQL", async () => {
   );
 });
 
-test("executes the Lakebed database v1 API through the real Rust runner", async () => {
-  const response = await get(rt, GENERATED_HOST, "/api/generated/lakebed-db", {
+test("executes the Zero database v1 API through the real Rust runner", async () => {
+  const response = await get(rt, GENERATED_HOST, "/api/generated/zero-db", {
     method: "POST",
   });
   const text = await response.text();

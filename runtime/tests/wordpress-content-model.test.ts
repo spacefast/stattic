@@ -766,7 +766,7 @@ catch (Spacefast_Content_Error $error) { echo $error->codeName; }
  * in the Zero app source — and activates what the compiler produced.
  *
  * The shape matters as much as the content: a content-only Space declares no
- * Abilities, no Lakebed tables, and no pages, so this is the only case here
+ * Abilities, no Zero tables, and no pages, so this is the only case here
  * where activation has to survive all three being empty. A kernel that assumed
  * at least one Ability, or an activation receipt that counted a table it never
  * created, would pass every other test on this file and break the first Space

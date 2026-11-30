@@ -278,6 +278,7 @@ function _stattic_spacepress_bind_wordpress(): void
         add_filter('sp_mail_transport', static fn (mixed $accepted, array $message): bool => _stattic_spacepress_mail_transport($message), 10, 2);
         add_filter('tp_mail_transport', static fn (mixed $accepted, array $message): bool => _stattic_spacepress_mail_transport($message), 10, 2);
         add_filter('sp_connectors_call', '_stattic_spacepress_connectors_call', 10, 5);
+        add_action('sp_log', '_stattic_spacepress_log', 10, 3);
 
         add_filter('automatic_updater_disabled', '__return_true');
         add_filter('auto_update_core', '__return_false');
@@ -605,6 +606,50 @@ function _stattic_spacepress_connectors_call(
 }
 
 /**
+ * The app's own output, as SpacePress hands it over: `console.*` in a handler,
+ * and a throwable it answered with a 5xx. `do_action('sp_log', $level,
+ * $message, $context)` lands here, and the record goes out as one `sf-log/1`
+ * line in the Space's runtime log, under this request's version.
+ *
+ * `$context` keys the record already has (`requestId`, `handlerName`) fill
+ * those fields; everything else rides in metadata. A SpacePress line is the
+ * box's: a new `source` value would make released readers, which parse it
+ * strictly, drop the line, so where it came from is the writer's `box` stamp
+ * (`job` under WP-Cron) and the record's own fields.
+ *
+ * @param array<string, mixed>|mixed $context
+ */
+function _stattic_spacepress_log(mixed $level, mixed $message = '', mixed $context = []): void
+{
+    $spacepress = is_array($GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT'] ?? null)
+        ? $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']
+        : [];
+    _stattic_spacepress_log_write($level, $message, $context, (string) ($spacepress['version_id'] ?? ''), 'box');
+}
+
+/**
+ * The one SpacePress runtime-log writer, for the app's lines and for the
+ * connector lines the runtime writes about them.
+ *
+ * @param array<string, mixed>|mixed $context
+ */
+function _stattic_spacepress_log_write(mixed $level, mixed $message, mixed $context, string $versionId, string $source): void
+{
+    $metadata = is_array($context) ? $context : [];
+    $requestId = $metadata['requestId'] ?? null;
+    $handlerName = $metadata['handlerName'] ?? null;
+    unset($metadata['requestId'], $metadata['handlerName']);
+    require_once __DIR__ . '/runtime-log.php';
+    _stattic_runtime_log_write([
+        'level' => $level,
+        'requestId' => $requestId,
+        'handlerName' => $handlerName,
+        'message' => $message,
+        'metadata' => $metadata,
+    ], $versionId, $source);
+}
+
+/**
  * One `warn` runtime line per connector call that did not answer, so the author
  * sees why a page fell back without opening the dashboard. It names the role,
  * the tool, and the failure code, never the arguments or the visitor. A call
@@ -633,14 +678,11 @@ function _stattic_spacepress_connectors_log_failure(
     if (is_int($answer['status'] ?? null)) {
         $metadata['status'] = $answer['status'];
     }
-    require_once __DIR__ . '/runtime-log.php';
-    _stattic_runtime_log_write([
-        'level' => 'warn',
+    $context = $metadata + [
         'requestId' => $requestId,
         'handlerName' => is_string($handler['name'] ?? null) ? $handler['name'] : null,
-        'message' => "Connector {$call} failed: {$code}.",
-        'metadata' => $metadata,
-    ], $versionId, 'connector');
+    ];
+    _stattic_spacepress_log_write('warn', "Connector {$call} failed: {$code}.", $context, $versionId, 'connector');
 }
 
 /**

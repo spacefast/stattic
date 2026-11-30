@@ -1,7 +1,7 @@
 {
-  "revision": "d2188f866c84d20d761be4af0a30ea0376df883f",
-  "sourceHash": "1b40d483a056ac6a02492b832166d1cf97bc49d1e90eb2c62c0e45c26a2c3351",
-  "manifestSha256": "9e0ff888330201fc225d63968a36f2dfcc96d90ea765a1a4beecf23186b9354c",
+  "revision": "008152a55f1be0ad261e193441db234474c716d7",
+  "sourceHash": "1703d31b42fd58d5b32d7a30a1424493cb26c715756acea17fd932525ea067a3",
+  "manifestSha256": "4fa189f1c642313396b34f98b60a5dd4bc1a92c823e0f77dc330726122642f76",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "64f73b16128fa0cb3e2389bc380d0a38bf724aaffaf7e428dc4ca0ed0dd6e8ca"
+      "sha256": "29589ea63fecdf2797d6fc24d74ddd3d70f2168d68eae6579a991fa0ebfaf9d3"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "d0ff86344ee994e24f26c7b5b9c963801168d418bf54608f898a076ed91a6e0b"
+      "sha256": "acba23847e195b91ac3b6b2c89fd6622cd350ac30c30bd259328a0bb118fbeba"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30449,7 +30449,7 @@
     },
     {
       "path": "runtime/engine/shared/runtime-log.php",
-      "sha256": "731740e19cfd49a117ce26f8095f38925c2e9e6a60f57718751f6621bf942bba"
+      "sha256": "195845d67a3da9ca26128ed3812b57054cd3086204f0a06c1433b9f16734d7d1"
     },
     {
       "path": "runtime/engine/shared/safety.php",
@@ -30493,7 +30493,7 @@
     },
     {
       "path": "runtime/engine/shared/spacepress.php",
-      "sha256": "8e5c4d0ee77c87fc85431c0ececbaa3e6e1260036c98473f8bce7ce9dfbda2a3"
+      "sha256": "ae8b026900d7e1de842f77ec10fc98c379b95aef81847b817c5b9bb326ce6659"
     },
     {
       "path": "runtime/engine/shared/storage-policy.generated.php",
@@ -31129,7 +31129,7 @@
     },
     {
       "path": "runtime/tests/spacepress-runtime.test.ts",
-      "sha256": "091702c66a710c55c816d6202397b489f16a6d72de4c1085f6b4a0c0922ae89d"
+      "sha256": "8ec93f49a749662df4bb4d9b16b5a9d3a19c7fda62800fa50444a44fd5f78bb2"
     },
     {
       "path": "runtime/tests/static-zip.test.ts",
@@ -31157,7 +31157,7 @@
     },
     {
       "path": "runtime/tests/unit.php",
-      "sha256": "782f41bea3a27c50ef05335ce97c31f15e53ed8ff5eb4fde9b06ae61615e4b0c"
+      "sha256": "d6c94d20b3a8c0a8c0e245b6edf225ebe48ce3d2140ac67d503a53e5c8109480"
     },
     {
       "path": "runtime/tests/uploads.test.ts",

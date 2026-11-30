@@ -19,6 +19,7 @@ import path from "node:path";
 import { z } from "zod";
 
 import type { RouteInjectionPlan } from "../../packages/common/src/contracts/injection.ts";
+import { runtimeLogEntrySchema } from "../../packages/common/src/contracts/partner.ts";
 import {
   deploy,
   get,
@@ -39,6 +40,9 @@ import {
 const STATIC_HOST = "static-clean.test";
 const STATIC_SPACE = "spc_static_clean";
 const STATIC_VERSION = "ver_static_clean_1";
+
+// Must match SPACEFAST_RUNTIME_LOG_MARKER in engine/shared/runtime-log.php.
+const RUNTIME_LOG_MARKER = "sf-log/1 ";
 
 const HYBRID_HOST = "spacepress-hybrid.test";
 const HYBRID_SPACE = "spc_sp_hybrid";
@@ -145,6 +149,7 @@ const directLoaderResultSchema = z.object({
   assetsUrl: z.string(),
   deprecated: z.array(z.string()),
   loaderCalls: z.number(),
+  logLines: z.array(z.string()),
 });
 
 const rootPtrSchema = z.object({ root: z.string() });
@@ -1023,6 +1028,8 @@ function __return_false(): bool { return false; }
 function __return_true(): bool { return true; }
 function add_filter(string $tag, callable|string $fn, int $p = 10, int $a = 1): bool { $GLOBALS['filters'][$tag][] = $fn; return true; }
 function add_action(string $tag, callable|string $fn, int $p = 10, int $a = 1): bool { return add_filter($tag, $fn, $p, $a); }
+function do_action(string $tag, mixed ...$args): void { foreach ($GLOBALS['filters'][$tag] ?? [] as $fn) { $fn(...$args); } }
+ini_set('error_log', ${JSON.stringify(path.join(work, "php-error.log"))});
 $GLOBALS['SPACEFAST_SPACEPRESS_ROOT'] = ${JSON.stringify(compiled)};
 $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT'] = [
     'private_root' => ${JSON.stringify(path.join(work, ".stattic/storage"))},
@@ -1044,6 +1051,9 @@ $loader([
     'chroot_revision' => null,
     'loader_version' => 1,
 ]);
+// What SpacePress does with a handler's console output and a 5xx throwable.
+do_action('sp_log', 'error', 'TypeError: notes is undefined', ['requestId' => 'req_sp_1', 'handlerName' => 'POST /api/notes', 'at' => 'app.ts:12']);
+do_action('sp_log', 'log', ['saved' => 3]);
 $deprecated = array_values(array_filter(
     get_included_files(),
     static fn (string $f): bool => str_contains(str_replace('\\\\', '/', $f), '/engine/deprecated/')
@@ -1059,6 +1069,10 @@ echo json_encode([
     'assetsUrl' => SP_ASSETS_URL,
     'deprecated' => $deprecated,
     'loaderCalls' => count(\\SpacePress\\Loader\\Loader::$calls),
+    'logLines' => array_values(array_filter(
+        explode("\\n", (string) @file_get_contents(ini_get('error_log'))),
+        static fn (string $line): bool => $line !== '',
+    )),
 ]);
 `;
     const run = spawnSync(PHP_BINARY, ["-r", php], { encoding: "utf8" });
@@ -1075,6 +1089,40 @@ echo json_encode([
     expect(result.loaderCalls).toBe(1);
     expect(result.filters).toContain("sp_connectors_call");
     expect(result.filters).toContain("sp_mail_transport");
+    // `sp_log` writes the app's own output as runtime log lines under this
+    // request's version, in the format the control plane reads back.
+    // Parsed by the strict record schema released control planes read with
+    // (`decodeRuntimeLogRecord` drops a line it rejects).
+    const decoded = result.logLines.map((line) => {
+      const marker = line.indexOf(RUNTIME_LOG_MARKER);
+      expect(marker).toBeGreaterThanOrEqual(0);
+      const record = runtimeLogEntrySchema
+        .omit({ source: true })
+        .parse(JSON.parse(line.slice(marker + RUNTIME_LOG_MARKER.length)));
+      return { ...record, id: "", timestamp: "" };
+    });
+    expect(decoded).toEqual([
+      {
+        id: "",
+        timestamp: "",
+        level: "error",
+        requestId: "req_sp_1",
+        versionId: "ver_direct",
+        handlerName: "POST /api/notes",
+        message: "TypeError: notes is undefined",
+        metadata: { at: "app.ts:12", "spacefast.source": "box" },
+      },
+      {
+        id: "",
+        timestamp: "",
+        level: "info",
+        requestId: null,
+        versionId: "ver_direct",
+        handlerName: null,
+        message: '{"saved":3}',
+        metadata: { "spacefast.source": "box" },
+      },
+    ]);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

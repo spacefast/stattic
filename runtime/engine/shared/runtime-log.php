@@ -63,7 +63,13 @@ function _stattic_runtime_log_string(mixed $value, int $maxBytes): ?string
     if (!is_string($value) || $value === '') {
         return null;
     }
-    return strlen($value) > $maxBytes ? substr($value, 0, $maxBytes) : $value;
+    // App output is untrusted bytes: a byte that is not UTF-8 would make the
+    // whole record fail to encode, so it becomes U+FFFD, and the cap cuts on a
+    // character boundary.
+    if (!mb_check_encoding($value, 'UTF-8')) {
+        $value = (string) json_decode((string) json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE));
+    }
+    return strlen($value) > $maxBytes ? mb_strcut($value, 0, $maxBytes, 'UTF-8') : $value;
 }
 
 /**
@@ -79,8 +85,18 @@ function _stattic_runtime_log_message(mixed $value): string
         $message = '';
     } elseif (is_scalar($value)) {
         $message = is_bool($value) ? ($value ? 'true' : 'false') : (string) $value;
+    } elseif ($value instanceof Throwable) {
+        $message = get_class($value) . ': ' . $value->getMessage();
+    } elseif ($value instanceof Stringable) {
+        // Logging never runs into the caller: a __toString() that throws
+        // leaves the class name instead.
+        try {
+            $message = (string) $value;
+        } catch (Throwable) {
+            $message = get_class($value);
+        }
     } else {
-        $encoded = json_encode($value, JSON_UNESCAPED_SLASHES);
+        $encoded = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
         $message = is_string($encoded) ? $encoded : '';
     }
     return (string) _stattic_runtime_log_string($message, SPACEFAST_RUNTIME_LOG_MESSAGE_MAX_BYTES);
@@ -95,7 +111,7 @@ function _stattic_runtime_log_metadata(mixed $value): array
     if (!is_array($value) || $value === [] || array_is_list($value)) {
         return [];
     }
-    $encoded = json_encode($value, JSON_UNESCAPED_SLASHES);
+    $encoded = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     if (!is_string($encoded) || strlen($encoded) > SPACEFAST_RUNTIME_LOG_METADATA_MAX_BYTES) {
         return [];
     }
@@ -143,7 +159,7 @@ function _stattic_runtime_log_write(array $record, string $versionId, string $so
         'handlerName' => _stattic_runtime_log_string($record['handlerName'] ?? null, 256),
         'message' => _stattic_runtime_log_message($record['message'] ?? null),
         'metadata' => (object) $metadata,
-    ], JSON_UNESCAPED_SLASHES);
+    ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     if (!is_string($line)) {
         return;
     }

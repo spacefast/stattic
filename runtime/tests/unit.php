@@ -3237,6 +3237,30 @@ foreach ([
 _stattic_runtime_log_write(['message' => ['order' => 7]], 'ver_writer');
 check(($runtimeLogLast()['message'] ?? null) === '{"order":7}', 'runtime log: a logged object renders rather than vanishing');
 
+// App output is untrusted bytes: a cut or a bad byte never drops the line.
+$beforeBytesCount = count($runtimeLogRecords());
+_stattic_runtime_log_write(['message' => str_repeat('a', SPACEFAST_RUNTIME_LOG_MESSAGE_MAX_BYTES - 1) . "\u{e9}"], 'ver_writer');
+$cutRecord = $runtimeLogLast();
+check(
+    count($runtimeLogRecords()) === $beforeBytesCount + 1
+        && ($cutRecord['message'] ?? null) === str_repeat('a', SPACEFAST_RUNTIME_LOG_MESSAGE_MAX_BYTES - 1),
+    'runtime log: the size cap cuts on a character boundary and keeps the line'
+);
+_stattic_runtime_log_write(['message' => "bad \xff byte", 'metadata' => ['raw' => "\xfe"]], 'ver_writer');
+$scrubbedRecord = $runtimeLogLast();
+check(
+    count($runtimeLogRecords()) === $beforeBytesCount + 2
+        && ($scrubbedRecord['message'] ?? null) === "bad \u{fffd} byte"
+        && ($scrubbedRecord['metadata']['raw'] ?? null) === "\u{fffd}",
+    'runtime log: a byte that is not UTF-8 becomes U+FFFD instead of dropping the line'
+);
+_stattic_runtime_log_write(['message' => new TypeError('notes is undefined')], 'ver_writer');
+check(($runtimeLogLast()['message'] ?? null) === 'TypeError: notes is undefined', 'runtime log: a throwable logs its class and message');
+_stattic_runtime_log_write(['message' => new class implements Stringable {
+    public function __toString(): string { throw new RuntimeException('boom'); }
+}], 'ver_writer');
+check(str_starts_with((string) ($runtimeLogLast()['message'] ?? ''), 'Stringable@anonymous'), 'runtime log: a __toString() that throws logs the class instead of escaping');
+
 // Untrusted fields are dropped, never coerced; metadata always answers as an
 // object so a caller can read it without a shape check.
 _stattic_runtime_log_write(['message' => 'x', 'metadata' => [1, 2], 'requestId' => 12, 'handlerName' => []], 'ver_writer');

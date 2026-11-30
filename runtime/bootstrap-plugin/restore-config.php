@@ -13,12 +13,22 @@ try {
     $config = json_decode(stream_get_contents(STDIN), true, 64, JSON_THROW_ON_ERROR);
     $status = spacefast_bootstrap_reconcile_config($config);
     $persistentStorageKeys = [];
-    foreach (new Atomic_Persistent_Data() as $key => $value) {
+    $persistent = new Atomic_Persistent_Data();
+    foreach ($persistent as $key => $value) {
         if (is_string($key) && spacefast_bootstrap_is_shared_storage_key($key)) {
             $persistentStorageKeys[] = $key;
         }
     }
-    echo json_encode(['status' => $status, 'persistent_storage_keys' => $persistentStorageKeys]);
+    $disk = require spacefast_bootstrap_docroot() . '/.stattic/storage/config.php';
+    $pinnedOrigin = $persistent->SPACEFAST_DASHBOARD_ORIGIN;
+    $origin = is_string($pinnedOrigin) && trim($pinnedOrigin) !== ''
+        ? trim($pinnedOrigin)
+        : ($disk['SPACEFAST_DASHBOARD_ORIGIN'] ?? null);
+    echo json_encode([
+        'status' => $status,
+        'persistent_storage_keys' => $persistentStorageKeys,
+        'dashboard_origin_stale' => $origin !== ($config['SPACEFAST_DASHBOARD_ORIGIN'] ?? null),
+    ]);
 } catch (SpacefastBootstrapConfigError $error) {
     echo json_encode(['error' => $error->getMessage()]);
     exit(1);

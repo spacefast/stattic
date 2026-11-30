@@ -210,6 +210,29 @@ function readEngineConfig(configPath: string): Record<string, string> {
   return z.record(z.string(), z.string()).parse(JSON.parse(result.stdout.toString()));
 }
 
+test("config restore detects an outdated dashboard origin in provider data or the retained file", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "spacefast-dashboard-origin-"));
+  try {
+    const old = {
+      SPACEFAST_RUNTIME_INSTANCE_ID: "box_owned",
+      SPACEFAST_DASHBOARD_ORIGIN: "https://old.test",
+    };
+    const current = { ...old, SPACEFAST_DASHBOARD_ORIGIN: "https://current.test" };
+    expect((await restoreConfig(root, old)).dashboard_origin_stale).toBe(false);
+    expect((await restoreConfig(root, current)).dashboard_origin_stale).toBe(true);
+    const pin = (origin: string) =>
+      writeFile(
+        path.join(root, ".atomic-persistent-data.json"),
+        JSON.stringify({ SPACEFAST_DASHBOARD_ORIGIN: origin }),
+      );
+    await pin(current.SPACEFAST_DASHBOARD_ORIGIN);
+    expect((await restoreConfig(root, current)).dashboard_origin_stale).toBe(false);
+    expect((await restoreConfig(root, old)).dashboard_origin_stale).toBe(true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("config reconciliation removes shared storage authority and preserves site identity, credentials, and content", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "spacefast-config-repair-"));
   const content = path.join(root, ".stattic/storage/spaces/spc_owned/blobs/content");
@@ -259,7 +282,7 @@ test("config reconciliation removes shared storage authority and preserves site 
       true,
       path.join(directory, "restore-config.php"),
     ),
-  ).toEqual({ status: "restored", persistent_storage_keys: [] });
+  ).toEqual({ status: "restored", dashboard_origin_stale: false, persistent_storage_keys: [] });
   const proof = Bun.spawnSync({
     cmd: ["php", "-d", "auto_prepend_file=", path.join(directory, "installer.php"), "--proof"],
     cwd: root,
@@ -324,6 +347,7 @@ test("config reconciliation removes shared storage authority and preserves site 
     await restoreConfig(root, { ...config, SPACEFAST_API_BASE_URL: "https://other.test" }),
   ).toEqual({
     status: "sanitized",
+    dashboard_origin_stale: false,
     persistent_storage_keys: Object.keys(sharedStorage),
   });
   expect(readEngineConfig(configPath)).toEqual(config);
@@ -362,11 +386,13 @@ test("config reconciliation removes shared storage authority and preserves site 
     expect(new TextDecoder().decode((await reader.read()).value)).toBe("locked");
     expect(await restoreConfig(root, config)).toEqual({
       status: "unchanged",
+      dashboard_origin_stale: false,
       persistent_storage_keys: [],
     });
     await rm(configPath);
     expect(await restoreConfig(root, config)).toEqual({
       status: "restored",
+      dashboard_origin_stale: false,
       persistent_storage_keys: [],
     });
   } finally {
@@ -379,7 +405,7 @@ test("config reconciliation removes shared storage authority and preserves site 
   const original = await readFile(configPath, "utf8");
   expect(
     await restoreConfig(root, { ...config, SPACEFAST_API_BASE_URL: "https://other.test" }),
-  ).toEqual({ status: "unchanged", persistent_storage_keys: [] });
+  ).toEqual({ status: "unchanged", dashboard_origin_stale: false, persistent_storage_keys: [] });
   expect(await readFile(configPath, "utf8")).toBe(original);
   expect(await readFile(content, "utf8")).toBe("tenant-content");
   expect(await restoreConfig(root, { SPACEFAST_RUNTIME_INSTANCE_ID: "box_other" })).toEqual({

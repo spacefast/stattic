@@ -45,6 +45,12 @@ pub(super) fn markdown_page(
     })
 }
 
+/// Whether a source's frontmatter marks it `draft`, without rendering it.
+pub(super) fn markdown_is_draft(path: &str, source: &str, diagnostics: &mut Vec<Value>) -> bool {
+    let (frontmatter, _) = split_frontmatter(source, path, diagnostics);
+    frontmatter_flag(&frontmatter, "draft")
+}
+
 /// A frontmatter boolean, spelled the way people spell booleans.
 ///
 /// YAML gives `true`; hand-written frontmatter gives `yes` or `1` just as
@@ -66,7 +72,7 @@ pub fn markdown_fragment(source: &str) -> String {
     rendered
 }
 
-pub(super) fn markdown_output_path(path: &str) -> String {
+pub(crate) fn markdown_output_path(path: &str) -> String {
     let lower = path.to_ascii_lowercase();
     let stem = if lower.ends_with(".markdown") {
         &path[..path.len() - 9]

@@ -1,7 +1,7 @@
 {
-  "revision": "1cd0d241603810748b5e16ff14bbf265061789e7",
-  "sourceHash": "95355679f1cc1d547c1412737f13f7fcdb45a7a60d5d3b28f22c14198dbfd725",
-  "manifestSha256": "7e0fb4c464d29131229fe2d41a268efe4af9605a08edfbdcaa0e4be4a99510cd",
+  "revision": "d2188f866c84d20d761be4af0a30ea0376df883f",
+  "sourceHash": "1b40d483a056ac6a02492b832166d1cf97bc49d1e90eb2c62c0e45c26a2c3351",
+  "manifestSha256": "9e0ff888330201fc225d63968a36f2dfcc96d90ea765a1a4beecf23186b9354c",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "b931f0ed02b1a92a9bfcef34e10e8d68f6ef757a755e2465fdd8da755f500ea9"
+      "sha256": "64f73b16128fa0cb3e2389bc380d0a38bf724aaffaf7e428dc4ca0ed0dd6e8ca"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "75ea8c0c62f1eef1f51fb77db283ba53c18fc39c818b3922d3f55f44e7c62eee"
+      "sha256": "d0ff86344ee994e24f26c7b5b9c963801168d418bf54608f898a076ed91a6e0b"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -16401,11 +16401,11 @@
     },
     {
       "path": "crates/stattic-runtime-core/src/content/markdown.rs",
-      "sha256": "2528de9ef3d8560078ac9d2987689d02bd5e1637b8c7055e6a9f57278adc4b4e"
+      "sha256": "0c60bc7bbf358211c05e89e63c70078f3668ceaf55feb6743bcdfd07861b31c3"
     },
     {
       "path": "crates/stattic-runtime-core/src/content/mod.rs",
-      "sha256": "d2f102639a3681a64970f96ff92deff798269405b1c26f0b2deeae4a510171fa"
+      "sha256": "87554d9295d7ea54e38974a174cfdf9346e287804e117140563b5b06a84d52e0"
     },
     {
       "path": "crates/stattic-runtime-core/src/content/support.rs",
@@ -16413,7 +16413,7 @@
     },
     {
       "path": "crates/stattic-runtime-core/src/content/theme_css.rs",
-      "sha256": "55d25a78e8861cd8f50bcffad05517f2e7cdfd53196c2990ab5ea36080da2962"
+      "sha256": "3e8ec6322063c0b61baaf6ec2e610883fc07f2380534e1d31edcf9039a877b44"
     },
     {
       "path": "crates/stattic-runtime-core/src/cookie_writes.rs",
@@ -16541,7 +16541,7 @@
     },
     {
       "path": "crates/stattic-runtime-core/src/site_finalize.rs",
-      "sha256": "0c95685668646e3cc5517c1f90d89bbd96120e715f7ffd0e3154cd5a0be5013e"
+      "sha256": "d48be04c9eea4ca720886ce0d544725f15d431c5c539e4393430bf1732c12c34"
     },
     {
       "path": "crates/stattic-runtime-core/src/spacepress.rs",
@@ -29781,7 +29781,7 @@
     },
     {
       "path": "runtime/README.md",
-      "sha256": "9967f7fca44c4127a822ad8d4c14d7428e19170d180272b65a6acd5b4110e41b"
+      "sha256": "ac3f12cc56e265395ec5f86598b2c7ff922329aab8b3ec98fcf6202331a24e82"
     },
     {
       "path": "runtime/SKILL.md",
@@ -29933,7 +29933,7 @@
     },
     {
       "path": "runtime/engine/admin/management.php",
-      "sha256": "dc7034d29eee8f50fb713335a6636b453dac2317d885ea7d9d217139d6b53480"
+      "sha256": "5e838af037df92414a1f749bdefbc5f3c2eea065de1395f3ca233450126e3279"
     },
     {
       "path": "runtime/engine/admin/retention.php",

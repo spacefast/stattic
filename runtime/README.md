@@ -449,7 +449,12 @@ validators, ranges, and HEAD.
 
 The Rust finalizer owns upload materialisation, configuration, routing,
 Markdown and Gutenberg rendering, layouts, `theme.json`, HTML decoration,
-template artifacts, and Zero compilation. PHP authenticates the management
+template artifacts, and Zero compilation. Markdown pages and the compiled
+root `theme.json` are deprecated. Each version stores a `legacyContent`
+decision, and a Space keeps a feature only when a version it follows had it.
+Every other Space serves `.md` files as themselves and leaves `theme.json`
+uncompiled. SpacePress (`sp/app/**/page.md`,
+`sp/theme.json`) replaces both. PHP authenticates the management
 request, invokes the installed native binary, commits activation state, and
 serves the generated artifacts. There is no PHP compiler or fallback lane.
 

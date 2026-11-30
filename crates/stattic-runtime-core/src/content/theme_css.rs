@@ -14,9 +14,10 @@ pub(super) fn compile_theme(
     files_root: &Path,
     files: &mut BTreeMap<String, FileMeta>,
     site_theme_css: &str,
+    compile_theme_json: bool,
     diagnostics: &mut Vec<Value>,
 ) -> Result<()> {
-    if !files.contains_key("theme.json") {
+    if !compile_theme_json || !files.contains_key("theme.json") {
         if site_theme_css.is_empty() {
             return Ok(());
         }

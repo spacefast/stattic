@@ -1,6 +1,8 @@
 //! The content pipeline: markdown and Gutenberg documents rendered to HTML,
 //! the `_layout.html` cascade, `theme.json` compilation, and structural HTML
 //! decoration (meta tags, favicons, injected snippets) for finalized versions.
+//! Markdown pages and `theme.json` are retired: they run only for a Space that
+//! already used them ([`LegacyContent`]); SpacePress owns both now.
 
 mod frontmatter;
 mod gutenberg;
@@ -41,7 +43,8 @@ use crate::finalize::{
 use crate::protocol::{THEME_STYLESHEET_PATH, THEME_STYLESHEET_URL};
 use gutenberg::{block_page, gutenberg_document_shell, render_files_mode_gutenberg};
 pub use markdown::markdown_fragment;
-use markdown::markdown_page;
+pub(crate) use markdown::markdown_output_path;
+use markdown::{markdown_is_draft, markdown_page};
 use support::{
     first_heading, inject_snippets, marked_block, path_dir, resolve_layout_override, string_in,
     string_in_opt, title_from_path,
@@ -54,11 +57,12 @@ pub(crate) const PIPELINE_SOURCE_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// Staged bytes the renderer reads; other assets are addressed by metadata.
 pub(crate) fn is_pipeline_source(path: &str) -> bool {
+    includes::is_html(path) || is_markdown_path(path) || path == "theme.json"
+}
+
+pub(crate) fn is_markdown_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    includes::is_html(path)
-        || lower.ends_with(".md")
-        || lower.ends_with(".markdown")
-        || path == "theme.json"
+    lower.ends_with(".md") || lower.ends_with(".markdown")
 }
 
 /// A pipeline-rendered page and the metadata its layout and decoration need.
@@ -114,6 +118,22 @@ pub(crate) fn private_bound_sources(serving: &Map<String, Value>) -> BTreeSet<St
         .collect()
 }
 
+/// The retired static content features this Space keeps because it already
+/// used them. `false` publishes without the feature. Every version stores its
+/// decision in `metadata.json`, and its successors inherit it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyContent {
+    /// `.md`/`.markdown` files render to pages; otherwise they serve as files.
+    pub markdown: bool,
+    /// A root `theme.json` compiles into the theme stylesheet.
+    pub theme_json: bool,
+}
+
+const MARKDOWN_PAGES_FIX: &str =
+    "Move each page to `sp/app/<route>/page.md` in a SpacePress project (`sf init`), or publish HTML.";
+const THEME_JSON_FIX: &str = "Move it to `sp/theme.json` in a SpacePress project (`sf init`), or put the styles in a stylesheet your pages link.";
+
 /// Site-wide configuration and origins used to render a version's HTML.
 #[derive(Clone, Copy)]
 pub struct HtmlPipelineContext<'a> {
@@ -122,6 +142,7 @@ pub struct HtmlPipelineContext<'a> {
     pub viewer: &'a Map<String, Value>,
     pub assigned_hostnames: &'a [String],
     pub share_image_source: Option<ShareImageSource<'a>>,
+    pub legacy_content: LegacyContent,
 }
 
 /// Runs the content pipeline over the committed files, writing generated
@@ -140,6 +161,7 @@ pub fn materialize_html_pipeline(
         viewer,
         assigned_hostnames,
         share_image_source,
+        legacy_content,
     } = context;
     let absent = Map::new();
     let config = serving
@@ -270,11 +292,14 @@ pub fn materialize_html_pipeline(
             generated.insert(path);
         }
     }
-    // Which files are content is decided per file, not by a switch: a
-    // `.md`/`.markdown` source is a page, an `.html` file carrying `<!-- wp:`
-    // is a block page, and a leading `_` or `.` marks a partial that is
-    // authored but never served.
+    // Which files are content is decided per file: a `.md`/`.markdown`
+    // source is a page when this Space keeps Markdown pages, an `.html` file
+    // carrying `<!-- wp:` is a block page, and a leading `_` or `.` marks a
+    // partial that is authored but never served.
     let paths: Vec<String> = files.keys().cloned().collect();
+    let mut markdown_pages = Vec::new();
+    let mut unrendered_markdown = Vec::new();
+    let mut published_markdown = Vec::new();
     for path in &paths {
         if private.contains(path) {
             continue;
@@ -288,7 +313,21 @@ pub fn materialize_html_pipeline(
         // names (`_headers`, `_redirects`, `_layout.html`, `_pages/…`) are
         // held back by serving policy, which owns those spellings.
         let partial_name = basename.starts_with('_') || basename.starts_with('.');
-        if lower.ends_with(".md") || lower.ends_with(".markdown") {
+        if is_markdown_path(path) && !legacy_content.markdown {
+            // Retired: the file serves as itself. Partials, drafts and sources
+            // we could not read stay private: fail closed.
+            let public = !partial_name
+                && pipeline_text(files_root, path, diagnostics)?
+                    .is_some_and(|source| !markdown_is_draft(path, &source, diagnostics));
+            if public {
+                published_markdown.push(path.clone());
+            } else {
+                private.insert(path.clone());
+            }
+            unrendered_markdown.push(path.clone());
+            continue;
+        }
+        if is_markdown_path(path) {
             // Markdown privacy waits for the frontmatter, because `raw: true`
             // is the file asking to be published as itself rather than
             // rendered — and only the file can say so. A source we could not
@@ -317,7 +356,10 @@ pub fn materialize_html_pipeline(
                 // `draft` to suppress either.
                 Some(page) if page.raw => {}
                 Some(page) if page.draft => diagnostics.push(json!({"code":"page_draft_skipped","severity":"info","message":"A draft page was skipped.","path":path})),
-                Some(page) => pages.push(page),
+                Some(page) => {
+                    markdown_pages.push(path.clone());
+                    pages.push(page);
+                }
                 None => {}
             }
             continue;
@@ -363,6 +405,34 @@ pub fn materialize_html_pipeline(
             ));
         }
     }
+    // Emitted for private sources too. The warning only reports; the next
+    // publish keeps Markdown retired from this version's stored legacyContent.
+    if let Some(first) = published_markdown
+        .first()
+        .or_else(|| unrendered_markdown.first())
+    {
+        let count = unrendered_markdown.len();
+        let published = published_markdown.len();
+        let files_were = if count == 1 { "file was" } else { "files were" };
+        diagnostics.push(json!({
+            "code": "markdown_pages_retired",
+            "severity": "warning",
+            "message": format!("{count} Markdown {files_were} not rendered into pages; {published} published as plain files. Markdown pages are retired for Spaces that didn't already use them; SpacePress renders them."),
+            "path": first,
+            "fix": MARKDOWN_PAGES_FIX,
+            "details": {"count": count, "published": published},
+        }));
+    }
+    if let Some(first) = markdown_pages.first() {
+        diagnostics.push(json!({
+            "code": "markdown_pages_deprecated",
+            "severity": "warning",
+            "message": "Markdown pages are deprecated and keep working for this Space. SpacePress renders them for new projects.",
+            "path": first,
+            "fix": MARKDOWN_PAGES_FIX,
+            "details": {"count": markdown_pages.len()},
+        }));
+    }
 
     let mut layout_sources = BTreeMap::new();
     for page in &mut pages {
@@ -391,15 +461,28 @@ pub fn materialize_html_pipeline(
     }
 
     // Customization is a site-wide serving concern. A committed theme.json is
-    // compiled because it is there; the platform theme is generated and linked
-    // for ordinary HTML too.
+    // compiled when this Space keeps it; the platform theme is generated and
+    // linked for ordinary HTML too.
     let had_theme_stylesheet = files.contains_key(THEME_STYLESHEET_PATH);
     let site_theme_css = serving
         .get("theme_css")
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    compile_theme(files_root, files, site_theme_css, diagnostics)?;
+    if files.contains_key("theme.json") {
+        diagnostics.push(if legacy_content.theme_json {
+            json!({"code":"theme_json_deprecated","severity":"warning","message":"theme.json is deprecated and keeps working for this Space. SpacePress compiles it for new projects.","path":"theme.json","fix":THEME_JSON_FIX})
+        } else {
+            json!({"code":"theme_json_retired","severity":"warning","message":"theme.json was not compiled into the site stylesheet. theme.json is retired for Spaces that didn't already use it; SpacePress compiles it.","path":"theme.json","fix":THEME_JSON_FIX})
+        });
+    }
+    compile_theme(
+        files_root,
+        files,
+        site_theme_css,
+        legacy_content.theme_json,
+        diagnostics,
+    )?;
     if !had_theme_stylesheet && files.contains_key(THEME_STYLESHEET_PATH) {
         generated.insert(THEME_STYLESHEET_PATH.to_string());
     }
@@ -1758,8 +1841,14 @@ mod tests {
         diagnostics: Vec<Value>,
     }
 
+    /// A Space that already used the retired content features.
+    const GRANDFATHERED: LegacyContent = LegacyContent {
+        markdown: true,
+        theme_json: true,
+    };
+
     fn run_pipeline(files: &[(&str, &[u8])], metadata: Value, serving: Value) -> PipelineRun {
-        run_pipeline_with_origin(files, metadata, serving, None)
+        run_pipeline_with(files, metadata, serving, None, GRANDFATHERED)
     }
 
     fn run_pipeline_with_origin(
@@ -1767,6 +1856,16 @@ mod tests {
         metadata: Value,
         serving: Value,
         origin: Option<ShareImageSource<'_>>,
+    ) -> PipelineRun {
+        run_pipeline_with(files, metadata, serving, origin, GRANDFATHERED)
+    }
+
+    fn run_pipeline_with(
+        files: &[(&str, &[u8])],
+        metadata: Value,
+        serving: Value,
+        origin: Option<ShareImageSource<'_>>,
+        legacy_content: LegacyContent,
     ) -> PipelineRun {
         let temp = tempdir().unwrap();
         let files_root = temp.path().join("files");
@@ -1790,6 +1889,7 @@ mod tests {
                 viewer: &viewer,
                 assigned_hostnames: &["local.example.test".to_string()],
                 share_image_source: origin,
+                legacy_content,
             },
             &BTreeMap::new(),
             &mut diagnostics,
@@ -1805,6 +1905,13 @@ mod tests {
 
     fn read(run: &PipelineRun, path: &str) -> String {
         fs::read_to_string(run.files_root.join(path)).unwrap()
+    }
+
+    fn diagnostic<'a>(run: &'a PipelineRun, code: &str) -> &'a Value {
+        run.diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.get("code") == Some(&json!(code)))
+            .unwrap_or_else(|| panic!("no {code} in {:?}", run.diagnostics))
     }
 
     fn has_diagnostic(run: &PipelineRun, code: &str) -> bool {
@@ -2898,6 +3005,96 @@ mod tests {
         }
         assert!(run.files.contains_key("page/index.html"));
         assert!(!run.files.contains_key("draft/index.html"));
+        // A Space that already used them keeps both, with a warning each.
+        let deprecated = diagnostic(&run, "markdown_pages_deprecated");
+        assert_eq!(deprecated["path"], "_partial.md");
+        assert_eq!(
+            deprecated["details"]["count"], 2,
+            "rendered pages, not drafts"
+        );
+        assert_eq!(
+            diagnostic(&run, "theme_json_deprecated")["path"],
+            "theme.json"
+        );
+        assert!(!has_diagnostic(&run, "markdown_pages_retired"));
+        assert!(!has_diagnostic(&run, "theme_json_retired"));
+    }
+
+    #[test]
+    fn retired_markdown_serves_as_plain_files_and_keeps_private_sources_private() {
+        let docs = b"---\ntitle: Docs\n---\n# Docs\n" as &[u8];
+        let oversized = vec![b'm'; PIPELINE_SOURCE_MAX_BYTES + 1];
+        let files: Vec<(&str, &[u8])> = vec![
+            ("docs.md", docs),
+            ("notes/README.markdown", b"# Notes"),
+            ("draft.md", b"---\ndraft: yes\n---\n# Secret draft"),
+            ("_partial.md", b"shared prose"),
+            ("huge.md", &oversized),
+            (
+                "_layout.html",
+                b"<html><head></head><body>{{ content }}</body></html>",
+            ),
+        ];
+        let run = run_pipeline_with(
+            &files,
+            json!({"mode":"website"}),
+            json!({"config":{}}),
+            None,
+            LegacyContent::default(),
+        );
+        let private = &run.result.as_ref().unwrap().private;
+        for public in ["docs.md", "notes/README.markdown"] {
+            assert!(!private.contains(public), "{public} is private");
+        }
+        assert_eq!(fs::read(run.files_root.join("docs.md")).unwrap(), docs);
+        for private_path in ["draft.md", "_partial.md", "huge.md"] {
+            assert!(private.contains(private_path), "{private_path} not private");
+        }
+        assert!(!run.files.keys().any(|path| path.ends_with("/index.html")));
+        let retired: Vec<_> = run
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic["code"] == "markdown_pages_retired")
+            .collect();
+        assert_eq!(retired.len(), 1, "one warning for the run");
+        assert_eq!(retired[0]["path"], "docs.md");
+        assert_eq!(retired[0]["details"], json!({"count":5,"published":2}));
+        assert!(!has_diagnostic(&run, "markdown_pages_deprecated"));
+        assert!(!has_diagnostic(&run, "page_draft_skipped"));
+    }
+
+    #[test]
+    fn retired_theme_json_stays_private_and_leaves_the_platform_stylesheet() {
+        let platform = ":root{--sf-accent:#123456}";
+        let run = run_pipeline_with(
+            &[
+                (
+                    "index.html",
+                    b"<html><head></head><body>plain</body></html>",
+                ),
+                (
+                    "theme.json",
+                    br##"{"version":3,"styles":{"color":{"text":"#ff0000"}}}"##,
+                ),
+            ],
+            json!({"mode":"website"}),
+            json!({"config":{},"theme_css":platform}),
+            None,
+            LegacyContent::default(),
+        );
+        let private = &run.result.as_ref().unwrap().private;
+        assert!(private.contains("theme.json"));
+        assert_eq!(read(&run, THEME_STYLESHEET_PATH), platform);
+        assert!(read(&run, "index.html").contains(THEME_STYLESHEET_URL));
+        let retired = diagnostic(&run, "theme_json_retired");
+        assert_eq!(retired["path"], "theme.json");
+        assert!(retired["message"]
+            .as_str()
+            .unwrap()
+            .contains("not compiled into the site stylesheet"));
+        assert!(!has_diagnostic(&run, "theme_json_deprecated"));
+        // Nothing to say about a feature the version does not use.
+        assert!(!has_diagnostic(&run, "markdown_pages_retired"));
     }
 
     #[test]

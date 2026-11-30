@@ -3,6 +3,7 @@
 //! endpoints, and publishes the immutable version directory.
 
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -17,18 +18,19 @@ use crate::access::{
 };
 use crate::artifacts::{build_lookup_map, compile_listings, public_files, resolve_serving_config};
 use crate::catalog::{
-    build_catalog, catalog_delta, embedded_version_catalog, preview_image_path,
-    read_version_catalog, serving_digest, CatalogDelta, CatalogDigests, CatalogInput, DeltaServing,
-    FileCatalog, ImmutablePaths, ObjectIdentity, CATALOG_DELTA_METADATA_KEY,
-    CATALOG_DIGESTS_METADATA_KEY, VERSION_CATALOG_METADATA_KEY,
+    build_catalog, catalog_delta, embedded_version_catalog, preview_image_path, serving_digest,
+    CatalogDelta, CatalogDigests, CatalogInput, DeltaServing, FileCatalog, ImmutablePaths,
+    ObjectIdentity, CATALOG_DELTA_METADATA_KEY, CATALOG_DIGESTS_METADATA_KEY,
+    VERSION_CATALOG_METADATA_KEY,
 };
 use crate::config::crons;
 use crate::config::diagnostics::DiagnosticSeverity;
 use crate::config::jsonc::parse as parse_jsonc;
 use crate::content::{
-    advertised_image_file, advertised_image_host, is_pipeline_source, materialize_html_pipeline,
-    published_favicon, HtmlPipelineContext, HtmlPipelineOutcome, ShareImageSource,
-    IMPLICIT_FAVICON_PATH, PIPELINE_SOURCE_MAX_BYTES,
+    advertised_image_file, advertised_image_host, is_markdown_path, is_pipeline_source,
+    markdown_output_path, materialize_html_pipeline, published_favicon, HtmlPipelineContext,
+    HtmlPipelineOutcome, LegacyContent, ShareImageSource, IMPLICIT_FAVICON_PATH,
+    PIPELINE_SOURCE_MAX_BYTES,
 };
 use crate::csp::PlatformCspSources;
 use crate::finalize::{
@@ -724,15 +726,19 @@ fn run_finalize_pipeline(
     // blobs, and a blob is the only place a byte lives.
     let blobs = blob_root(private_root, &input.space_id);
     create_dir_all(&blobs)?;
-    // The previous version's catalog, read ONCE: it gates per-file adoption
+    // The previous version, read ONCE: its catalog gates per-file adoption
     // here and feeds the publish delta at the end of the pipeline.
-    let previous_catalog = previous_version_catalog(input, private_root)?;
+    let PreviousVersion {
+        catalog: previous_catalog,
+        legacy_content,
+    } = previous_version(input, private_root)?;
     let html_context = HtmlPipelineContext {
         serving,
         metadata,
         viewer: &viewer,
         assigned_hostnames: &assigned_hostnames,
         share_image_source,
+        legacy_content,
     };
     let context_digest = pipeline_context_digest(&html_context, files);
     let adoptable = adoptable_paths(previous_catalog.as_ref(), &context_digest, files, &blobs);
@@ -1328,12 +1334,14 @@ fn run_finalize_pipeline(
         root: &'a str,
         tables: &'a BTreeMap<String, String>,
         theme_stylesheet_sha: Option<&'a str>,
+        legacy_content: LegacyContent,
         diagnostics: &'a [RuntimeDiagnostic],
         generated_at: &'a str,
     }
     debug_assert_eq!(CATALOG_DELTA_METADATA_KEY, "catalogDelta");
     debug_assert_eq!(CATALOG_DIGESTS_METADATA_KEY, "catalogDigests");
     debug_assert_eq!(VERSION_CATALOG_METADATA_KEY, "catalog");
+    debug_assert_eq!(LEGACY_CONTENT_METADATA_KEY, "legacyContent");
     let version_metadata = VersionMetadata {
         schema: ARTIFACT_SCHEMA_VERSION,
         version_id: &input.version_id,
@@ -1372,6 +1380,14 @@ fn run_finalize_pipeline(
         theme_stylesheet_sha: files
             .get(THEME_STYLESHEET_PATH)
             .map(|meta| meta.sha256.as_str()),
+        // A request with no decision rendered with both kept, but records only
+        // what this version served, so a new Space finalized by a control plane
+        // that predates decisions does not hand keep-both to its successors.
+        legacy_content: if input.body.get("legacy_content").is_some() {
+            legacy_content
+        } else {
+            served_legacy_content(&catalog)
+        },
         diagnostics: &diagnostics,
         generated_at: &input.generated_at,
     };
@@ -1443,32 +1459,148 @@ fn catalog_serving_digest(
     )
 }
 
-/// Reads the catalog of the version this finalize supersedes, once for the
-/// whole pipeline: it gates per-file adoption up front and feeds the publish
-/// delta at the end.
+/// What this finalize takes from the version it supersedes.
+struct PreviousVersion {
+    catalog: Option<FileCatalog>,
+    legacy_content: LegacyContent,
+}
+
+/// The `metadata.json` key holding a version's retired-content decision.
+pub(crate) const LEGACY_CONTENT_METADATA_KEY: &str = "legacyContent";
+
+/// Before retirement every Space rendered Markdown and compiled theme.json, so
+/// a history this box cannot read keeps both.
+const KEEP_LEGACY_CONTENT: LegacyContent = LegacyContent {
+    markdown: true,
+    theme_json: true,
+};
+
+/// Reads the version this finalize supersedes, once for the whole pipeline:
+/// its catalog gates per-file adoption up front and feeds the publish delta at
+/// the end, and it is the default source of the retired-content decision.
 ///
 /// A version that predates the catalog cannot be diffed OR adopted from. That
 /// is a missing migration, and the caller answers it by purging host-wide —
 /// never by reconstructing the previous file set from somewhere else.
-fn previous_version_catalog(
-    input: &SiteFinalizeInput,
-    private_root: &Path,
-) -> Result<Option<FileCatalog>> {
-    let Some(previous_id) = input
+fn previous_version(input: &SiteFinalizeInput, private_root: &Path) -> Result<PreviousVersion> {
+    let previous_id = input
         .body
         .get("previous_version_id")
         .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-    else {
-        return Ok(None);
+        .filter(|id| !id.is_empty());
+    let previous = match previous_id {
+        Some(id) => {
+            validate_id(id, "previous_version_id")?;
+            let path = version_metadata_path(private_root, &input.space_id, id);
+            match fs::read(&path) {
+                Ok(bytes) => {
+                    let metadata: Value =
+                        serde_json::from_slice(&bytes).map_err(|source| FinalizeError::Json {
+                            path: path.clone(),
+                            source,
+                        })?;
+                    let catalog = embedded_version_catalog(&metadata, &path)?;
+                    Some((id, metadata, catalog))
+                }
+                Err(_) => None,
+            }
+        }
+        None => None,
     };
-    validate_id(previous_id, "previous_version_id")?;
-    let previous_root = private_root
+    let legacy_content = legacy_content(input, private_root, previous.as_ref())?;
+    Ok(PreviousVersion {
+        catalog: previous.and_then(|(_, _, catalog)| catalog),
+        legacy_content,
+    })
+}
+
+fn version_metadata_path(private_root: &Path, space_id: &str, version_id: &str) -> PathBuf {
+    private_root
         .join("spaces")
-        .join(&input.space_id)
+        .join(space_id)
         .join("versions")
-        .join(previous_id);
-    read_version_catalog(&previous_root)
+        .join(version_id)
+        .join("metadata.json")
+}
+
+/// Which retired content features this finalize keeps. The control plane
+/// sends the decisions its candidate versions stored (`legacy_content`) and
+/// names the candidates that predate stored decisions
+/// (`legacy_content_version_ids`); the Space keeps a feature when any of them
+/// had it, and a new Space sends `legacy_content` with both retired. A request
+/// with neither field comes from a control plane that predates decisions and
+/// may omit the previous version of a Space with history: it keeps both.
+fn legacy_content(
+    input: &SiteFinalizeInput,
+    private_root: &Path,
+    previous: Option<&(&str, Value, Option<FileCatalog>)>,
+) -> Result<LegacyContent> {
+    let malformed = || {
+        invalid_error(
+            "finalize_legacy_content_invalid",
+            "legacy_content must be {markdown, themeJson} booleans and legacy_content_version_ids a list of version ids.",
+        )
+    };
+    let stored = input.body.get("legacy_content");
+    let mut kept = match stored {
+        Some(value) => LegacyContent::deserialize(value).map_err(|_| malformed())?,
+        None => LegacyContent::default(),
+    };
+    let candidates: Vec<&str> = match input.body.get("legacy_content_version_ids") {
+        Some(Value::Array(ids)) => ids
+            .iter()
+            .map(|id| id.as_str().ok_or_else(malformed))
+            .collect::<Result<_>>()?,
+        Some(_) => return Err(malformed()),
+        None if stored.is_some() => Vec::new(),
+        None => return Ok(KEEP_LEGACY_CONTENT),
+    };
+    for id in candidates {
+        validate_id(id, "legacy_content_version_ids")?;
+        let used = match previous.filter(|(previous_id, _, _)| *previous_id == id) {
+            Some((_, metadata, catalog)) => stored_legacy_content(metadata, catalog.as_ref()),
+            None => fs::read(version_metadata_path(private_root, &input.space_id, id))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .map_or(KEEP_LEGACY_CONTENT, |metadata| {
+                    let catalog = metadata
+                        .get(VERSION_CATALOG_METADATA_KEY)
+                        .and_then(|catalog| FileCatalog::deserialize(catalog).ok());
+                    stored_legacy_content(&metadata, catalog.as_ref())
+                }),
+        };
+        kept.markdown |= used.markdown;
+        kept.theme_json |= used.theme_json;
+    }
+    Ok(kept)
+}
+
+/// A version's own decision, or for a version finalized before decisions were
+/// stored, what it actually served: a Markdown file that rendered into its
+/// page, and a root theme.json.
+fn stored_legacy_content(metadata: &Value, catalog: Option<&FileCatalog>) -> LegacyContent {
+    if let Some(decision) = metadata
+        .get(LEGACY_CONTENT_METADATA_KEY)
+        .and_then(|value| LegacyContent::deserialize(value).ok())
+    {
+        return decision;
+    }
+    catalog.map_or(KEEP_LEGACY_CONTENT, served_legacy_content)
+}
+
+/// What a version's catalog shows it served: a Markdown file that rendered
+/// into its public page, and a root theme.json.
+fn served_legacy_content(catalog: &FileCatalog) -> LegacyContent {
+    LegacyContent {
+        markdown: catalog.paths.keys().any(|path| {
+            is_markdown_path(path)
+                && catalog
+                    .paths
+                    .get(&markdown_output_path(path))
+                    .is_some_and(|entry| entry.public)
+        }),
+        theme_json: catalog.paths.contains_key("theme.json"),
+    }
 }
 
 /// Digest over every decoration input BESIDES the file bytes themselves: the
@@ -1490,6 +1622,7 @@ fn pipeline_context_digest(
         metadata,
         viewer,
         share_image_source,
+        legacy_content,
         ..
     } = *context;
     let absent = Map::new();
@@ -1505,7 +1638,7 @@ fn pipeline_context_digest(
         };
         json!([reference, reference.strip_prefix('/').and_then(staged_sha),])
     };
-    stable_json_sha256(&json!({
+    let mut digest = json!({
         "engine": env!("CARGO_PKG_VERSION"),
         "previewMetadata": 1,
         "providerIconAlias": 1,
@@ -1529,7 +1662,20 @@ fn pipeline_context_digest(
         "metaImage": asset_ref(meta.and_then(|meta| meta.get("image"))),
         "metaFavicon": asset_ref(meta.and_then(|meta| meta.get("favicon"))),
         "ogImage": asset_ref(viewer.get("og_image_path")),
-    }))
+    });
+    // A retired-feature decision changes output only when its file is staged;
+    // folding it otherwise would cost every other Space its adoption.
+    let mut legacy = Map::new();
+    if files.keys().any(|path| is_markdown_path(path)) {
+        legacy.insert("markdown".into(), json!(legacy_content.markdown));
+    }
+    if files.contains_key("theme.json") {
+        legacy.insert("themeJson".into(), json!(legacy_content.theme_json));
+    }
+    if !legacy.is_empty() {
+        digest["legacyContent"] = Value::Object(legacy);
+    }
+    stable_json_sha256(&digest)
 }
 
 /// The decoration targets the previous version can answer for: same staged
@@ -2201,12 +2347,31 @@ fn write_crons_artifact(
 }
 
 fn finalize_input_hash(input: &SiteFinalizeInput) -> String {
+    // The retired-content candidates describe the Space's history, not this
+    // version: a replay answers with the decision the version stored, and a
+    // version finalized before the fields existed must still replay.
+    let mut body = input.body.clone();
+    if let Some(body) = body.as_object_mut() {
+        body.remove("legacy_content");
+        body.remove("legacy_content_version_ids");
+    }
+    finalize_input_hash_of(input, &body)
+}
+
+/// The hash an engine that predates [`finalize_input_hash`]'s stripping
+/// recorded: it hashed the candidates with the rest of the body, so a version
+/// it committed for a request that carried them still replays after an upgrade.
+fn finalize_input_hash_unstripped(input: &SiteFinalizeInput) -> String {
+    finalize_input_hash_of(input, &input.body)
+}
+
+fn finalize_input_hash_of(input: &SiteFinalizeInput, body: &Value) -> String {
     let value = json!({
         "spaceId": input.space_id,
         "versionId": input.version_id,
         "uploadId": input.upload_id,
         "session": input.session,
-        "body": input.body,
+        "body": body,
         "zeroEndpoints": input.zero_endpoints,
         "zeroRuns": input.zero_runs,
     });
@@ -2239,7 +2404,12 @@ fn existing_finalize_output(
     };
     if metadata.get("spaceId").and_then(Value::as_str) != Some(&input.space_id)
         || metadata.get("versionId").and_then(Value::as_str) != Some(&input.version_id)
-        || metadata.get("finalizeInputSha256").and_then(Value::as_str) != Some(input_hash)
+        || !metadata
+            .get("finalizeInputSha256")
+            .and_then(Value::as_str)
+            .is_some_and(|recorded| {
+                recorded == input_hash || recorded == finalize_input_hash_unstripped(input)
+            })
     {
         return invalid(
             "version_existing_mismatch",
@@ -2473,6 +2643,7 @@ fn build_fallback(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::read_version_catalog;
     use crate::finalize::mime_for_path;
     use crate::model::{RuntimeZeroEndpoint, RuntimeZeroRun, SITE_FINALIZE_INPUT_FORMAT};
     use crate::protocol::{RESPONSE_ENTRY_PREVIEW_IMAGE, RESPONSE_TABLE_BASENAME};
@@ -2552,6 +2723,16 @@ mod tests {
         let input = fixture_input(&private, manifest, metadata, body);
         let result = finalize_site(input, false);
         (temp, private, result)
+    }
+
+    /// A body whose previous version is not on this box: an unknown history
+    /// keeps the retired Markdown and theme.json features. Nothing else reads
+    /// the missing version, so adoption and the delta start empty as before.
+    fn with_unknown_history(mut body: Value) -> Value {
+        body.as_object_mut()
+            .unwrap()
+            .insert("previous_version_id".into(), json!("elsewhere"));
+        body
     }
 
     #[test]
@@ -4516,7 +4697,9 @@ export default defineSpaceConfig({
                 ),
             ],
             json!({"mode":"website"}),
-            json!({"serving":{"config":{},"redirects_exact":{},"redirects_pattern":[],"headers_exact":{},"headers_pattern":[]}}),
+            with_unknown_history(
+                json!({"serving":{"config":{},"redirects_exact":{},"redirects_pattern":[],"headers_exact":{},"headers_pattern":[]}}),
+            ),
         );
         output.unwrap();
         assert_eq!(
@@ -4558,7 +4741,7 @@ export default defineSpaceConfig({
             &private,
             manifest,
             json!({"title":"Heavy"}),
-            json!({"serving":{"config":{"meta":{"title":"Heavy"}}}}),
+            with_unknown_history(json!({"serving":{"config":{"meta":{"title":"Heavy"}}}})),
         );
         let output = finalize_site(input, false).unwrap();
         assert!(output.file_count >= 10_000);
@@ -5472,6 +5655,22 @@ export default defineSpaceConfig({
             Some(&json!("2026-07-12T00:00:00Z"))
         );
 
+        // History-derived content candidates are not version input.
+        let mut candidates = input.clone();
+        candidates.body["legacy_content"] = json!({"markdown":true,"themeJson":true});
+        candidates.body["legacy_content_version_ids"] = json!(["older"]);
+        finalize_site(candidates.clone(), false).unwrap();
+
+        // A version an older engine committed recorded the hash with the
+        // candidates in it, and still replays once the box is upgraded.
+        let metadata_path = private.join("spaces/s/versions/v/metadata.json");
+        let committed = fs::read(&metadata_path).unwrap();
+        let mut recorded: Value = serde_json::from_slice(&committed).unwrap();
+        recorded["finalizeInputSha256"] = json!(finalize_input_hash_unstripped(&candidates));
+        fs::write(&metadata_path, serde_json::to_vec(&recorded).unwrap()).unwrap();
+        finalize_site(candidates, false).unwrap();
+        fs::write(&metadata_path, committed).unwrap();
+
         let mut mismatched = input.clone();
         mismatched.body["serving"]["config"]["listing"] = json!(true);
         assert!(matches!(
@@ -5614,7 +5813,9 @@ export default defineSpaceConfig({
                 ),
             ],
             json!({"mode":"website"}),
-            json!({"serving":{"config":{},"private_sources":["confidential.html","confidential.md"]}}),
+            with_unknown_history(
+                json!({"serving":{"config":{},"private_sources":["confidential.html","confidential.md"]}}),
+            ),
         );
         output.unwrap();
         let catalog = finalized_catalog(&private);
@@ -5862,12 +6063,18 @@ export default defineSpaceConfig({
                 .clone();
         let metadata = json!({"mode":"website"}).as_object().unwrap().clone();
         let viewer = Map::new();
+        // The theme channel below needs theme.json compiled.
+        let grandfathered = LegacyContent {
+            markdown: true,
+            theme_json: true,
+        };
         let context = HtmlPipelineContext {
             serving: &serving,
             metadata: &metadata,
             viewer: &viewer,
             assigned_hostnames: &[],
             share_image_source: None,
+            legacy_content: grandfathered,
         };
         let js_routes = BTreeMap::from([(
             "prod".to_string(),
@@ -5914,6 +6121,7 @@ export default defineSpaceConfig({
                 viewer: &viewer,
                 assigned_hostnames: &[],
                 share_image_source: None,
+                legacy_content: grandfathered,
             },
             &BTreeMap::new(),
             &mut diagnostics,
@@ -6029,11 +6237,11 @@ export default defineSpaceConfig({
             let (_temp, private, output) = finalize_fixture(
                 &inputs,
                 json!({"mode":"files","content":{"format":"gutenberg-blocks"}}),
-                json!({
+                with_unknown_history(json!({
                     "serving":{"config":{"platform_meta":true,"meta":{"description":"Channel description"}}},
                     "variable_scopes":[{"kind":"space","values":{"BRAND":{"value":"base brand","channelValues":{"production":"production brand"}}}}],
                     "channels":[{"name":"production","route_name":"prod"}],
-                }),
+                })),
             );
             let output = output.unwrap_or_else(|error| {
                 panic!("{page_count} pages, one declared template: {error}")
@@ -6046,6 +6254,15 @@ export default defineSpaceConfig({
                     .count(),
                 1,
                 "unchanged base warnings are emitted once"
+            );
+            assert_eq!(
+                output
+                    .diagnostics
+                    .iter()
+                    .filter(|diagnostic| diagnostic.code == "theme_json_deprecated")
+                    .count(),
+                1,
+                "the channel run repeats the base deprecation, which is dropped"
             );
             let catalog = finalized_catalog(&private);
             for index in 0..page_count {
@@ -6527,7 +6744,7 @@ export default defineSpaceConfig({
                     ],
                 ),
                 metadata.clone(),
-                json!({"serving":{"config":{}}}),
+                with_unknown_history(json!({"serving":{"config":{}}})),
             ),
             false,
         )
@@ -6992,6 +7209,244 @@ export default defineSpaceConfig({
                 }
             }
         }
+    }
+
+    /// Markdown pages and theme.json are retired for a Space that never used
+    /// them, and kept for one whose previous version did. The decision rides
+    /// each version's stored `legacyContent` into the next publish.
+    #[test]
+    fn retired_content_follows_the_previous_version() {
+        let temp = tempdir().unwrap();
+        let private = temp.path().join(".stattic/storage");
+        let docs = b"# Docs\n" as &[u8];
+        let files: &[(&str, &[u8])] = &[
+            ("index.html", b"<html><head></head><body>home</body></html>"),
+            ("docs.md", docs),
+            (
+                "theme.json",
+                br##"{"version":3,"styles":{"color":{"text":"#ff0000"}}}"##,
+            ),
+        ];
+        let publish = |version: &str, body: Value| {
+            let mut input = fixture_input(
+                &private,
+                accept_blobs(&private, files),
+                json!({"mode":"website"}),
+                json!({"serving":{"config":{}}}),
+            );
+            for (key, value) in body.as_object().unwrap() {
+                input.body[key] = value.clone();
+            }
+            input.version_id = version.into();
+            input.upload_id = Some(format!("u-{version}"));
+            let output = finalize_site(input, false).unwrap();
+            let codes: BTreeSet<String> = output
+                .diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.code.clone())
+                .filter(|code| code.ends_with("_retired") || code.ends_with("_deprecated"))
+                .collect();
+            let metadata: Value = serde_json::from_slice(
+                &fs::read(private.join(format!("spaces/s/versions/{version}/metadata.json")))
+                    .unwrap(),
+            )
+            .unwrap();
+            (
+                catalog_at(&private, version),
+                codes,
+                metadata[LEGACY_CONTENT_METADATA_KEY].clone(),
+            )
+        };
+        let retired = BTreeSet::from([
+            "markdown_pages_retired".to_string(),
+            "theme_json_retired".to_string(),
+        ]);
+        let deprecated = BTreeSet::from([
+            "markdown_pages_deprecated".to_string(),
+            "theme_json_deprecated".to_string(),
+        ]);
+        let kept = json!({"markdown":true,"themeJson":true});
+        let none = json!({"markdown":false,"themeJson":false});
+
+        let new_space = json!({"legacy_content": none.clone()});
+        // A first publish starts retired: the source serves as itself, and
+        // the version stores the decision.
+        let (first, codes, stored) = publish("v", new_space.clone());
+        assert_eq!(codes, retired);
+        assert_eq!(stored, none);
+        assert!(first.paths["docs.md"].public);
+        assert_eq!(served_body(&private, "v", "docs.md"), docs);
+        assert!(!first.paths.contains_key("docs/index.html"));
+        assert!(!first.paths["theme.json"].public);
+        assert!(!first.paths.contains_key(THEME_STYLESHEET_PATH));
+
+        // Its successor reads the stored decision, though its catalog lists docs.md.
+        let (_, codes, _) = publish(
+            "v2",
+            json!({"previous_version_id":"v","legacy_content":none,"legacy_content_version_ids":["v"]}),
+        );
+        assert_eq!(codes, retired);
+
+        // A version finalized before decisions were stored kept what it
+        // served: a Markdown file whose page it published, and theme.json.
+        let mut rendered = first.clone();
+        rendered
+            .paths
+            .insert("docs/index.html".into(), first.paths["index.html"].clone());
+        let write_pre = |id: &str, catalog: &FileCatalog| {
+            let root = private.join(format!("spaces/s/versions/{id}"));
+            fs::create_dir_all(&root).unwrap();
+            fs::write(
+                root.join("metadata.json"),
+                serde_json::to_vec(&json!({VERSION_CATALOG_METADATA_KEY: catalog})).unwrap(),
+            )
+            .unwrap();
+        };
+        write_pre("pre", &rendered);
+        let (pages, codes, stored) = publish(
+            "v3",
+            json!({"previous_version_id":"pre","legacy_content":none,"legacy_content_version_ids":["pre"]}),
+        );
+        assert_eq!(codes, deprecated);
+        assert_eq!(stored, kept);
+        assert!(!pages.paths["docs.md"].public);
+        assert!(pages.paths["docs/index.html"].public);
+        assert!(
+            String::from_utf8(served_body(&private, "v3", THEME_STYLESHEET_PATH))
+                .unwrap()
+                .contains("#ff0000")
+        );
+        let (_, codes, _) = publish(
+            "v4",
+            json!({"previous_version_id":"v3","legacy_content":none,"legacy_content_version_ids":["v3"]}),
+        );
+        assert_eq!(codes, deprecated);
+
+        // A Markdown file that never became a page (a SpacePress source, a
+        // README kept private) is not evidence of Markdown pages.
+        let mut private_source = first.clone();
+        private_source.paths.get_mut("docs.md").unwrap().public = false;
+        private_source.paths.remove("theme.json");
+        write_pre("pre-private", &private_source);
+        let (_, codes, _) = publish(
+            "v5",
+            json!({"previous_version_id":"pre-private","legacy_content":none,"legacy_content_version_ids":["pre-private"]}),
+        );
+        assert_eq!(codes, retired);
+
+        // A history this box cannot read keeps both.
+        let (_, codes, _) = publish(
+            "v6",
+            json!({"previous_version_id":"elsewhere","legacy_content":none,"legacy_content_version_ids":["elsewhere"]}),
+        );
+        assert_eq!(codes, deprecated);
+
+        // The control plane's candidates decide over the previous version: a
+        // rollback to "v3" keeps the features though live "v" dropped them...
+        let (_, codes, _) = publish(
+            "v7",
+            json!({"previous_version_id":"v","legacy_content":none,"legacy_content_version_ids":["v","v3"]}),
+        );
+        assert_eq!(codes, deprecated);
+        // ...a stored decision travels without the box, per feature...
+        let (_, codes, stored) = publish(
+            "v8",
+            json!({"previous_version_id":"elsewhere","legacy_content":{"markdown":false,"themeJson":true}}),
+        );
+        assert_eq!(
+            codes,
+            BTreeSet::from([
+                "markdown_pages_retired".to_string(),
+                "theme_json_deprecated".to_string()
+            ])
+        );
+        assert_eq!(stored, json!({"markdown":false,"themeJson":true}));
+        // A control plane that predates decisions sends neither field, and may
+        // omit the previous version of a Space with history: keep both.
+        let (_, codes, stored) = publish("v10", json!({}));
+        assert_eq!(codes, deprecated);
+        // It records what it served, not the fallback: docs.md rendered and
+        // theme.json is present, so both...
+        assert_eq!(stored, kept);
+        // ...while a version that served neither records neither, so a new
+        // Space an older control plane finalized stays retired after it.
+        let html_only = fixture_input(
+            &private,
+            accept_blobs(
+                &private,
+                &[("index.html", b"<html><head></head><body>home</body></html>")],
+            ),
+            json!({"mode":"website"}),
+            json!({"serving":{"config":{}}}),
+        );
+        let mut html_only = html_only;
+        html_only.version_id = "v11".into();
+        html_only.upload_id = Some("u-v11".into());
+        finalize_site(html_only, false).unwrap();
+        let recorded: Value = serde_json::from_slice(
+            &fs::read(private.join("spaces/s/versions/v11/metadata.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(recorded[LEGACY_CONTENT_METADATA_KEY], none);
+        // ...and a malformed one refuses the finalize.
+        let mut malformed = fixture_input(
+            &private,
+            accept_blobs(&private, files),
+            json!({"mode":"website"}),
+            json!({"serving":{"config":{}},"legacy_content":{"markdown":"yes"}}),
+        );
+        malformed.version_id = "v9".into();
+        assert!(matches!(
+            finalize_site(malformed, false),
+            Err(FinalizeError::Invalid {
+                code: "finalize_legacy_content_invalid",
+                ..
+            })
+        ));
+    }
+
+    /// The retired-feature decision changes what a staged file renders to, so
+    /// it folds into the adoption digest exactly when that file is staged.
+    #[test]
+    fn the_retired_content_decision_folds_into_the_context_digest() {
+        let serving = Map::new();
+        let metadata = Map::new();
+        let viewer = Map::new();
+        let context = |legacy_content| HtmlPipelineContext {
+            serving: &serving,
+            metadata: &metadata,
+            viewer: &viewer,
+            assigned_hostnames: &[],
+            share_image_source: None,
+            legacy_content,
+        };
+        let retired = context(LegacyContent::default());
+        let grandfathered = context(LegacyContent {
+            markdown: true,
+            theme_json: true,
+        });
+        let staged = |paths: &[&str]| -> BTreeMap<String, FileMeta> {
+            paths
+                .iter()
+                .map(|path| (path.to_string(), file_meta(path, b"x", None)))
+                .collect()
+        };
+        for paths in [
+            &["index.html", "docs.md"][..],
+            &["index.html", "theme.json"],
+        ] {
+            let files = staged(paths);
+            assert_ne!(
+                pipeline_context_digest(&retired, &files),
+                pipeline_context_digest(&grandfathered, &files),
+                "{paths:?}"
+            );
+        }
+        let files = staged(&["index.html"]);
+        assert_eq!(
+            pipeline_context_digest(&retired, &files),
+            pipeline_context_digest(&grandfathered, &files)
+        );
     }
 
     /// A missing CAS object fails adoption closed: the page takes the full

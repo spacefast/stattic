@@ -17,6 +17,8 @@ const SPACEFAST_SPACEPRESS_API_PREFIX = '/wp-json/spacepress/v1';
 const SPACEFAST_SPACEPRESS_IDENTITY_API_PREFIX = '/wp-json/spacepress-identity/v1';
 const SPACEFAST_SPACEPRESS_AUTH_PREFIX = '/__spacefast/auth';
 const SPACEFAST_SPACEPRESS_ASSETS_URL = '/wp-content/spacepress-assets';
+// SpacePress names its host only through this label ("Managed by Spacefast").
+const SPACEFAST_SPACEPRESS_HOST_LABEL = 'Spacefast';
 
 /** Whether `$manifest` is a pre-cutover `typedpress.hosted.v1` build. */
 function _stattic_spacepress_is_legacy_typedpress(?array $manifest): bool
@@ -141,6 +143,9 @@ function _stattic_spacepress_define_host_constants(string $privateRoot): void
     }
     if (!defined('SP_AUTH_PREFIX')) {
         define('SP_AUTH_PREFIX', SPACEFAST_SPACEPRESS_AUTH_PREFIX);
+    }
+    if (!defined('SP_HOST_LABEL')) {
+        define('SP_HOST_LABEL', SPACEFAST_SPACEPRESS_HOST_LABEL);
     }
     if (!defined('SP_ASSETS_DIR')) {
         $spaceId = (string) ($GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['space_id'] ?? ($GLOBALS['SPACEFAST_CONTENT_SPACE_ID'] ?? ''));

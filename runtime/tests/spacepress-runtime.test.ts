@@ -141,6 +141,7 @@ const directLoaderResultSchema = z.object({
   hasPreOptionActivePlugins: z.boolean(),
   apiPrefix: z.string(),
   authPrefix: z.string(),
+  hostLabel: z.string(),
   assetsUrl: z.string(),
   deprecated: z.array(z.string()),
   loaderCalls: z.number(),
@@ -1054,6 +1055,7 @@ echo json_encode([
     'hasPreOptionActivePlugins' => isset($GLOBALS['filters']['pre_option_active_plugins']),
     'apiPrefix' => SP_API_PREFIX,
     'authPrefix' => SP_AUTH_PREFIX,
+    'hostLabel' => SP_HOST_LABEL,
     'assetsUrl' => SP_ASSETS_URL,
     'deprecated' => $deprecated,
     'loaderCalls' => count(\\SpacePress\\Loader\\Loader::$calls),
@@ -1067,6 +1069,7 @@ echo json_encode([
     expect(result.hasPreOptionActivePlugins).toBe(false);
     expect(result.apiPrefix).toBe("/wp-json/spacepress/v1");
     expect(result.authPrefix).toBe("/__spacefast/auth");
+    expect(result.hostLabel).toBe("Spacefast");
     expect(result.assetsUrl).toBe("/wp-content/spacepress-assets");
     expect(result.deprecated).toEqual([]);
     expect(result.loaderCalls).toBe(1);

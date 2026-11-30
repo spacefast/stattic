@@ -104,17 +104,73 @@ fn compiler_source_pin() -> Value {
         .expect("checked-in SpacePress compiler SOURCE.json")
 }
 
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
-        } else {
-            fs::copy(entry.path(), to.join(entry.file_name()))?;
+/// How [`place_tree`] puts each regular file at its target.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    /// Fresh bytes: the target may be written later without touching the source.
+    Copy,
+    /// Hardlink, else copy. Only for immutable store entries, which nothing edits in place.
+    Link,
+}
+
+/// Only regular files and directories cross a stage boundary. A symlink or special file is
+/// refused rather than followed, so a walk can never read or place bytes outside `root`.
+fn not_regular(path: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("{} is not a regular file or directory", path.display()),
+    )
+}
+
+/// Visit every regular file below `root` with its path relative to `root`, refusing symlinks and
+/// special files, `root` included.
+fn walk_regular(
+    root: &Path,
+    visit: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        visit: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            // `DirEntry::file_type` does not follow links.
+            let kind = entry.file_type()?;
+            let path = entry.path();
+            if kind.is_dir() {
+                walk(root, &path, visit)?;
+            } else if kind.is_file() {
+                visit(path.strip_prefix(root).expect("below root"), &path)?;
+            } else {
+                return Err(not_regular(&path));
+            }
         }
+        Ok(())
     }
-    Ok(())
+    if !fs::symlink_metadata(root)?.is_dir() {
+        return Err(not_regular(root));
+    }
+    walk(root, root, visit)
+}
+
+/// Recreate the regular-file tree `from` at `to`.
+fn place_tree(from: &Path, to: &Path, placement: Placement) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    walk_regular(from, &mut |rel, source| {
+        let target = to.join(rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if placement == Placement::Link && fs::hard_link(source, &target).is_ok() {
+            return Ok(());
+        }
+        fs::copy(source, &target).map(|_| ())
+    })
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    place_tree(from, to, Placement::Copy)
 }
 
 // A released CLI can send a SpacePress envelope containing the TypedPress layout.
@@ -758,7 +814,8 @@ pub(crate) fn compile(
         .join("app")
         .join(manifest["appHash"].as_str().unwrap_or_default());
     if app.join("client").is_dir() {
-        copy_tree(&app.join("client"), &output.join("client")).map_err(failure)?;
+        place_tree(&app.join("client"), &output.join("client"), Placement::Link)
+            .map_err(failure)?;
     }
 
     let private_paths = match kind {
@@ -902,7 +959,7 @@ fn io_failure(e: std::io::Error) -> crate::finalize::FinalizeError {
     invalid_error("spacepress_build_io", e.to_string())
 }
 
-/// Copy the baseline version's build manifest and app tree into `store`, and return its build ID.
+/// Place the baseline version's build manifest and app tree into `store`, and return its build ID.
 /// Only trusted host-produced snapshot and migration metadata form the baseline.
 fn seed_baseline(private: &Path, space_id: &str, previous: &str, store: &Path) -> Result<String> {
     validate_id(previous, "zero_v2_previous")?;
@@ -952,7 +1009,13 @@ fn seed_baseline(private: &Path, space_id: &str, previous: &str, store: &Path) -
         if staged.exists() {
             fs::remove_dir_all(&staged).map_err(io_failure)?;
         }
-        copy_tree(&old_store.join("app").join(&baseline.app), &staged).map_err(io_failure)?;
+        // The previous version's entry is immutable, so its bytes are linked, not copied.
+        place_tree(
+            &old_store.join("app").join(&baseline.app),
+            &staged,
+            Placement::Link,
+        )
+        .map_err(io_failure)?;
         if let Err(error) = fs::rename(&staged, &app) {
             // Another promote placed the same entry first: those are these bytes.
             let _ = fs::remove_dir_all(&staged);
@@ -1000,26 +1063,12 @@ fn without_build_identity(manifest: &Value) -> Value {
 }
 
 fn tree(root: &Path) -> std::io::Result<BTreeMap<String, Vec<u8>>> {
-    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) -> std::io::Result<()> {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                walk(root, &entry.path(), out)?;
-            } else {
-                let rel = entry
-                    .path()
-                    .strip_prefix(root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned();
-                out.insert(rel, fs::read(entry.path())?);
-            }
-        }
-        Ok(())
-    }
     let mut out = BTreeMap::new();
     if root.is_dir() {
-        walk(root, root, &mut out)?;
+        walk_regular(root, &mut |rel, path| {
+            out.insert(rel.to_string_lossy().into_owned(), fs::read(path)?);
+            Ok(())
+        })?;
     }
     Ok(out)
 }
@@ -1188,6 +1237,83 @@ fn promote_public_assets(stage: &Path, files: &mut BTreeMap<String, FileMeta>) -
 #[cfg(test)]
 mod tests {
     use super::{current_source_text, extract_inline_app_config};
+
+    #[cfg(unix)]
+    use super::{place_tree, tree, Placement};
+    #[cfg(unix)]
+    use std::{fs, os::unix::fs::MetadataExt};
+
+    #[cfg(unix)]
+    #[test]
+    fn place_tree_links_immutable_entries_and_copies_scratch() {
+        let temp = tempfile::tempdir().unwrap();
+        let from = temp.path().join("from");
+        fs::create_dir_all(from.join("migrations/0001")).unwrap();
+        fs::write(from.join("snapshot.json"), b"{}").unwrap();
+        fs::write(from.join("migrations/0001/up.sql"), b"select 1;").unwrap();
+        let ino = |path: &std::path::Path| fs::metadata(path).unwrap().ino();
+
+        let linked = temp.path().join("linked");
+        place_tree(&from, &linked, Placement::Link).unwrap();
+        assert_eq!(
+            ino(&linked.join("snapshot.json")),
+            ino(&from.join("snapshot.json"))
+        );
+        assert_eq!(
+            ino(&linked.join("migrations/0001/up.sql")),
+            ino(&from.join("migrations/0001/up.sql"))
+        );
+
+        let copied = temp.path().join("copied");
+        place_tree(&from, &copied, Placement::Copy).unwrap();
+        assert_ne!(
+            ino(&copied.join("snapshot.json")),
+            ino(&from.join("snapshot.json"))
+        );
+        fs::write(copied.join("snapshot.json"), b"edited").unwrap();
+        assert_eq!(fs::read(from.join("snapshot.json")).unwrap(), b"{}");
+        assert_eq!(tree(&linked).unwrap(), tree(&from).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walks_refuse_symlinks_instead_of_following_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret"), b"host bytes").unwrap();
+        for (name, target) in [
+            ("file-link", outside.join("secret")),
+            ("dir-link", outside.clone()),
+        ] {
+            let from = temp.path().join(format!("from-{name}"));
+            fs::create_dir_all(&from).unwrap();
+            fs::write(from.join("ok.txt"), b"ok").unwrap();
+            std::os::unix::fs::symlink(&target, from.join(name)).unwrap();
+            for placement in [Placement::Copy, Placement::Link] {
+                let to = temp
+                    .path()
+                    .join(format!("to-{name}-{}", placement == Placement::Link));
+                let error = place_tree(&from, &to, placement).unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{name}");
+                assert!(!to.join(name).exists(), "{name} was placed");
+                assert!(
+                    !to.join(name).join("secret").exists(),
+                    "{name} was followed"
+                );
+            }
+            assert_eq!(
+                tree(&from).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+        }
+        // A symlinked root is refused too, not walked.
+        let root_link = temp.path().join("root-link");
+        std::os::unix::fs::symlink(&outside, &root_link).unwrap();
+        let error =
+            place_tree(&root_link, &temp.path().join("to-root"), Placement::Link).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn current_source_text_adapts_legacy_spacepress_imports() {

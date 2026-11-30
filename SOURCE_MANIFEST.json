@@ -1,7 +1,7 @@
 {
-  "revision": "ca59cdb8c62df9f8524e6daebfa2f4775900ad8a",
-  "sourceHash": "a7be686b9a1c50a17c060cf91deeac23a005aed7ff99ea401c2eaec41fb225c8",
-  "manifestSha256": "6adc1e31631440e5de0f9b7d2175fec5274f2690e9bed41379dfb88312c5a81b",
+  "revision": "89f1f06cc250df3ced24bb1500194aae14369908",
+  "sourceHash": "b81936cabbc412c6e9f889c71326262e132d6903dac7d859551050b073ffdbed",
+  "manifestSha256": "a62d5e75caca1085d58d250defb408ef3a008e87ad6bfc870c684304db325f73",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "2421ebf751e7fbfd9d02661fddf54e57fa7412549a7f2c9817ef0c2c5ed07875"
+      "sha256": "2102998e5fb1fc247c729d3ca2767018b8f68df3f2471a407952dcf81a18d6e2"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "0fb1c0263e0ede8d522252dfb76235b0bbd1d1ec466f260210782fb46dd7c962"
+      "sha256": "02a1dd6229c45b2c95abbb7d8f8de3eb473e10aa10299e73e19d4f379f90cf4c"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -73,7 +73,7 @@
     },
     {
       "path": "crates/spacepress/SOURCE.json",
-      "sha256": "6fa3f0bfdced2ef171e38b439984976bb400c66f6277dc56965c772ccc13ca32"
+      "sha256": "77e5edac02813a5862058d2166b7550237e13b391af99f4c7652119a00333ec9"
     },
     {
       "path": "crates/spacepress/build.rs",
@@ -1641,7 +1641,7 @@
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/SchemaCheck.php",
-      "sha256": "4f69b8f4b79ac317aa9a2d86b7ac92c158c1298aa5825f8b50f81a22b3c4c990"
+      "sha256": "3559c4e4c910e1dbe3b82d8b96be685d168cdf0fd16b9a73f47d74b8ab6a1c22"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Wp/SchemaLock.php",
@@ -15553,7 +15553,7 @@
     },
     {
       "path": "crates/spacepress/src/commands/add/db/DATABASE.md",
-      "sha256": "e8c7cce29d046fc7acf48769bc5db30692fe192d752a62058db33e251fa45dca"
+      "sha256": "8c62afec123021d30b16377625c97825392189381ea0bd882096ecbbb59b42b0"
     },
     {
       "path": "crates/spacepress/src/commands/add/db/tables.client.ts",
@@ -15561,7 +15561,7 @@
     },
     {
       "path": "crates/spacepress/src/commands/add/db/tables.ts",
-      "sha256": "8ccd0fe470b277826e28d97255ec26a600c888f254cb1fe35177c3696815c666"
+      "sha256": "d83ffd746316edf203992683aa1ae50e15381341a60b06746fb3caa2ad6a967c"
     },
     {
       "path": "crates/spacepress/src/commands/add/shop/MiniCart.tsx",
@@ -30185,7 +30185,7 @@
     },
     {
       "path": "runtime/engine/runtime/access-rules.php",
-      "sha256": "35c74c000b11b2765509cb022d83b14bedfca157bfdfde4f31c0e78455641313"
+      "sha256": "4f1b24c35c0908a21f4866d14d9dd511d03dda2dac49f6c0ad9e6764ba92d029"
     },
     {
       "path": "runtime/engine/runtime/cli-invoke.php",
@@ -30245,7 +30245,7 @@
     },
     {
       "path": "runtime/engine/runtime/sell-client.js",
-      "sha256": "010e9dd8d4ae1c76f9b7b5cf4d927538c0a30821fe902d5959ce1889836a61ae"
+      "sha256": "b4a220d0433cce7f2b77fb3d37473c1d615cbc70b7fddda6120d95b96e8fb909"
     },
     {
       "path": "runtime/engine/runtime/sell.php",
@@ -30341,7 +30341,7 @@
     },
     {
       "path": "runtime/engine/shared/context.php",
-      "sha256": "3e17de1657e5362e6e17df1b5e25ae0cd6277ae295fff9dcee4aba0cdfa48e7b"
+      "sha256": "883b9ed732a03b9291068211cc257aa2aa1ff561b71384b6e75489d1ff875ccd"
     },
     {
       "path": "runtime/engine/shared/control-paths.php",
@@ -30609,7 +30609,7 @@
     },
     {
       "path": "runtime/tests/access-page.test.ts",
-      "sha256": "c30cd96e658207290375b01871c64193b30da16016c6812f33454dc8ebe98426"
+      "sha256": "e911a6b374bb15f0d3608121a753225f67c90bd1eb3e781e2dc3c85aa2efc48a"
     },
     {
       "path": "runtime/tests/access-rules-digest-parity.test.ts",
@@ -31145,7 +31145,7 @@
     },
     {
       "path": "runtime/tests/unit.php",
-      "sha256": "172a28f4bb12e7d5bcec7ab6cabda7108a74d743876e377fc61d56401e6b2fae"
+      "sha256": "79a6b4763426c30438ee3fee2e235eddd03bc54de9e995ba81a7a7e5d8f5057d"
     },
     {
       "path": "runtime/tests/uploads.test.ts",

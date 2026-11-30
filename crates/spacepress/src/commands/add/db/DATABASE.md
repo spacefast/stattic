@@ -21,25 +21,19 @@ your app queries belongs in a table.
 - `tsconfig.json` is yours and is not changed. For `tsc` to check the two files above, its
   `include` needs `"sp/**/*.ts"` and `"*.client.ts"`. A project from
   `npm create spacepress` already has both.
-- `sp/_generated/migrations/`: written by `spacepress build`. It holds one SQL file per schema change
-  and `snapshot.json`, the schema as of the last build. Commit the folder. Don't edit or delete
-  anything in it: the next migration is planned against it.
+- `sp/_generated/migrations/`: each migration has `ops.json` and `migration.sql`.
+  Commit these files. The next build uses the previous operations to plan schema changes.
 
 ## Changing the schema
 
-Edit the tables and run `spacepress build`. The deploy checks each change against the rows the site
-already has, before it runs any of them:
+Edit the tables and run `spacepress build`. Read the generated migration before deploying.
 
-- A new table, a new optional field or a new field with `.default()` applies.
-- A field that becomes required while rows lack it is refused, with the count.
-- Removing a table or a field that holds rows is refused until the deploy names the count:
-  `wp spacepress migrate --drop=tasks=12`.
-- A rename keeps its rows: `was: "old_name"` on the table, `.was("old")` on the field.
-
-A refusal changes nothing. `spacepress dev` is stricter with your local data: it refuses a save that
-removes a field or changes its type, whether or not the table has rows. To apply one, stop dev and
-start it once with `spacepress dev --allow-destructive`; run `spacepress build` before that if you want to
-read the SQL.
+- Give a new field on a populated table a default value or make it optional.
+- Removing a field or table from the schema retires it and keeps its stored data.
+- To rename the export for `wp_sp_tasks`, set `storageName: "tasks"` on the table.
+  Omit the WordPress prefix and `sp_`.
+- To rename a field stored in SQL column `old_sql`, use `.column("old_sql")` on the new field.
+  Add `.alias("oldField")` if REST clients still send the previous API field name `oldField`.
 
 ## Reading and writing
 

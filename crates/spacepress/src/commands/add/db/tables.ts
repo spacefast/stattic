@@ -9,9 +9,9 @@
 //   and the API gets `/wp-json/spacepress/v1/tasks`.
 // - `spacepress build` writes the SQL for each change here to sp/_generated/migrations/. Commit that
 //   folder and never edit it.
-// - A deploy checks every change against the live rows before it runs any of them. Removing a table
-//   or field that holds rows is refused until the deploy names the row count (`--drop=tasks=12`).
-//   Rename with `was: "old_name"` on the table or `.was("old")` on a field and the rows stay.
+// - Removing a field or table from the schema retires it and preserves its stored data.
+// - To rename the export for wp_sp_tasks, set `storageName: "tasks"`. To rename a field while
+//   keeping SQL column old_sql and REST input name oldField, use `.column("old_sql").alias("oldField")`.
 import { boolean, date, ref, table, text } from "spacepress";
 
 export const projects = table({

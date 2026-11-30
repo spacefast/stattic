@@ -1800,7 +1800,11 @@ test("a bounced silent probe renders the page instead of looping", async () => {
   expect(noGrantHtml).not.toContain(">Continue with Spacefast</a>");
   expect(noGrantHtml).not.toContain("Already signed in?");
   expect(noGrantHtml).toContain(
-    'href="/__spacefast/sign-in?return=%2Fdocs%2F">Check access again</a>',
+    '<a class="sf-button sf-access-account" href="/__spacefast/sign-in?return=%2Fdocs%2F">Check access</a>',
+  );
+  expect(noGrantHtml).not.toContain("Check access again");
+  expect(noGrantHtml.indexOf(">Check access</a>")).toBeLessThan(
+    noGrantHtml.indexOf('<div class="sf-access-request">'),
   );
   expect(noGrantHtml).not.toContain("data-sf-access-popup");
   expect(noGrantHtml).not.toContain("/__spacefast/access/client.js");
@@ -1830,16 +1834,17 @@ test("a bounced silent probe renders the page instead of looping", async () => {
   const lanesNoGrant = await get(runtime, LANES_HOST, "/docs/?sf_access=no-grant");
   const lanesHtml = await lanesNoGrant.text();
   expect(lanesHtml).not.toContain(">Continue with Spacefast</a>");
-  expect(lanesHtml).toContain(">Check access again</a>");
   expect(lanesHtml).not.toContain("<details");
   expect(lanesHtml).toContain(
     '<div class="sf-access-or" aria-hidden="true">or</div><div class="sf-access-request"><form',
   );
+  const check = lanesHtml.indexOf(">Check access</a>");
   const invite = lanesHtml.indexOf('type="submit">Request access');
-  const checkAgain = lanesHtml.indexOf(">Check access again</a>");
-  expect(invite).toBeGreaterThan(-1);
-  expect(checkAgain).toBeGreaterThan(invite);
-  expect(lanesHtml.indexOf(">Open dashboard<svg")).toBeGreaterThan(checkAgain);
+  const switchAccount = lanesHtml.indexOf(">Use another account</a>");
+  expect(check).toBeGreaterThan(-1);
+  expect(invite).toBeGreaterThan(check);
+  expect(switchAccount).toBeGreaterThan(invite);
+  expect(lanesHtml.indexOf(">Open dashboard<svg")).toBeGreaterThan(switchAccount);
   expect(lanesHtml).toContain(
     '<div class="sf-actions sf-access-more"><a class="sf-button sf-button-quiet sf-access-switch"',
   );
@@ -1851,7 +1856,83 @@ test("a bounced silent probe renders the page instead of looping", async () => {
     '<label class="sf-access-field-label" for="sf-access-request-message">',
   );
   expect(noGrantHtml).toContain('id="sf-access-request-message"');
-  expect(noGrantHtml).not.toContain('class="sf-access-or"');
+  expect(noGrantHtml).not.toContain("Requesting as");
+  expect(noGrantHtml).toContain(
+    '<div class="sf-access-or" aria-hidden="true">or</div><div class="sf-access-request"><form',
+  );
+});
+
+test("an account the Space refused asks for access as itself, never typing its email", async () => {
+  // Signed in to the Space through its share link, so the session knows the
+  // account, but /admin/ is outside the link's reach.
+  const token = handoffToken(CHAIN_HOST, CHAIN_SPACE, ["link:lnk_chain_share"], {
+    principal: "account:usr_refused_reader",
+    profile: { name: "Refused Reader", email: "reader&co@example.com" },
+  });
+  const entered = await landHandoff(runtime, CHAIN_HOST, token, "/docs/");
+  expect(entered.status).toBe(303);
+  const cookie = sessionCookie(entered);
+  expect(cookie).toStartWith(`__Host-spacefast_session=${RECORDED_SESSION_PREFIX}`);
+
+  const refused = await get(runtime, CHAIN_HOST, "/admin/?sf_access=no-grant", {
+    headers: { cookie },
+  });
+  expect(refused.status).toBe(403);
+  const html = await refused.text();
+  expect(html).not.toContain('type="email"');
+  expect(html).not.toContain('id="sf-access-request-email"');
+  expect(html).not.toContain("you@example.com");
+  expect(html).toContain('<input type="hidden" name="email" value="reader&amp;co@example.com">');
+  expect(html).toContain("Requesting as reader&amp;co@example.com</p>");
+  expect(html).toContain('id="sf-access-request-message"');
+  const check = html.indexOf(
+    '<a class="sf-button sf-access-account" href="/__spacefast/sign-in?return=%2Fadmin%2F">Check access</a>',
+  );
+  const form = html.indexOf('<div class="sf-access-request">');
+  expect(check).toBeGreaterThan(-1);
+  expect(form).toBeGreaterThan(check);
+  expect(html.indexOf(">Use another account</a>")).toBeGreaterThan(form);
+
+  // The session's address wins over whatever the form posts.
+  const submitted = await get(runtime, CHAIN_HOST, "/__spacefast/access/request", {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      origin: `https://${CHAIN_HOST}`,
+      cookie,
+    },
+    body: new URLSearchParams({
+      email: "someone-else@example.com",
+      message: "Let me in",
+      return: "/admin/",
+    }),
+  });
+  expect(submitted.status).toBe(303);
+  expect(submitted.headers.get("location")).toBe("/admin/?sf_access=request-sent");
+  const call = exchangeRequests.findLast(
+    (request) => request.pathname === "/acquire/runtime-page/request",
+  );
+  expect(call?.form.get("email")).toBe("reader&co@example.com");
+  expect(call?.form.get("message")).toBe("Let me in");
+  expect(call?.form.get("landingPath")).toBe("/admin/");
+
+  // With no email posted at all, the session still names it.
+  const bare = await get(runtime, CHAIN_HOST, "/__spacefast/access/request", {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      origin: `https://${CHAIN_HOST}`,
+      cookie: sessionCookie(submitted) || cookie,
+    },
+    body: new URLSearchParams({ return: "/admin/" }),
+  });
+  expect(bare.status).toBe(303);
+  expect(bare.headers.get("location")).toBe("/admin/?sf_access=request-sent");
+  expect(
+    exchangeRequests
+      .findLast((request) => request.pathname === "/acquire/runtime-page/request")
+      ?.form.get("email"),
+  ).toBe("reader&co@example.com");
 });
 
 test("only a positively identified top-level document gets the silent redirect", async () => {

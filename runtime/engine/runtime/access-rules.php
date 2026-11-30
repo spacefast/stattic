@@ -462,6 +462,17 @@ function _stattic_access_identity_requested_path(?array $identity): ?string
         : null;
 }
 
+// The address the signed-in account's public profile carries. A request from
+// that session is made as the account, so the gate never asks for it again.
+function _stattic_access_identity_account_email(?array $identity): ?string
+{
+    if (!_stattic_access_principal_is_account(_stattic_access_identity_principal($identity))) {
+        return null;
+    }
+    $profile = _stattic_access_public_profile($identity['profile'] ?? null);
+    return is_string($profile['email'] ?? null) ? $profile['email'] : null;
+}
+
 function _stattic_access_identity_expiry_live(?array $identity): bool
 {
     $record = _stattic_access_identity_record($identity);
@@ -3718,7 +3729,7 @@ function _stattic_access_status_fragment(string $status): string
             . _stattic_html_escape($actions[$status][1]) . '</p>';
     }
     $messages = [
-        'no-grant' => "You're signed in, but this space hasn't let you in yet. Ask for an invite below.",
+        'no-grant' => "You're signed in, but this space hasn't let you in yet. Check again once the owner adds you, or ask for access below.",
         'email-failed' => "Couldn't send that confirmation. Enter the password and try again.",
         // The request is with the owner and nothing is left to confirm. Only
         // an approval is mailed: a denied unverified address hears nothing.
@@ -3742,7 +3753,8 @@ function _stattic_access_status_fragment(string $status): string
 function _stattic_access_request_form(
     string $returnPath,
     string $summary,
-    bool $open = false
+    bool $open = false,
+    ?string $accountEmail = null
 ): string {
     // Custom and older published access templates carry no icon CSS; without
     // intrinsic dimensions the SVG renders at the 300x150 replaced-element default.
@@ -3756,8 +3768,14 @@ function _stattic_access_request_form(
             : '<details class="sf-access-request"><summary>' . $lock . _stattic_html_escape($summary) . '</summary>')
         . '<form method="post" action="' . _stattic_html_escape(STATTIC_ACCESS_REQUEST_PATH) . '">'
         . '<input type="hidden" name="return" value="' . _stattic_html_escape($returnPath) . '">'
-        . '<label class="sf-access-field-label" for="sf-access-request-email">Email address</label>'
-        . '<input id="sf-access-request-email" class="sf-input" type="email" name="email" required autocomplete="email" placeholder="you@example.com">'
+        // A signed-in account asks as itself; the request lane reads the
+        // address from its session, never from this field.
+        . ($accountEmail !== null
+            ? '<input type="hidden" name="email" value="' . _stattic_html_escape($accountEmail) . '">'
+                . '<p class="sf-access-hint sf-access-requesting-as">Requesting as '
+                . _stattic_html_escape($accountEmail) . '</p>'
+            : '<label class="sf-access-field-label" for="sf-access-request-email">Email address</label>'
+                . '<input id="sf-access-request-email" class="sf-input" type="email" name="email" required autocomplete="email" placeholder="you@example.com">')
         . '<label class="sf-access-field-label" for="sf-access-request-message">Note to the owner (optional)</label>'
         . '<textarea id="sf-access-request-message" class="sf-input" name="message" maxlength="280" placeholder="A little context goes a long way."></textarea>'
         . '<button class="sf-button sf-button-accent" type="submit">Request access' . _stattic_access_arrow() . '</button>'
@@ -3807,7 +3825,8 @@ function _stattic_access_lanes_fragment(
     string $returnPath,
     string $status,
     ?string $emailContinuation,
-    ?string $requestedScope
+    ?string $requestedScope,
+    ?string $accountEmail = null
 ): string
 {
     $html = '<div class="sf-access-lanes">';
@@ -3820,15 +3839,14 @@ function _stattic_access_lanes_fragment(
         ]);
         if ($status === 'no-grant') {
             // The visitor is already signed in with an account this space refused,
-            // so "Sign in" only re-ran the same check and looked dead. The check is
-            // still worth offering by its real name, same tab, for when the owner
-            // grants access later: sf_access stays in the address bar, so a reload
-            // alone would keep showing this page. Neither re-check nor switch can
-            // let this account in today, so both sit quietly under the invite.
+            // so "Sign in" only re-ran the same check and looked dead. The check
+            // leads by its real name, same tab, for when the owner grants access:
+            // sf_access stays in the address bar, so a reload alone would keep
+            // showing this page. Switching accounts sits quietly under the invite.
+            $buttons .= '<a class="sf-button sf-access-account" href="'
+                . _stattic_html_escape($accountHref) . '">Check access</a>';
             $secondary = '<div class="sf-actions sf-access-more">'
                 . _stattic_access_switch_account_button($returnPath)
-                . '<a class="sf-button sf-button-quiet sf-access-account" href="'
-                . _stattic_html_escape($accountHref) . '">Check access again</a>'
                 . '</div>';
             $dashboardLink = _stattic_access_dashboard_fragment();
         } else {
@@ -3916,7 +3934,7 @@ function _stattic_access_lanes_fragment(
             // The marker is only a browser hint, so keep a way back into the
             // flow after a denial or expiry.
             if (!$justRequested) {
-                $html .= _stattic_access_request_form($returnPath, 'Request again');
+                $html .= _stattic_access_request_form($returnPath, 'Request again', false, $accountEmail);
             }
         } else {
             // The open form has no summary to set it apart from a lane above it.
@@ -3930,7 +3948,8 @@ function _stattic_access_lanes_fragment(
             $html .= _stattic_access_request_form(
                 $returnPath,
                 'Request access',
-                $status === 'no-grant'
+                $status === 'no-grant',
+                $accountEmail
             );
         }
     }
@@ -4077,7 +4096,8 @@ function _stattic_render_access_gate(array $serving, string $requestHost, array 
         $returnPath,
         $status,
         $emailContinuation,
-        _stattic_access_identity_requested_path($identity)
+        _stattic_access_identity_requested_path($identity),
+        _stattic_access_identity_account_email($identity)
     );
     $title = is_string($descriptor['displayName'])
         ? $descriptor['displayName'] . ' is private'
@@ -4563,7 +4583,10 @@ function _stattic_access_handle_request_invite(array $serving, string $requestHo
         $privateRoot,
         'request'
     );
-    $email = is_string($_POST['email'] ?? null) ? trim((string) $_POST['email']) : '';
+    $identity = _stattic_current_session_identity($serving, $requestHost);
+    // A signed-in account asks as itself, whatever the form posted.
+    $email = _stattic_access_identity_account_email($identity)
+        ?? (is_string($_POST['email'] ?? null) ? trim((string) $_POST['email']) : '');
     $message = is_string($_POST['message'] ?? null)
         ? (function_exists('mb_substr')
             ? mb_substr(trim((string) $_POST['message']), 0, 280, 'UTF-8')
@@ -4606,7 +4629,7 @@ function _stattic_access_handle_request_invite(array $serving, string $requestHo
     _stattic_access_session_remember(
         $serving,
         $requestHost,
-        _stattic_current_session_identity($serving, $requestHost),
+        $identity,
         [
             'accessRequestedPath' => $requestedScope,
             ...($presentedBrowser === null ? ['anonymousId' => $browser] : []),

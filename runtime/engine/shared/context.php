@@ -633,8 +633,12 @@ function _stattic_redact_access_secrets(string $uri): string
     // The frame shell shares the prefix and is not a secret; everything else
     // under it is one.
     $redacted = preg_replace(
-        '~^' . preg_quote(STATTIC_ACCESS_ENTRY_PREFIX, '~') . '(?!collab([/?#]|$))[^/?#]+~',
-        STATTIC_ACCESS_ENTRY_PREFIX . '[redacted]',
+        [
+            '~^' . preg_quote(STATTIC_ACCESS_ENTRY_PREFIX, '~') . '(?!collab([/?#]|$))[^/?#]+~',
+            // A worker bundle or seed read carries its signed JWT after the digest.
+            '~^(/' . preg_quote(STATTIC_FUNCTIONS_BUNDLE_PREFIX, '~') . '[^/?#]+/)[^/?#]+~',
+        ],
+        [STATTIC_ACCESS_ENTRY_PREFIX . '[redacted]', '$1[redacted]'],
         $uri
     );
     return is_string($redacted) ? $redacted : $uri;

@@ -4707,6 +4707,7 @@ check(
     'the SDK loader URL keeps no tag preview token'
 );
 check(_stattic_redact_access_secrets('/blog/?preview=true') === '/blog/?preview=true', "a page's own preview parameter is not a token");
+check(_stattic_redact_access_secrets('/__spacefast/functions/b/0123abcd/eyJhbGciOi.payload.sig/bundle.json') === '/__spacefast/functions/b/0123abcd/[redacted]/bundle.json', 'worker bundle reads redact their signed token');
 // A name is matched as PHP reads it into $_GET, so an encoded spelling that
 // still opens the drafts is redacted too, and so is every repeat of it.
 check(

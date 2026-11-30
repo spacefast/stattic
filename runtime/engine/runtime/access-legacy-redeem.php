@@ -27,15 +27,15 @@ function _stattic_access_handle_link_entry(
 }
 
 // `/__sf/redeem`: the handoff address of a control plane that predates
-// `/__spacefast/in/`, with every shape it sends there. The `1a4bc192f5`
-// control plane still sends here for a box it has no release recorded for, or
-// with a handoff path over 2048 bytes; main's control plane never does. A
+// `/__spacefast/in/`, with every shape it sends there. The control plane also
+// sends a handoff path over 2048 bytes here for an engine without
+// `runtime.short-links.v1` (`oldEngineLongHandoffUrl`). A
 // browser follows `GET ?sf_token=<handoff>&return=<path>` (with `silent=1` on
 // a renewal nobody clicked for, or `display=popup` from an older control
 // plane's popup), and a released CLI posts the JSON handoff's `token` and
 // `return` as a same-origin form. Same consumption and session as
 // `/__spacefast/in/`. Delete once no serving or rollback control-plane image
-// predates the control plane's removal of `oldEngineLongHandoffUrl` (PR #6317).
+// sends it (`oldEngineLongHandoffUrl` in compat/old-engine.ts is gone).
 function _stattic_access_handle_legacy_redeem(array $serving, string $requestHost): never
 {
     $method = _stattic_runtime_request_method();

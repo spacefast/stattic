@@ -426,7 +426,11 @@ function _stattic_share_oauth_callback(array $serving, string $requestHost): nev
             }
             _stattic_access_redirect($returnPath, 303);
         }
-        _stattic_access_gate_after_post($serving, $host, $returnPath, 'no-grant');
+        // Only a refusal is a decision about this visitor. Any other error
+        // (server_error, temporarily_unavailable, a missing code) means the
+        // sign-in never finished, so the gate must not say the Space said no.
+        $refused = ($_GET['error'] ?? null) === 'access_denied';
+        _stattic_access_gate_after_post($serving, $host, $returnPath, $refused ? 'no-grant' : 'sign-in-failed');
     }
     $exchange = _stattic_access_page_exchange($serving);
     if ($exchange === null) _stattic_render_access_route_not_found();

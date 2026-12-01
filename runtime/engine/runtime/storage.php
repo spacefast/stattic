@@ -707,10 +707,9 @@ function _stattic_uploads_delete_record(
             return false;
         }
         require_once __DIR__ . '/../shared/purge.php';
-        $purgeHostnames = _stattic_runtime_purge_hostname_list(
-            _stattic_runtime_space_sweep_hostnames(_stattic_space_root($privateRoot, $spaceId))
-        );
-        _stattic_runtime_prepare_purge($privateRoot, $spaceId, $purgeHostnames, 'storage_object_deleted');
+        $sweep = _stattic_runtime_space_sweep_entries(_stattic_space_root($privateRoot, $spaceId));
+        $purgeHostnames = _stattic_runtime_purge_hostname_list($sweep['hostnames']);
+        _stattic_runtime_prepare_purge($privateRoot, $spaceId, $purgeHostnames, 'storage_object_deleted', $sweep['priorities']);
         _stattic_record_store_delete($store, $id);
         return true;
     };

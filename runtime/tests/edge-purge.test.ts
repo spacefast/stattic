@@ -441,3 +441,225 @@ test("maintenance_tick reports pending=false once edge purges and settles are cl
   expect(withUpload.exitCode, withUpload.stderr).toBe(0);
   expect(JSON.parse(withUpload.stdout)).toEqual({ complete: true, pending: true });
 });
+
+test("housekeeping drains production hostnames ahead of previews, tombstones, and legacy records", async () => {
+  await using f = await fixture();
+  f.enableGateway();
+  const enqueue = await f.run(`
+    $intent = [
+      'routes' => [
+        ['hostname' => 'dashboard--v14607.view.fast', 'target' => ['type' => 'version']],
+        ['hostname' => 'dashboard--br-feat.view.fast', 'target' => ['type' => 'version']],
+        ['hostname' => 'dashboard.view.fast', 'target' => ['type' => 'route']],
+      ],
+    ];
+    $tombstones = [
+      'hostnames' => ['aaa-retired.view.fast', 'dashboard.view.fast'],
+    ];
+    $sweep = _stattic_runtime_access_sweep_entries($intent, $tombstones);
+    _stattic_runtime_purge_enqueue($root, $sweep['hostnames'], 'space_access_privatized', [], $sweep['priorities']);
+    // Re-enqueuing a pending production host at lower priority keeps its higher urgency.
+    _stattic_runtime_purge_enqueue(
+      $root,
+      ['dashboard.view.fast'],
+      'space_tombstones_updated',
+      [],
+      ['dashboard.view.fast' => STATTIC_RUNTIME_PURGE_PRIORITY_TOMBSTONE],
+    );
+    // Untagged enqueues default to preview priority so unknown/orphaned hosts cannot claim the live tier.
+    _stattic_runtime_purge_enqueue($root, ['aaa-untagged.view.fast'], 'space_repaired');
+    // Simulate a legacy record written before priority existed, sorting ahead of dashboard.view.fast in ASCII.
+    _stattic_record_store_put(_stattic_runtime_purge_store($root), 'dashboard--legacy.view.fast', [
+      'generation' => 'legacy-gen',
+      'mutation_locks' => [],
+      'reason' => 'space_access_privatized',
+      'created_at' => time() - 10,
+      'attempts' => 0,
+      'next_attempt_at' => 0,
+    ]);
+    // Re-enqueuing a legacy record at tombstone priority preserves its implicit preview tier (1).
+    _stattic_runtime_purge_enqueue(
+      $root,
+      ['dashboard--legacy.view.fast'],
+      'space_tombstones_updated',
+      [],
+      ['dashboard--legacy.view.fast' => STATTIC_RUNTIME_PURGE_PRIORITY_TOMBSTONE],
+    );
+  `);
+  expect(enqueue.exitCode, enqueue.stderr).toBe(0);
+
+  const drained = await f.run(
+    `echo json_encode(_stattic_runtime_purge_drain($root, microtime(true) + 20));`,
+  );
+  expect(drained.exitCode, drained.stderr).toBe(0);
+  expect(drained.stdout).toBe("true");
+  expect(f.delivered).toEqual([
+    "/api/v1.0/edge-cache/123/purge/dashboard.view.fast",
+    "/api/v1.0/edge-cache/123/purge/aaa-untagged.view.fast",
+    "/api/v1.0/edge-cache/123/purge/dashboard--br-feat.view.fast",
+    "/api/v1.0/edge-cache/123/purge/dashboard--legacy.view.fast",
+    "/api/v1.0/edge-cache/123/purge/dashboard--v14607.view.fast",
+    "/api/v1.0/edge-cache/123/purge/aaa-retired.view.fast",
+  ]);
+
+  // Settle drain preserves the same priority order. Normalize due_at so
+  // second-boundary ticks between enqueues do not perturb tie-breaking.
+  f.delivered.length = 0;
+  const settled = await f.run(`
+    $settles = _stattic_runtime_purge_settle_store($root);
+    $commonDueAt = time() + 60;
+    foreach ([
+      'dashboard.view.fast',
+      'aaa-untagged.view.fast',
+      'dashboard--br-feat.view.fast',
+      'dashboard--legacy.view.fast',
+      'dashboard--v14607.view.fast',
+      'aaa-retired.view.fast',
+    ] as $host) {
+      $rec = _stattic_runtime_purge_read($settles, $host);
+      if (is_array($rec)) {
+        $rec['due_at'] = $commonDueAt;
+        _stattic_record_store_put($settles, $host, $rec);
+      }
+    }
+    echo json_encode(_stattic_runtime_purge_settle_drain($root, microtime(true) + 20, $commonDueAt + 60));
+  `);
+  expect(settled.exitCode, settled.stderr).toBe(0);
+  expect(JSON.parse(settled.stdout)).toEqual({ complete: true, next_due_in: null });
+  expect(f.delivered).toEqual([
+    "/api/v1.0/edge-cache/123/purge/dashboard.view.fast",
+    "/api/v1.0/edge-cache/123/purge/aaa-untagged.view.fast",
+    "/api/v1.0/edge-cache/123/purge/dashboard--br-feat.view.fast",
+    "/api/v1.0/edge-cache/123/purge/dashboard--legacy.view.fast",
+    "/api/v1.0/edge-cache/123/purge/dashboard--v14607.view.fast",
+    "/api/v1.0/edge-cache/123/purge/aaa-retired.view.fast",
+  ]);
+});
+
+test("a due production retry still drains ahead of untouched previews while a not-yet-due host does not block due work", async () => {
+  await using f = await fixture();
+  f.enableGateway();
+  const now = Math.floor(Date.now() / 1000);
+  const setup = await f.run(`
+    $store = _stattic_runtime_purge_store($root);
+    _stattic_record_store_ensure($store);
+    _stattic_record_store_put($store, 'dashboard--v1.view.fast', [
+      'generation' => 'g-preview',
+      'mutation_locks' => [],
+      'reason' => 'space_access_privatized',
+      'priority' => STATTIC_RUNTIME_PURGE_PRIORITY_PREVIEW,
+      'created_at' => ${now - 60},
+      'attempts' => 0,
+      'next_attempt_at' => 0,
+    ]);
+    _stattic_record_store_put($store, 'dashboard.view.fast', [
+      'generation' => 'g-prod-due',
+      'mutation_locks' => [],
+      'reason' => 'space_access_privatized',
+      'priority' => STATTIC_RUNTIME_PURGE_PRIORITY_PRODUCTION,
+      'created_at' => ${now - 60},
+      'attempts' => 1,
+      'next_attempt_at' => ${now - 1},
+    ]);
+    _stattic_record_store_put($store, 'later.view.fast', [
+      'generation' => 'g-prod-future',
+      'mutation_locks' => [],
+      'reason' => 'space_access_privatized',
+      'priority' => STATTIC_RUNTIME_PURGE_PRIORITY_PRODUCTION,
+      'created_at' => ${now - 60},
+      'attempts' => 1,
+      'next_attempt_at' => ${now + 300},
+    ]);
+  `);
+  expect(setup.exitCode, setup.stderr).toBe(0);
+
+  const drained = await f.run(
+    `echo json_encode(_stattic_runtime_purge_drain($root, microtime(true) + 20, ${now}));`,
+  );
+  expect(drained.exitCode, drained.stderr).toBe(0);
+  // Not complete because later.view.fast is still backed off.
+  expect(drained.stdout).toBe("false");
+  expect(f.delivered).toEqual([
+    "/api/v1.0/edge-cache/123/purge/dashboard.view.fast",
+    "/api/v1.0/edge-cache/123/purge/dashboard--v1.view.fast",
+  ]);
+});
+
+test("settle drain honors an expired deadline up front, isolates invalid records, and re-enqueue repairs corrupted settles", async () => {
+  await using f = await fixture();
+  f.enableGateway();
+  const now = Math.floor(Date.now() / 1000);
+  const setup = await f.run(`
+    $settles = _stattic_runtime_purge_settle_store($root);
+    _stattic_record_store_ensure($settles);
+    // Corrupt follow-up record for a hostname sorting ahead of healthy.view.fast.
+    file_put_contents($settles['root'] . '/aaa-corrupt.view.fast.json', '{not-json');
+    _stattic_record_store_put($settles, 'healthy.view.fast', [
+      'generation' => 'g-healthy',
+      'reason' => 'route_updated',
+      'priority' => STATTIC_RUNTIME_PURGE_PRIORITY_PRODUCTION,
+      'attempts' => 0,
+      'due_at' => ${now - 10},
+    ]);
+  `);
+  expect(setup.exitCode, setup.stderr).toBe(0);
+
+  // Already-expired deadline returns immediately without scanning/throwing on aaa-corrupt.
+  const expired = await f.run(
+    `echo json_encode(_stattic_runtime_purge_settle_drain($root, microtime(true) - 1, ${now}));`,
+  );
+  expect(expired.exitCode, expired.stderr).toBe(0);
+  expect(JSON.parse(expired.stdout)).toEqual({ complete: false, next_due_in: 0 });
+  expect(f.delivered).toEqual([]);
+
+  // With budget, healthy.view.fast is delivered before aaa-corrupt throws.
+  const partial = await f.run(`
+    try {
+      _stattic_runtime_purge_settle_drain($root, microtime(true) + 20, ${now});
+      echo 'ok';
+    } catch (RuntimeException $error) {
+      echo $error->getMessage();
+    }
+  `);
+  expect(partial.exitCode, partial.stderr).toBe(0);
+  expect(partial.stdout).toBe("edge_purge_record_unavailable");
+  expect(f.delivered).toEqual(["/api/v1.0/edge-cache/123/purge/healthy.view.fast"]);
+
+  // Re-enqueue replaces the corrupted follow-up record cleanly.
+  const repaired = await f.run(`
+    _stattic_runtime_purge_enqueue(
+      $root,
+      ['aaa-corrupt.view.fast'],
+      'route_updated',
+      [],
+      ['aaa-corrupt.view.fast' => STATTIC_RUNTIME_PURGE_PRIORITY_PRODUCTION],
+    );
+    $record = _stattic_runtime_purge_read(_stattic_runtime_purge_settle_store($root), 'aaa-corrupt.view.fast');
+    echo json_encode(['reason' => $record['reason'], 'priority' => $record['priority']]);
+  `);
+  expect(repaired.exitCode, repaired.stderr).toBe(0);
+  expect(JSON.parse(repaired.stdout)).toEqual({ reason: "route_updated", priority: 0 });
+});
+
+test("tombstone purge priorities preserve live and preview intent tiers for overlapping hostnames", async () => {
+  await using f = await fixture();
+  const result = await f.run(`
+    $intent = [
+      'routes' => [
+        ['hostname' => 'live.view.fast', 'target' => ['type' => 'route']],
+        ['hostname' => 'live--v2.view.fast', 'target' => ['type' => 'version']],
+      ],
+    ];
+    $hosts = ['live.view.fast', 'live--v2.view.fast', 'retired.view.fast'];
+    $priorities = _stattic_runtime_tombstone_purge_priorities($intent, $hosts);
+    _stattic_runtime_purge_enqueue($root, $hosts, 'space_tombstones_updated', [], $priorities);
+    $store = _stattic_runtime_purge_store($root);
+    echo json_encode([
+      'live' => _stattic_runtime_purge_read($store, 'live.view.fast')['priority'] ?? null,
+      'preview' => _stattic_runtime_purge_read($store, 'live--v2.view.fast')['priority'] ?? null,
+      'tombstone' => _stattic_runtime_purge_read($store, 'retired.view.fast')['priority'] ?? null,
+    ]);
+  `);
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ live: 0, preview: 1, tombstone: 2 });
+});

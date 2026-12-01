@@ -1,7 +1,7 @@
 {
-  "revision": "8a1a298b4ede1400b27b00a3ff7cdb91867f78d3",
-  "sourceHash": "9e9b7b5820e8516b72a220513ff1bb85615bb14fa317841ed2eb2b665c8250f4",
-  "manifestSha256": "efd5bcb0ffc87c6fd1475abe236a80a30ca0d6079aa41bd58ef1b4b3bd3fe674",
+  "revision": "b0a9e3147ce143e1b44fe824e2c0eea536cd69cf",
+  "sourceHash": "5535e5da2776218e4f78072a06d4e58a8fb6962d9b86ff8ef50d1f89e1d13fe0",
+  "manifestSha256": "ef25f9c4da9ed3e7cd823454a7edf8df019d3c1aa4a945300c131c4920c3235e",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "d847eae2e6560db98bda8cafecc2cbc4c44a9768e6d56333e2735b15e4759d10"
+      "sha256": "acf7c1a8d5e9ee22a4bc28ca7ab172b5f0beb87806678386940d976e03b0ee20"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "a0fb820e6e680e149b932d95ab436d59f3d4f8e8df988819caf25ad4b6ec0317"
+      "sha256": "d4cdc9cbf5874ccb10fe5e21e80516f1f7ebc666c9bec8d5bf777ddcca903946"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -29833,7 +29833,7 @@
     },
     {
       "path": "runtime/browser-specs/origin-null-access.test.ts",
-      "sha256": "7c0a9f72c2b85d7ac82cbc0334fd4b3a8b7114b676e1b1f9dd6fbc05f47004eb"
+      "sha256": "578ed087857b075f41123a8c0d42e3131e72aab1fad23c36de8ded5f89a792b4"
     },
     {
       "path": "runtime/browser-specs/run-ci.sh",
@@ -29909,7 +29909,7 @@
     },
     {
       "path": "runtime/engine/admin/engine-update.php",
-      "sha256": "be119fcf7ab932b95b38da9a695bdbaf4b4cf25a1a1487d0edbe226ffdcb45ab"
+      "sha256": "8de4028cc9feb8f490ecf740e0937d904d4b971f8cbb3e0a833174e35d3a9a70"
     },
     {
       "path": "runtime/engine/admin/finalize-rust.php",
@@ -29933,7 +29933,7 @@
     },
     {
       "path": "runtime/engine/admin/management.php",
-      "sha256": "5e838af037df92414a1f749bdefbc5f3c2eea065de1395f3ca233450126e3279"
+      "sha256": "bec55329bbc76814ee82b9cd3082a72a4a5c542bd676578a2a4573d4f663a038"
     },
     {
       "path": "runtime/engine/admin/retention.php",
@@ -29957,7 +29957,7 @@
     },
     {
       "path": "runtime/engine/admin/storage.php",
-      "sha256": "87d203e345e56fe115c1283a96bf378b55f3151c040031aa57c187b7cdf79088"
+      "sha256": "59da77462b82bd757ce7642741f3905101023b1e810cafc62a41c45ee5d5b15c"
     },
     {
       "path": "runtime/engine/admin/upload-policy.php",
@@ -29969,7 +29969,7 @@
     },
     {
       "path": "runtime/engine/deprecated/content/content-admin-api.php",
-      "sha256": "8c274c616309ada9123bb0b82b1d801e24312ae7d31d745072984b68ee13dfb9"
+      "sha256": "cc6af2bc5389f58e03d07bbc877e31ac87faa1b98bc69ec8852eb3b4d7553a4c"
     },
     {
       "path": "runtime/engine/deprecated/content/content-context.php",
@@ -30185,7 +30185,7 @@
     },
     {
       "path": "runtime/engine/runtime/access-rules.php",
-      "sha256": "4f1b24c35c0908a21f4866d14d9dd511d03dda2dac49f6c0ad9e6764ba92d029"
+      "sha256": "f9dc4c1cf98eafee2c667da54549f3228e90010d3d12eb8295f9b461a8bfd822"
     },
     {
       "path": "runtime/engine/runtime/cli-invoke.php",
@@ -30213,7 +30213,7 @@
     },
     {
       "path": "runtime/engine/runtime/functions-purge.php",
-      "sha256": "ab8b8b6dd1eadbbef339ef16024d88a0daa3fb79f93da4d6478ac240c2912e3d"
+      "sha256": "193770b6f5e3b4971289b6a3783789707472e774a10bb8f1f2ee6753e3e5e80f"
     },
     {
       "path": "runtime/engine/runtime/functions-relay.php",
@@ -30257,7 +30257,7 @@
     },
     {
       "path": "runtime/engine/runtime/share-oauth.php",
-      "sha256": "d814f27ba1fb20d4939a4b6de2305892731723105df24f4ec761067bb22a9ed8"
+      "sha256": "dfc68d14164a19f191d77d157de7f52e3c7b8bc4679062d44f08687bbe6be022"
     },
     {
       "path": "runtime/engine/runtime/space-bar.php",
@@ -30277,7 +30277,7 @@
     },
     {
       "path": "runtime/engine/runtime/storage.php",
-      "sha256": "bb3dfb24631536ad56c6867aed825029357dcf63bd17a9810eb92982531381ac"
+      "sha256": "09f58511fc9a723d766f56b0943a87d0626c76179db0a3ad0d2727bff039fdad"
     },
     {
       "path": "runtime/engine/runtime/tracker.php",
@@ -30373,7 +30373,7 @@
     },
     {
       "path": "runtime/engine/shared/errors.php",
-      "sha256": "86a74cb6a9393ef3db0b1d466cbc9ac1b18901681369b2a6b587b407304642f0"
+      "sha256": "ba516040e250163cfe8b3de98f8423dccf6dcc8d20b354deb865bb95f1b9a4c6"
     },
     {
       "path": "runtime/engine/shared/finalizer-protocol.generated.php",
@@ -30433,7 +30433,7 @@
     },
     {
       "path": "runtime/engine/shared/purge.php",
-      "sha256": "c9e247ea2045a1adb4fb6cdced35c2752680151b5dfe0c2bde87038fb27fb285"
+      "sha256": "e836ecc547b11bba40224b22ef443003093d20c6fd46c5baa42e2ebf836ddcef"
     },
     {
       "path": "runtime/engine/shared/record-store.php",
@@ -30613,7 +30613,7 @@
     },
     {
       "path": "runtime/tests/access-page.test.ts",
-      "sha256": "2b370dc3ef92f0b967ce6c99523029aea9266abb4cc4c0e040f1ced8bd864d3b"
+      "sha256": "7120b59b47710a17d0c0aea0dde04e83e9ebfb5e679b4aca89aa995b7124beb3"
     },
     {
       "path": "runtime/tests/access-rules-digest-parity.test.ts",
@@ -30781,7 +30781,7 @@
     },
     {
       "path": "runtime/tests/edge-purge.test.ts",
-      "sha256": "2ae8b1c5686f7cacf43222606ae2d07754d8bacf2011983e2228a64d86df70f3"
+      "sha256": "4f7ee7c8291dec1ab734f5b5f1b0d014b76d2eb4d58cfb96109f790d2f3ebab4"
     },
     {
       "path": "runtime/tests/engine-manifest-drift.test.ts",

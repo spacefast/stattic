@@ -3597,7 +3597,7 @@ const STATTIC_ACCESS_STATUS_CODES = [
     'checked', 'no-grant', 'invalid-password', 'email-sent', 'email-failed',
     'request-sent', 'request-failed', 'link-expired', 'link-revoked',
     'link-invalid', 'open-used', 'session-expired', 'rate-limited',
-    'exchange-unavailable',
+    'exchange-unavailable', 'sign-in-failed',
 ];
 
 function _stattic_access_status_code(): string
@@ -3742,6 +3742,9 @@ function _stattic_access_status_fragment(string $status): string
         'session-expired' => 'Your access expired. Continue to check it again.',
         'rate-limited' => 'Too many tries. Give it a minute.',
         'exchange-unavailable' => "Couldn't reach Spacefast to check that. Try again in a moment.",
+        // The sign-in host returned without a decision, so nothing says the
+        // Space refused this visitor yet.
+        'sign-in-failed' => "Sign-in didn't finish. Try again.",
     ];
     $message = $messages[$status] ?? '';
     if ($message === '') {

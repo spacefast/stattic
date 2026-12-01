@@ -388,7 +388,12 @@ function _stattic_engine_update_purge(string $privateRoot, string $revision): vo
     if (is_array($previous) && ($previous['revision'] ?? null) === $revision) {
         return;
     }
-    _stattic_runtime_purge_now($privateRoot, ['hostnames' => _stattic_runtime_all_space_sweep_hostnames($privateRoot), 'reason' => 'engine_updated']);
+    $sweep = _stattic_runtime_all_space_sweep_entries($privateRoot);
+    _stattic_runtime_purge_now($privateRoot, [
+        'hostnames' => $sweep['hostnames'],
+        'priorities' => $sweep['priorities'],
+        'reason' => 'engine_updated',
+    ]);
     _stattic_runtime_write_json_atomic($marker, ['revision' => $revision]);
 }
 

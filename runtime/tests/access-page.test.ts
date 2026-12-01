@@ -701,6 +701,17 @@ beforeAll(async () => {
         page: "access",
         theme: { name: "Acme Studio", logo: "/brand/logo.svg" },
       }),
+      // A hand-written gate: attribute order, extra attributes, alt text and
+      // quoting all differ from what the compiler emits.
+      "page-access-brandvariant":
+        "<!doctype html><html><body><h1>Acme gate</h1>" +
+        '<img alt="Acme" src="/brand/logo.svg" class="brand sf-logo" width="28">' +
+        "<img class='sf-logo' src='/brand/mark.svg'>" +
+        '<img class="sf-logo" src="https://acme.example/logo.png" alt="Acme">' +
+        '<img class="hero" src="/brand/hero.svg" alt="">' +
+        "<!--sf-runtime:access-status:start--><!--sf-runtime:access-status:end-->" +
+        "<!--sf-runtime:access-lanes:start--><!--sf-runtime:access-lanes:end-->" +
+        "</body></html>",
     },
     serving: {
       config: {
@@ -712,6 +723,7 @@ beforeAll(async () => {
             "/": { pages: { access: "page-access" } },
             "/compiled/": { pages: { access: "page-access-compiled" } },
             "/brandpath/": { pages: { access: "page-access-brandpath" } },
+            "/brandvariant/": { pages: { access: "page-access-brandvariant" } },
           },
           previews: {},
         },
@@ -1304,6 +1316,7 @@ test("the deny surface renders the access page with every configured lane", asyn
 test("state codes render as page states and never echo unknown values", async () => {
   const centralStateCopy = {
     "no-grant": "hasn&#039;t let you in yet",
+    "sign-in-failed": "Sign-in didn&#039;t finish. Try again.",
     "link-expired": "That link has expired",
     "link-revoked": "That link was turned off",
     "link-invalid": "That link doesn&#039;t work anymore",
@@ -1987,6 +2000,62 @@ test("a gate drops a logo stored behind that same gate and keeps the name", asyn
   expect(html).not.toContain('src="/brand/logo.svg"');
 });
 
+test("a gate drops any root-relative sf-logo image behind it, whatever its markup", async () => {
+  const html = await (await get(runtime, CUSTOM_HOST, "/brandvariant/")).text();
+  expect(html).toContain("<h1>Acme gate</h1>");
+  expect(html).not.toContain("/brand/logo.svg");
+  expect(html).not.toContain("/brand/mark.svg");
+  // External logos and images that are not the logo are left alone.
+  expect(html).toContain('<img class="sf-logo" src="https://acme.example/logo.png" alt="Acme">');
+  expect(html).toContain('<img class="hero" src="/brand/hero.svg" alt="">');
+});
+
+test("a gate keeps a root-relative logo that a Public Grant lets anyone read", async () => {
+  const route = (publicBrand: boolean) =>
+    putRoute(runtime, CUSTOM_SPACE, "production", {
+      version_id: CUSTOM_VERSION,
+      config: accessConfig({
+        spaceId: CUSTOM_SPACE,
+        grants: [
+          grant("grt_page_custom_pw", { kind: "password", credentialId: "pwd_custom" }),
+          ...(publicBrand
+            ? [
+                {
+                  ...grant("grt_page_custom_brand", { kind: "public" }),
+                  resources: { include: ["/brand/**"], exclude: [] },
+                },
+              ]
+            : []),
+        ],
+        accessPage: {
+          displayName: "Acme",
+          accountUrl: null,
+          exchange: {
+            passwordUrl: `${exchangeOrigin}/acquire/runtime-page/password`,
+            tokenUrl: `${exchangeOrigin}/acquire/runtime-page/token`,
+            emailUrl: `${exchangeOrigin}/acquire/runtime-page/email`,
+            requestUrl: `${exchangeOrigin}/acquire/runtime-page/request`,
+            logoutUrl: `${exchangeOrigin}/runtime/collaboration-sessions/revoke`,
+            credential: EXCHANGE_CREDENTIAL,
+          },
+        },
+      }),
+      production_hostnames: [CUSTOM_HOST],
+    });
+  try {
+    await route(true);
+    const response = await get(runtime, CUSTOM_HOST, "/brandvariant/");
+    expect(response.status).toBe(403);
+    const html = await response.text();
+    expect(html).toContain(
+      '<img alt="Acme" src="/brand/logo.svg" class="brand sf-logo" width="28">',
+    );
+    expect(html).toContain("<img class='sf-logo' src='/brand/mark.svg'>");
+  } finally {
+    await route(false);
+  }
+});
+
 test("a gate hidden on private links names neither the Space nor its logo", async () => {
   const route = (hidden: boolean) =>
     putRoute(runtime, CUSTOM_SPACE, "production", {
@@ -2019,6 +2088,48 @@ test("a gate hidden on private links names neither the Space nor its logo", asyn
   } finally {
     await route(false);
   }
+});
+
+test("a sign-in that comes back without a code says it didn't finish unless the account was refused", async () => {
+  async function callback(error: string | null) {
+    const start = await get(runtime, LANES_HOST, "/__spacefast/sign-in?return=%2Fdocs%2F");
+    expect(start.status).toBe(302);
+    const authorize = new URL(start.headers.get("location") ?? "");
+    const pending = (start.headers.get("set-cookie") ?? "").split(";", 1)[0] ?? "";
+    const query = new URLSearchParams({
+      state: authorize.searchParams.get("state") ?? "",
+      iss: SIGN_IN_ISSUER,
+    });
+    if (error !== null) query.set("error", error);
+    const back = await get(runtime, LANES_HOST, `/__spacefast/callback?${query}`, {
+      headers: { cookie: pending },
+    });
+    expect(back.status, String(error)).toBe(303);
+    return back.headers.get("location");
+  }
+  for (const error of [
+    "temporarily_unavailable",
+    "server_error",
+    "interaction_required",
+    "",
+    null,
+  ]) {
+    expect(await callback(error), String(error)).toBe("/docs/?sf_access=sign-in-failed");
+  }
+  expect(await callback("access_denied")).toBe("/docs/?sf_access=no-grant");
+
+  const failed = await get(runtime, LANES_HOST, "/docs/?sf_access=sign-in-failed");
+  expect(failed.status).toBe(403);
+  const html = await failed.text();
+  expect(html).toContain("Sign-in didn&#039;t finish. Try again.");
+  expect(html).not.toContain("hasn&#039;t let you in yet");
+  expect(html).toContain(
+    'href="/__spacefast/sign-in?return=%2Fdocs%2F">Continue with Spacefast</a>',
+  );
+  expect(html).not.toContain(">Check access</a>");
+  // The request form stays behind its disclosure, as on a first visit.
+  expect(html).toContain('<details class="sf-access-request">');
+  expect(html).not.toContain('<div class="sf-access-request">');
 });
 
 test("the account lane lands its handoff at /__spacefast/in, bound to the browser that started it", async () => {

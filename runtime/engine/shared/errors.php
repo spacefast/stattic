@@ -233,17 +233,36 @@ function _stattic_page_drop_gated_logos(string $html, array $context): string
     $serving = is_array($context['serving'] ?? null) ? $context['serving'] : [];
     $host = _stattic_normalize_host_authority((string) ($_SERVER['HTTP_HOST'] ?? ''));
     $rendered = preg_replace_callback(
-        '~<img class="sf-logo" src="(/(?!/)[^"]*)" alt="">~',
+        '~<img\b[^>]*>~i',
         static function (array $match) use ($serving, $host): string {
-            $path = parse_url(html_entity_decode($match[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'), PHP_URL_PATH);
+            $tag = $match[0];
+            $class = _stattic_page_tag_attribute($tag, 'class');
+            if ($class === null || !in_array('sf-logo', preg_split('/\s+/', trim($class)) ?: [], true)) {
+                return $tag;
+            }
+            $src = _stattic_page_tag_attribute($tag, 'src');
+            if ($src === null || !str_starts_with($src, '/') || str_starts_with($src, '//')) {
+                return $tag;
+            }
+            $path = parse_url($src, PHP_URL_PATH);
             $readable = is_string($path)
                 && function_exists('_stattic_access_anonymous_admits')
                 && _stattic_access_anonymous_admits($serving, $host, rawurldecode($path));
-            return $readable ? $match[0] : '';
+            return $readable ? $tag : '';
         },
         $html
     );
     return is_string($rendered) ? $rendered : $html;
+}
+
+/** One quoted attribute's decoded value from a single HTML tag, or null. */
+function _stattic_page_tag_attribute(string $tag, string $name): ?string
+{
+    if (preg_match('~\s' . preg_quote($name, '~') . '\s*=\s*(?:"([^"]*)"|\'([^\']*)\')~i', $tag, $m) !== 1) {
+        return null;
+    }
+    $value = ($m[1] ?? '') !== '' ? $m[1] : ($m[2] ?? '');
+    return html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
 }
 
 function _stattic_compose_page_artifact(string $html, string $pageId, array $context): string

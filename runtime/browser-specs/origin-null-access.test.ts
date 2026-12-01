@@ -44,6 +44,7 @@ const EXPECTED_REACHABLE_STATES = {
 const UNREACHABLE_IN_THIS_FIXTURE = {
   checked: "requires a signed-out central account probe",
   "no-grant": "requires a signed-in central account with no matching Grant",
+  "sign-in-failed": "requires the central sign-in host to return an error other than access_denied",
   "link-expired": "requires an expired central Link credential",
   "link-revoked": "requires a revoked central Link credential",
   "link-invalid": "requires a centrally rejected live Link credential",

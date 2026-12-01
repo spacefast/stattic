@@ -775,11 +775,16 @@ function _stattic_runtime_finalize_idempotent_ready_response(string $privateRoot
 // The whole-domain purge every space mutation owes the edge. `$hostnames` is
 // supplied when the caller already narrowed the set (a tombstone push, an
 // intent diff); otherwise it is the space's full event hostname set.
-function _stattic_runtime_purge_space_now(string $privateRoot, string $spaceId, string $reason, ?array $hostnames = null, bool $prepared = false): array
+function _stattic_runtime_purge_space_now(string $privateRoot, string $spaceId, string $reason, ?array $hostnames = null, bool $prepared = false, array $priorities = []): array
 {
+    if ($hostnames === null) {
+        $sweep = _stattic_runtime_space_sweep_entries(_stattic_space_root($privateRoot, $spaceId));
+        $hostnames = $sweep['hostnames'];
+        $priorities = $sweep['priorities'];
+    }
     return _stattic_runtime_purge_now($privateRoot, [
-        'hostnames' => $hostnames
-            ?? _stattic_runtime_space_sweep_hostnames(_stattic_space_root($privateRoot, $spaceId)),
+        'hostnames' => $hostnames,
+        'priorities' => $priorities,
         'reason' => $reason,
         'prepared' => $prepared,
     ]);
@@ -1284,8 +1289,12 @@ function _stattic_runtime_delete_route(string $privateRoot, string $spaceId, str
 {
     // Intent survives deletion, so retries retain the same purge set even if
     // the pointer was removed before an interrupted index publication.
-    $hostnames = _stattic_runtime_affected_intent_hostnames($privateRoot, $spaceId, $routeName);
-    _stattic_runtime_prepare_purge($privateRoot, $spaceId, $hostnames, 'route_deleted');
+    $intent = _stattic_runtime_space_routing_doc(_stattic_space_root($privateRoot, $spaceId), 'intent');
+    $hostnames = $intent === null
+        ? []
+        : _stattic_runtime_affected_intent_hostnames_from_routes($intent['routes'], $routeName);
+    $priorities = _stattic_runtime_access_sweep_entries($intent, null)['priorities'];
+    _stattic_runtime_prepare_purge($privateRoot, $spaceId, $hostnames, 'route_deleted', $priorities);
     $routePath = _stattic_route_pointer_path($privateRoot, $spaceId, $routeName);
     _stattic_runtime_assert_private_path($routePath);
     if ((file_exists($routePath) || is_link($routePath)) && !unlink($routePath)) {
@@ -1296,7 +1305,7 @@ function _stattic_runtime_delete_route(string $privateRoot, string $spaceId, str
         'space_id' => $spaceId,
         'route_name' => $routeName,
         'status' => 'deleted',
-        'purge' => _stattic_runtime_purge_space_now($privateRoot, $spaceId, 'route_deleted', $hostnames, true),
+        'purge' => _stattic_runtime_purge_space_now($privateRoot, $spaceId, 'route_deleted', $hostnames, true, $priorities),
     ]);
 }
 
@@ -1347,8 +1356,10 @@ function _stattic_runtime_put_space_config(string $privateRoot, string $spaceId,
             'effective_php_workers' => _stattic_runtime_overlay_effective_php_workers($privateRoot, $spaceId),
         ]);
     }
-    $hostnames = _stattic_runtime_space_sweep_hostnames($spaceRoot);
-    _stattic_runtime_prepare_purge($privateRoot, $spaceId, $hostnames, 'space_config_updated');
+    $sweep = _stattic_runtime_space_sweep_entries($spaceRoot);
+    $hostnames = $sweep['hostnames'];
+    $priorities = $sweep['priorities'];
+    _stattic_runtime_prepare_purge($privateRoot, $spaceId, $hostnames, 'space_config_updated', $priorities);
     _stattic_runtime_write_json_atomic($spaceRoot . '/space-config.json', [
         'space_id' => $spaceId,
         'config' => _stattic_runtime_json_object($config),
@@ -1366,7 +1377,7 @@ function _stattic_runtime_put_space_config(string $privateRoot, string $spaceId,
         'space_id' => $spaceId,
         'production_owned' => $productionOwned,
         'effective_php_workers' => _stattic_runtime_overlay_effective_php_workers($privateRoot, $spaceId),
-        'purge' => _stattic_runtime_purge_space_now($privateRoot, $spaceId, 'space_config_updated', $hostnames, true),
+        'purge' => _stattic_runtime_purge_space_now($privateRoot, $spaceId, 'space_config_updated', $hostnames, true, $priorities),
     ]);
 }
 
@@ -1376,11 +1387,12 @@ function _stattic_runtime_put_hostname_intent(string $privateRoot, string $space
     $routes = _stattic_runtime_routes_from_hostname_intent('production', $body);
     $spaceRoot = _stattic_space_root($privateRoot, $spaceId);
     $previous = _stattic_runtime_space_routing_doc($spaceRoot, 'intent');
+    $previousPriorities = _stattic_runtime_access_sweep_entries($previous, null)['priorities'];
     $repairHostnames = null;
     // A crashed write may have persisted intent without publishing its index.
     // Repair that projection before replacing the document used by the diff.
     if ($previous !== null) {
-        _stattic_runtime_update_route_index($privateRoot, $spaceId, static function (array $changedHostnames) use ($privateRoot, &$repairHostnames): void {
+        _stattic_runtime_update_route_index($privateRoot, $spaceId, static function (array $changedHostnames) use ($privateRoot, $previousPriorities, &$repairHostnames): void {
             $changedHostnames = array_values(array_diff($changedHostnames, $repairHostnames ?? []));
             if ($changedHostnames === []) {
                 return;
@@ -1389,7 +1401,7 @@ function _stattic_runtime_put_hostname_intent(string $privateRoot, string $space
             if (_stattic_runtime_require_edge_purge_endpoint() !== null) {
                 _stattic_runtime_purge_enqueue($privateRoot, $changedHostnames, 'hostname_intent_repaired', [
                     $privateRoot . '/routes/index.lock',
-                ]);
+                ], $previousPriorities);
             }
         });
     }
@@ -1398,7 +1410,7 @@ function _stattic_runtime_put_hostname_intent(string $privateRoot, string $space
             'space_id' => $spaceId,
             'route_count' => count($routes),
             ...($repairHostnames !== null && $repairHostnames !== [] && _stattic_runtime_edge_purge_endpoint() !== null
-                ? ['purge' => _stattic_runtime_purge_now($privateRoot, ['hostnames' => $repairHostnames, 'reason' => 'hostname_intent_repaired'])]
+                ? ['purge' => _stattic_runtime_purge_now($privateRoot, ['hostnames' => $repairHostnames, 'priorities' => $previousPriorities, 'reason' => 'hostname_intent_repaired'])]
                 : []),
         ]);
     }
@@ -1406,7 +1418,11 @@ function _stattic_runtime_put_hostname_intent(string $privateRoot, string $space
         ...($repairHostnames ?? []),
         ..._stattic_runtime_hostname_intent_purge_diff($previous['routes'] ?? [], $routes),
     ]));
-    _stattic_runtime_prepare_purge($privateRoot, $spaceId, $hostnames, 'hostname_intent_updated');
+    $priorities = _stattic_runtime_merge_purge_priorities(
+        $previousPriorities,
+        _stattic_runtime_access_sweep_entries(['routes' => $routes], null)['priorities'],
+    );
+    _stattic_runtime_prepare_purge($privateRoot, $spaceId, $hostnames, 'hostname_intent_updated', $priorities);
     _stattic_runtime_store_hostname_intent_from_snapshot($privateRoot, $spaceId, $routes, $previous, $claims);
     _stattic_runtime_update_route_index($privateRoot, $spaceId);
     // Purge each changed mapping's whole host, including additions that may
@@ -1414,7 +1430,7 @@ function _stattic_runtime_put_hostname_intent(string $privateRoot, string $space
     _stattic_json_response(200, [
         'space_id' => $spaceId,
         'route_count' => count($routes),
-        'purge' => _stattic_runtime_purge_space_now($privateRoot, $spaceId, 'hostname_intent_updated', $hostnames, true),
+        'purge' => _stattic_runtime_purge_space_now($privateRoot, $spaceId, 'hostname_intent_updated', $hostnames, true, $priorities),
     ]);
 }
 
@@ -1669,16 +1685,21 @@ function _stattic_runtime_write_route_pointer(string $privateRoot, string $space
     $previousExposure = is_array($previousRoute) ? _stattic_runtime_public_exposure_descriptor($previousConfig) : null;
     $nextExposure = _stattic_runtime_public_exposure_descriptor($config);
     $needsSweep = _stattic_runtime_exposure_needs_sweep($previousExposure, $nextExposure);
-    $purgeHosts = $needsSweep
-        ? array_values(array_unique([
-            ..._stattic_runtime_access_sweep_hostnames($previousIntent, $tombstones),
-            ..._stattic_runtime_access_sweep_hostnames($storeIntent ? ['routes' => $intentRoutes] : $previousIntent, $tombstones),
-        ]))
-        : $hostnames;
+    $previousSweep = _stattic_runtime_access_sweep_entries($previousIntent, $tombstones);
+    $nextSweep = _stattic_runtime_access_sweep_entries($storeIntent ? ['routes' => $intentRoutes] : $previousIntent, $tombstones);
+    $purgePriorities = _stattic_runtime_merge_purge_priorities($previousSweep['priorities'], $nextSweep['priorities']);
+    if ($needsSweep) {
+        $purgeHosts = array_values(array_unique([
+            ...$previousSweep['hostnames'],
+            ...$nextSweep['hostnames'],
+        ]));
+    } else {
+        $purgeHosts = $hostnames;
+    }
     if ($routeName === 'production' && !$liveD1Prepared && ($previousRoute['version_id'] ?? null) !== $versionId) {
         _stattic_runtime_migrate_live_d1($privateRoot, $spaceId, $versionId);
     }
-    _stattic_runtime_prepare_purge($privateRoot, $spaceId, $purgeHosts, $needsSweep ? 'space_access_privatized' : 'route_updated');
+    _stattic_runtime_prepare_purge($privateRoot, $spaceId, $purgeHosts, $needsSweep ? 'space_access_privatized' : 'route_updated', $purgePriorities);
     _stattic_runtime_write_route(
         $privateRoot,
         $spaceId,
@@ -1758,6 +1779,7 @@ function _stattic_runtime_write_route_pointer(string $privateRoot, string $space
     // other write purges only the route's own serving hostnames.
     $purge = _stattic_runtime_purge_now($privateRoot, [
         'hostnames' => $purgeHosts,
+        'priorities' => $purgePriorities,
         'reason' => $needsSweep ? 'space_access_privatized' : 'route_updated',
         'prepared' => true,
     ]);
@@ -1914,9 +1936,10 @@ function _stattic_runtime_put_tombstones(string $privateRoot, string $spaceId, a
     // preserves the generic tombstone.
     $reason = isset($body['reason']) && is_string($body['reason']) ? $body['reason'] : null;
     $category = isset($body['category']) && is_string($body['category']) ? $body['category'] : null;
+    $spaceRoot = _stattic_space_root($privateRoot, $spaceId);
     $purgeHostnames = $hostnames;
     if ($mode === 'replace') {
-        $existingTombstones = _stattic_runtime_space_routing_doc(_stattic_space_root($privateRoot, $spaceId), 'tombstones');
+        $existingTombstones = _stattic_runtime_space_routing_doc($spaceRoot, 'tombstones');
         if (is_array($existingTombstones['hostnames'] ?? null)) {
             $purgeHostnames = array_values(array_unique([
                 ...$hostnames,
@@ -1924,7 +1947,11 @@ function _stattic_runtime_put_tombstones(string $privateRoot, string $spaceId, a
             ]));
         }
     }
-    _stattic_runtime_prepare_purge($privateRoot, $spaceId, $purgeHostnames, 'space_tombstones_updated');
+    $purgePriorities = _stattic_runtime_tombstone_purge_priorities(
+        _stattic_runtime_space_routing_doc($spaceRoot, 'intent'),
+        $purgeHostnames,
+    );
+    _stattic_runtime_prepare_purge($privateRoot, $spaceId, $purgeHostnames, 'space_tombstones_updated', $purgePriorities);
     $tombstoneCount = _stattic_runtime_store_space_tombstones($privateRoot, $spaceId, $hostnames, $mode, $reason, $category);
     _stattic_runtime_update_route_index($privateRoot, $spaceId);
     _stattic_runtime_record_management_event($privateRoot, $claims, [
@@ -1936,7 +1963,7 @@ function _stattic_runtime_put_tombstones(string $privateRoot, string $spaceId, a
     _stattic_json_response(200, [
         'space_id' => $spaceId,
         'tombstone_count' => $tombstoneCount,
-        'purge' => _stattic_runtime_purge_space_now($privateRoot, $spaceId, 'space_tombstones_updated', $purgeHostnames, true),
+        'purge' => _stattic_runtime_purge_space_now($privateRoot, $spaceId, 'space_tombstones_updated', $purgeHostnames, true, $purgePriorities),
     ]);
 }
 
@@ -1952,8 +1979,10 @@ function _stattic_runtime_delete_space(string $privateRoot, string $spaceId, arr
     // purge set or silently dropping retired-host state.
     $intent = _stattic_runtime_space_routing_doc($spaceRoot, 'intent') ?? [];
     $tombstones = _stattic_runtime_space_routing_doc($spaceRoot, 'tombstones') ?? [];
-    $hostnames = _stattic_runtime_access_sweep_hostnames($intent, $tombstones);
-    _stattic_runtime_prepare_purge($privateRoot, $spaceId, $hostnames, 'space_deleted');
+    $sweep = _stattic_runtime_access_sweep_entries($intent, $tombstones);
+    $hostnames = $sweep['hostnames'];
+    $priorities = $sweep['priorities'];
+    _stattic_runtime_prepare_purge($privateRoot, $spaceId, $hostnames, 'space_deleted', $priorities);
     _stattic_runtime_rm_recursive($spaceRoot);
     // Tombstones must survive the rm: retired hostnames keep serving the
     // tombstone page rather than degrading to the generic undeployed 503.
@@ -1969,17 +1998,21 @@ function _stattic_runtime_delete_space(string $privateRoot, string $spaceId, arr
     _stattic_json_response(200, [
         'space_id' => $spaceId,
         'status' => 'deleted',
-        'purge' => _stattic_runtime_purge_space_now($privateRoot, $spaceId, 'space_deleted', $hostnames, true),
+        'purge' => _stattic_runtime_purge_space_now($privateRoot, $spaceId, 'space_deleted', $hostnames, true, $priorities),
     ]);
 }
 
-/** @return list<string> */
+/** @return array{hostnames: list<string>, priorities: array<string, int>} */
 function _stattic_runtime_repair_hostnames(string $privateRoot): array
 {
-    return _stattic_runtime_purge_hostname_list([
-        ..._stattic_runtime_all_space_sweep_hostnames($privateRoot),
-        ..._stattic_runtime_route_index_hostnames($privateRoot),
-    ]);
+    $sweep = _stattic_runtime_all_space_sweep_entries($privateRoot);
+    return [
+        'hostnames' => _stattic_runtime_purge_hostname_list([
+            ...$sweep['hostnames'],
+            ..._stattic_runtime_route_index_hostnames($privateRoot),
+        ]),
+        'priorities' => $sweep['priorities'],
+    ];
 }
 
 function _stattic_runtime_repair_space(string $privateRoot, string $spaceId, array $claims): void
@@ -1989,12 +2022,14 @@ function _stattic_runtime_repair_space(string $privateRoot, string $spaceId, arr
     }
     // The rebuild repairs every Space's projection, so include every Space's
     // hostname as well as names from the old index before changing any pointer.
-    $hostnames = _stattic_runtime_repair_hostnames($privateRoot);
+    $repair = _stattic_runtime_repair_hostnames($privateRoot);
+    $hostnames = $repair['hostnames'];
+    $priorities = $repair['priorities'];
     if (_stattic_runtime_require_edge_purge_endpoint() !== null) {
         _stattic_runtime_purge_enqueue($privateRoot, $hostnames, 'space_repaired', [
             $privateRoot . '/runtime/write.lock',
             $privateRoot . '/routes/index.lock',
-        ]);
+        ], $priorities);
     }
     _stattic_runtime_rebuild_route_index($privateRoot);
     _stattic_runtime_record_management_event($privateRoot, $claims, [
@@ -2006,7 +2041,12 @@ function _stattic_runtime_repair_space(string $privateRoot, string $spaceId, arr
     _stattic_json_response(200, [
         'space_id' => $spaceId,
         'status' => 'repaired',
-        'purge' => _stattic_runtime_purge_now($privateRoot, ['hostnames' => $hostnames, 'reason' => 'space_repaired', 'prepared' => true]),
+        'purge' => _stattic_runtime_purge_now($privateRoot, [
+            'hostnames' => $hostnames,
+            'priorities' => $priorities,
+            'reason' => 'space_repaired',
+            'prepared' => true,
+        ]),
     ]);
 }
 

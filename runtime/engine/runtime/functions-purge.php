@@ -152,7 +152,9 @@ function _stattic_functions_purge_serve(string $privateRoot, string $spaceId, st
         _stattic_problem_refused(422, 'purge_empty', 'Purge names no valid paths.');
     }
 
-    $hostnames = _stattic_runtime_route_intent_hostnames(_stattic_space_root($privateRoot, $spaceId));
+    $intent = _stattic_runtime_read_json(_stattic_space_root($privateRoot, $spaceId) . '/hostname-intent.json');
+    $sweep = _stattic_runtime_access_sweep_entries(is_array($intent) ? $intent : null, null);
+    $hostnames = $sweep['hostnames'];
     $store = _stattic_functions_purge_admission_store($privateRoot);
     $decision = _stattic_functions_purge_admit($store, $spaceId, time());
     if (($decision['verdict'] ?? null) === 'over_quota') {
@@ -170,6 +172,7 @@ function _stattic_functions_purge_serve(string $privateRoot, string $spaceId, st
     if (($decision['verdict'] ?? null) === 'accepted' && $hostnames !== []) {
         _stattic_runtime_purge_now($privateRoot, [
             'hostnames' => $hostnames,
+            'priorities' => $sweep['priorities'],
             'reason' => 'functions_purge',
         ]);
         _stattic_defer(static function () use ($store): void {

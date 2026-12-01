@@ -20,6 +20,13 @@ const STATTIC_RUNTIME_PURGE_ATTEMPTS = 2;
 // ended. The edge fills at its own speed, not the visitor's.
 const STATTIC_RUNTIME_PURGE_SETTLE_SECONDS = 60;
 
+// Lower numbers drain first when housekeeping walks the queue without a
+// caller-supplied list. Legacy records without a priority sort as previews so
+// newly enqueued live hostnames jump ahead of an existing preview backlog.
+const STATTIC_RUNTIME_PURGE_PRIORITY_PRODUCTION = 0;
+const STATTIC_RUNTIME_PURGE_PRIORITY_PREVIEW = 1;
+const STATTIC_RUNTIME_PURGE_PRIORITY_TOMBSTONE = 2;
+
 // The site's local edge-cache API base and auth, from the platform env the FPM
 // prepend (/scripts/env.php) already defined. Null when either is absent: off
 // wp.cloud (dev, CI, the php -S harness) there is no edge to purge, and a purge
@@ -181,7 +188,16 @@ function _stattic_runtime_route_intent_hostnames(string $spaceRoot, ?array $inte
  *
  * @return list<string>
  */
-function _stattic_runtime_access_sweep_hostnames(?array $intent, ?array $tombstones): array
+/**
+ * Single collector for every hostname a Space answers on, paired with its
+ * purge priority tier: live route hostnames (0), other intent hostnames such
+ * as version/branch previews (1), and tombstoned hostnames (2). First
+ * occurrence wins, so a tombstoned hostname the intent still serves keeps its
+ * higher-priority slot.
+ *
+ * @return array{hostnames: list<string>, priorities: array<string, int>}
+ */
+function _stattic_runtime_access_sweep_entries(?array $intent, ?array $tombstones): array
 {
     $production = [];
     $numbered = [];
@@ -207,30 +223,89 @@ function _stattic_runtime_access_sweep_hostnames(?array $intent, ?array $tombsto
     }
     krsort($numbered);
     $newestFirst = $numbered === [] ? [] : array_merge(...array_values($numbered));
-    $hostnames = [...$production, ...$newestFirst, ...$unnumbered, ...$rest];
+    $priorities = [];
+    $hostnames = [];
+    $add = static function (string $hostname, int $priority) use (&$hostnames, &$priorities): void {
+        if (!isset($priorities[$hostname])) {
+            $hostnames[] = $hostname;
+            $priorities[$hostname] = $priority;
+        }
+    };
+    foreach ($production as $hostname) {
+        $add($hostname, STATTIC_RUNTIME_PURGE_PRIORITY_PRODUCTION);
+    }
+    foreach ([...$newestFirst, ...$unnumbered, ...$rest] as $hostname) {
+        $add($hostname, STATTIC_RUNTIME_PURGE_PRIORITY_PREVIEW);
+    }
     if (is_array($tombstones) && is_array($tombstones['hostnames'] ?? null)) {
         foreach ($tombstones['hostnames'] as $hostname) {
             if (is_string($hostname)) {
-                $hostnames[] = $hostname;
+                $add($hostname, STATTIC_RUNTIME_PURGE_PRIORITY_TOMBSTONE);
             }
         }
     }
-    // First occurrence wins, so a tombstoned hostname the intent still serves
-    // keeps its serving-order slot.
-    return array_values(array_unique($hostnames));
+    return ['hostnames' => $hostnames, 'priorities' => $priorities];
+}
+
+function _stattic_runtime_access_sweep_hostnames(?array $intent, ?array $tombstones): array
+{
+    return _stattic_runtime_access_sweep_entries($intent, $tombstones)['hostnames'];
+}
+
+/**
+ * Merge priority maps, keeping the highest urgency (lowest integer) per
+ * normalized hostname.
+ *
+ * @param array<string, int> ...$maps
+ * @return array<string, int>
+ */
+function _stattic_runtime_merge_purge_priorities(array ...$maps): array
+{
+    $merged = [];
+    foreach ($maps as $map) {
+        foreach ($map as $hostname => $priority) {
+            if (!is_string($hostname) || !is_int($priority) || $priority < 0) {
+                continue;
+            }
+            $normalized = _stattic_normalize_hostname($hostname);
+            if ($normalized === '' || preg_match('/\A[a-z0-9.-]{1,253}\z/', $normalized) !== 1) {
+                continue;
+            }
+            if (!isset($merged[$normalized]) || $priority < $merged[$normalized]) {
+                $merged[$normalized] = $priority;
+            }
+        }
+    }
+    return $merged;
+}
+
+/**
+ * Priority map for a tombstone push: hostnames the Space's route intent still
+ * serves keep their intent tier (live route = 0, preview = 1), and only
+ * tombstone-only hostnames fall back to tier 2.
+ *
+ * @param list<string> $purgeHostnames
+ * @return array<string, int>
+ */
+function _stattic_runtime_tombstone_purge_priorities(?array $intent, array $purgeHostnames): array
+{
+    return _stattic_runtime_merge_purge_priorities(
+        _stattic_runtime_access_sweep_entries($intent, null)['priorities'],
+        array_fill_keys($purgeHostnames, STATTIC_RUNTIME_PURGE_PRIORITY_TOMBSTONE),
+    );
 }
 
 /**
  * The same set for a caller that does not already hold the two documents.
  * Reading them here is what keeps the collector single: a caller that has the
- * documents passes them straight to _stattic_runtime_access_sweep_hostnames.
+ * documents passes them straight to _stattic_runtime_access_sweep_entries.
  *
- * @return list<string>
+ * @return array{hostnames: list<string>, priorities: array<string, int>}
  */
-function _stattic_runtime_space_sweep_hostnames(string $spaceRoot): array
+function _stattic_runtime_space_sweep_entries(string $spaceRoot): array
 {
     try {
-        return _stattic_runtime_access_sweep_hostnames(
+        return _stattic_runtime_access_sweep_entries(
             _stattic_runtime_space_routing_doc($spaceRoot, 'intent'),
             _stattic_runtime_space_routing_doc($spaceRoot, 'tombstones'),
         );
@@ -239,14 +314,32 @@ function _stattic_runtime_space_sweep_hostnames(string $spaceRoot): array
     }
 }
 
+/** @return list<string> */
+function _stattic_runtime_space_sweep_hostnames(string $spaceRoot): array
+{
+    return _stattic_runtime_space_sweep_entries($spaceRoot)['hostnames'];
+}
+
+/** @return array{hostnames: list<string>, priorities: array<string, int>} */
+function _stattic_runtime_all_space_sweep_entries(string $privateRoot): array
+{
+    $hostnames = [];
+    $priorityMaps = [];
+    foreach (_stattic_runtime_space_roots_strict($privateRoot) as $spaceRoot) {
+        $entries = _stattic_runtime_space_sweep_entries($spaceRoot);
+        $hostnames = [...$hostnames, ...$entries['hostnames']];
+        $priorityMaps[] = $entries['priorities'];
+    }
+    return [
+        'hostnames' => _stattic_runtime_purge_hostname_list($hostnames),
+        'priorities' => _stattic_runtime_merge_purge_priorities(...$priorityMaps),
+    ];
+}
+
 /** @return list<string> Every Space's sweep hostnames, normalized. */
 function _stattic_runtime_all_space_sweep_hostnames(string $privateRoot): array
 {
-    $hostnames = [];
-    foreach (_stattic_runtime_space_roots_strict($privateRoot) as $spaceRoot) {
-        $hostnames = [...$hostnames, ..._stattic_runtime_space_sweep_hostnames($spaceRoot)];
-    }
-    return _stattic_runtime_purge_hostname_list($hostnames);
+    return _stattic_runtime_all_space_sweep_entries($privateRoot)['hostnames'];
 }
 
 function _stattic_runtime_purge_store(string $privateRoot): array
@@ -269,19 +362,27 @@ function _stattic_runtime_purge_read(array $store, string $hostname): ?array
 }
 
 /** Persist before returning a receipt or starting any provider request. */
-function _stattic_runtime_purge_enqueue(string $privateRoot, array $hostnames, string $reason, array $mutationLocks = []): void
+function _stattic_runtime_purge_enqueue(string $privateRoot, array $hostnames, string $reason, array $mutationLocks = [], array $priorities = []): void
 {
     $store = _stattic_runtime_purge_store($privateRoot);
     _stattic_record_store_ensure($store);
     $settles = _stattic_runtime_purge_settle_store($privateRoot);
     _stattic_record_store_ensure($settles);
+    $normalizedPriorities = _stattic_runtime_merge_purge_priorities($priorities);
     foreach ($hostnames as $hostname) {
+        $incomingPriority = $normalizedPriorities[$hostname] ?? STATTIC_RUNTIME_PURGE_PRIORITY_PREVIEW;
         _stattic_lock_with(
             _stattic_lock_stripe_path($store['root'], $hostname),
             STATTIC_LOCK_WAIT,
             static fn () => throw new RuntimeException('edge_purge_queue_busy'),
-            static function () use ($store, $settles, $hostname, $reason, $mutationLocks): void {
+            static function () use ($store, $settles, $hostname, $reason, $mutationLocks, $incomingPriority): void {
                 $previous = _stattic_runtime_purge_read($store, $hostname);
+                $previousPriority = is_array($previous)
+                    ? (is_int($previous['priority'] ?? null) ? $previous['priority'] : STATTIC_RUNTIME_PURGE_PRIORITY_PREVIEW)
+                    : null;
+                $priority = $previousPriority !== null
+                    ? min($previousPriority, $incomingPriority)
+                    : $incomingPriority;
                 _stattic_record_store_put($store, $hostname, [
                     'generation' => bin2hex(random_bytes(16)),
                     'mutation_locks' => array_values(array_unique([
@@ -289,6 +390,7 @@ function _stattic_runtime_purge_enqueue(string $privateRoot, array $hostnames, s
                         ...$mutationLocks,
                     ])),
                     'reason' => $reason,
+                    'priority' => $priority,
                     'created_at' => is_array($previous) ? ($previous['created_at'] ?? time()) : time(),
                     'attempts' => 0,
                     'next_attempt_at' => 0,
@@ -298,12 +400,24 @@ function _stattic_runtime_purge_enqueue(string $privateRoot, array $hostnames, s
                     _stattic_lock_stripe_path($settles['root'], $hostname),
                     STATTIC_LOCK_WAIT,
                     static fn () => throw new RuntimeException('edge_purge_queue_busy'),
-                    static fn () => _stattic_record_store_put($settles, $hostname, [
-                        'generation' => bin2hex(random_bytes(16)),
-                        'reason' => $reason,
-                        'attempts' => 0,
-                        'due_at' => time() + STATTIC_RUNTIME_PURGE_SETTLE_SECONDS,
-                    ]),
+                    static function () use ($settles, $hostname, $reason, $priority): void {
+                        // A corrupted follow-up must not block a fresh enqueue from replacing it.
+                        $previousSettleRead = _stattic_record_store_read($settles, $hostname);
+                        $previousSettle = $previousSettleRead['state'] === 'present' ? $previousSettleRead['record'] : null;
+                        $previousSettlePriority = is_array($previousSettle)
+                            ? (is_int($previousSettle['priority'] ?? null) ? $previousSettle['priority'] : STATTIC_RUNTIME_PURGE_PRIORITY_PREVIEW)
+                            : null;
+                        $settlePriority = $previousSettlePriority !== null
+                            ? min($previousSettlePriority, $priority)
+                            : $priority;
+                        _stattic_record_store_put($settles, $hostname, [
+                            'generation' => bin2hex(random_bytes(16)),
+                            'reason' => $reason,
+                            'priority' => $settlePriority,
+                            'attempts' => 0,
+                            'due_at' => time() + STATTIC_RUNTIME_PURGE_SETTLE_SECONDS,
+                        ]);
+                    },
                 );
             },
         );
@@ -312,10 +426,16 @@ function _stattic_runtime_purge_enqueue(string $privateRoot, array $hostnames, s
 
 // Call while holding the Space write lock, before the first serving mutation.
 // Recovery retains the hostname set even if the mutation deletes its metadata.
-function _stattic_runtime_prepare_purge(string $privateRoot, string $spaceId, array $hostnames, string $reason): void
+function _stattic_runtime_prepare_purge(string $privateRoot, string $spaceId, array $hostnames, string $reason, array $priorities = []): void
 {
     if (_stattic_runtime_require_edge_purge_endpoint() !== null) {
-        _stattic_runtime_purge_enqueue($privateRoot, _stattic_runtime_purge_hostname_list($hostnames), $reason, [_stattic_space_write_lock_path($privateRoot, $spaceId)]);
+        _stattic_runtime_purge_enqueue(
+            $privateRoot,
+            _stattic_runtime_purge_hostname_list($hostnames),
+            $reason,
+            [_stattic_space_write_lock_path($privateRoot, $spaceId)],
+            $priorities,
+        );
     }
 }
 
@@ -338,17 +458,36 @@ function _stattic_runtime_purge_drain(string $privateRoot, float $deadline, ?int
     $now ??= time();
     $complete = true;
     if ($hostnames === null) {
-        // Retry the least recently attempted work first. A failing hostname
-        // must not consume every cron budget ahead of untouched hosts.
-        $due = [];
+        if (microtime(true) >= $deadline) {
+            return false;
+        }
+        // Drain higher-priority hostnames (live routes before previews before
+        // tombstones) ahead of lower-priority work, and least-recently-attempted
+        // work first within each tier. Legacy records without a priority sort
+        // as previews so newly enqueued live hostnames jump ahead of them.
+        $candidates = [];
         foreach (_stattic_record_store_ids($store) as $hostname) {
             $record = _stattic_runtime_purge_read($store, $hostname);
             if ($record !== null) {
-                $due[$hostname] = (int) ($record['next_attempt_at'] ?? 0);
+                $nextAttemptAt = (int) ($record['next_attempt_at'] ?? 0);
+                $priority = is_int($record['priority'] ?? null)
+                    ? $record['priority']
+                    : STATTIC_RUNTIME_PURGE_PRIORITY_PREVIEW;
+                $candidates[$hostname] = [
+                    'not_due' => $nextAttemptAt > $now ? 1 : 0,
+                    'priority' => $priority,
+                    'next_attempt_at' => $nextAttemptAt,
+                    'hostname' => $hostname,
+                ];
             }
         }
-        asort($due, SORT_NUMERIC);
-        $hostnames = array_keys($due);
+        uasort($candidates, static function (array $left, array $right): int {
+            return ($left['not_due'] <=> $right['not_due'])
+                ?: ($left['priority'] <=> $right['priority'])
+                ?: ($left['next_attempt_at'] <=> $right['next_attempt_at'])
+                ?: strcmp($left['hostname'], $right['hostname']);
+        });
+        $hostnames = array_keys($candidates);
     }
     foreach ($hostnames as $hostname) {
         if (microtime(true) >= $deadline) {
@@ -429,6 +568,9 @@ function _stattic_runtime_purge_settle_drain(string $privateRoot, float $deadlin
     if (!is_dir($settles['root']) || !is_readable($settles['root'])) {
         throw new RuntimeException('edge_purge_queue_unavailable');
     }
+    if (microtime(true) >= $deadline) {
+        return ['complete' => false, 'next_due_in' => 0];
+    }
     $endpoint = _stattic_runtime_edge_purge_endpoint();
     $store = _stattic_runtime_purge_store($privateRoot);
     $now ??= time();
@@ -437,7 +579,34 @@ function _stattic_runtime_purge_settle_drain(string $privateRoot, float $deadlin
     $wait = static function (int $dueAt) use (&$nextDueAt): void {
         $nextDueAt = $nextDueAt === null ? $dueAt : min($nextDueAt, $dueAt);
     };
+    $candidates = [];
     foreach (_stattic_record_store_ids($settles) as $hostname) {
+        $read = _stattic_record_store_read($settles, $hostname);
+        if ($read['state'] === 'absent') {
+            continue;
+        }
+        $record = $read['state'] === 'present' && is_array($read['record']) ? $read['record'] : null;
+        $valid = $record !== null && is_string($record['generation'] ?? null) && is_string($record['reason'] ?? null);
+        $dueAt = $valid ? (int) ($record['due_at'] ?? 0) : 0;
+        // Sort unreadable or invalid records after healthy due work so they
+        // cannot block healthy production follow-ups before being surfaced.
+        $priority = $valid
+            ? (is_int($record['priority'] ?? null) ? $record['priority'] : STATTIC_RUNTIME_PURGE_PRIORITY_PREVIEW)
+            : STATTIC_RUNTIME_PURGE_PRIORITY_TOMBSTONE + 1;
+        $candidates[$hostname] = [
+            'not_due' => $valid && $dueAt > $now ? 1 : 0,
+            'priority' => $priority,
+            'due_at' => $dueAt,
+            'hostname' => $hostname,
+        ];
+    }
+    uasort($candidates, static function (array $left, array $right): int {
+        return ($left['not_due'] <=> $right['not_due'])
+            ?: ($left['priority'] <=> $right['priority'])
+            ?: ($left['due_at'] <=> $right['due_at'])
+            ?: strcmp($left['hostname'], $right['hostname']);
+    });
+    foreach (array_keys($candidates) as $hostname) {
         if (microtime(true) >= $deadline) {
             return ['complete' => false, 'next_due_in' => 0];
         }
@@ -505,13 +674,14 @@ function _stattic_runtime_purge_now(string $privateRoot, array $input): array
 {
     $hostnames = _stattic_runtime_purge_hostname_list($input['hostnames'] ?? null);
     $reason = is_string($input['reason'] ?? null) ? $input['reason'] : 'runtime_mutation';
+    $priorities = is_array($input['priorities'] ?? null) ? $input['priorities'] : [];
     if ($hostnames === [] || _stattic_runtime_require_edge_purge_endpoint() === null) {
         // A zero-URL receipt retains the old control-plane wire enum while
         // saying exactly how much provider work was needed.
         return ['status' => 'ok', 'mode' => 'urls', 'urls' => 0];
     }
     if (empty($input['prepared'])) {
-        _stattic_runtime_purge_enqueue($privateRoot, $hostnames, $reason);
+        _stattic_runtime_purge_enqueue($privateRoot, $hostnames, $reason, [], $priorities);
     }
     $run = static fn (): bool => _stattic_runtime_purge_drain($privateRoot, microtime(true) + 20, null, $hostnames);
     if (function_exists('fastcgi_finish_request')) {
@@ -526,12 +696,12 @@ function _stattic_runtime_purge_now(string $privateRoot, array $input): array
 }
 
 /** Synchronous callers share the same persisted retry ownership. */
-function _stattic_runtime_purge_dispatch(string $privateRoot, array $hostnames, string $reason): bool
+function _stattic_runtime_purge_dispatch(string $privateRoot, array $hostnames, string $reason, array $priorities = []): bool
 {
     if (_stattic_runtime_require_edge_purge_endpoint() === null) {
         return true;
     }
     $hostnames = _stattic_runtime_purge_hostname_list($hostnames);
-    _stattic_runtime_purge_enqueue($privateRoot, $hostnames, $reason);
+    _stattic_runtime_purge_enqueue($privateRoot, $hostnames, $reason, [], $priorities);
     return _stattic_runtime_purge_drain($privateRoot, microtime(true) + 20, null, $hostnames);
 }

@@ -229,10 +229,12 @@ function _stattic_storage_read_key_rotate(string $privateRoot): void
     _stattic_lock_with($lockPath, STATTIC_LOCK_WAIT,
         static fn () => throw new RuntimeException('storage_rotation_busy'),
         static function () use ($privateRoot, $lockPath): void {
-            $hostnames = _stattic_runtime_all_space_sweep_hostnames($privateRoot);
+            $sweep = _stattic_runtime_all_space_sweep_entries($privateRoot);
+            $hostnames = $sweep['hostnames'];
+            $priorities = $sweep['priorities'];
             // Refuse before rotating when a deployed runtime has lost its purge credentials.
             if (_stattic_runtime_require_edge_purge_endpoint() !== null) {
-                _stattic_runtime_purge_enqueue($privateRoot, $hostnames, 'storage_read_key_rotated', [$lockPath]);
+                _stattic_runtime_purge_enqueue($privateRoot, $hostnames, 'storage_read_key_rotated', [$lockPath], $priorities);
             }
             $key = bin2hex(random_bytes(16));
             $rotatedAt = gmdate('c');
@@ -242,6 +244,7 @@ function _stattic_storage_read_key_rotate(string $privateRoot): void
             ]);
             $purge = _stattic_runtime_purge_now($privateRoot, [
                 'hostnames' => $hostnames,
+                'priorities' => $priorities,
                 'reason' => 'storage_read_key_rotated',
             ]);
             _stattic_json_response(200, ['key' => $key, 'rotatedAt' => $rotatedAt, 'purge' => $purge]);

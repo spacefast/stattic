@@ -225,10 +225,34 @@ function _stattic_page_hides_space_brand(array $context): bool
     return is_array($preview) && ($preview['hideDetails'] ?? false) === true;
 }
 
+// A gate is drawn for a visitor the Space has not let in, so a logo stored in
+// the Space (`theme.logo: "/brand/logo.svg"`) sits behind that same gate and
+// draws as a broken image. Keep it only where anyone may already read it.
+function _stattic_page_drop_gated_logos(string $html, array $context): string
+{
+    $serving = is_array($context['serving'] ?? null) ? $context['serving'] : [];
+    $host = _stattic_normalize_host_authority((string) ($_SERVER['HTTP_HOST'] ?? ''));
+    $rendered = preg_replace_callback(
+        '~<img class="sf-logo" src="(/(?!/)[^"]*)" alt="">~',
+        static function (array $match) use ($serving, $host): string {
+            $path = parse_url(html_entity_decode($match[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'), PHP_URL_PATH);
+            $readable = is_string($path)
+                && function_exists('_stattic_access_anonymous_admits')
+                && _stattic_access_anonymous_admits($serving, $host, rawurldecode($path));
+            return $readable ? $match[0] : '';
+        },
+        $html
+    );
+    return is_string($rendered) ? $rendered : $html;
+}
+
 function _stattic_compose_page_artifact(string $html, string $pageId, array $context): string
 {
     $hasFragment = array_key_exists('fragment', $context) && is_string($context['fragment']);
     $fragment = $hasFragment ? $context['fragment'] : '';
+    if ($pageId === 'access' || $pageId === 'denied') {
+        $html = _stattic_page_drop_gated_logos($html, $context);
+    }
     if ($pageId === 'denied' && $hasFragment) {
         return _stattic_replace_page_runtime_slot($html, 'denial', $fragment);
     }

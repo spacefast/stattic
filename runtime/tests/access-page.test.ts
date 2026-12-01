@@ -697,6 +697,10 @@ beforeAll(async () => {
         page: "access",
         theme: { accent: "#ff603d", name: "Acme Studio", logo: "https://acme.example/logo.png" },
       }),
+      "page-access-brandpath": expandPageHtml(DEFAULT_PAGE_TEMPLATES.access, {
+        page: "access",
+        theme: { name: "Acme Studio", logo: "/brand/logo.svg" },
+      }),
     },
     serving: {
       config: {
@@ -707,6 +711,7 @@ beforeAll(async () => {
           routes: {
             "/": { pages: { access: "page-access" } },
             "/compiled/": { pages: { access: "page-access-compiled" } },
+            "/brandpath/": { pages: { access: "page-access-brandpath" } },
           },
           previews: {},
         },
@@ -1973,6 +1978,13 @@ test("a publisher access template keeps the working lane blocks", async () => {
   );
   expect(compiled).toContain("<strong>Acme Studio</strong>");
   expect(compiled).toContain('src="https://acme.example/logo.png"');
+});
+
+test("a gate drops a logo stored behind that same gate and keeps the name", async () => {
+  const html = await (await get(runtime, CUSTOM_HOST, "/brandpath/")).text();
+  expect(html).toContain('action="/__spacefast/unlock"');
+  expect(html).toContain("<strong>Acme Studio</strong>");
+  expect(html).not.toContain('src="/brand/logo.svg"');
 });
 
 test("a gate hidden on private links names neither the Space nor its logo", async () => {

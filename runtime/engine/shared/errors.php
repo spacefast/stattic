@@ -228,17 +228,20 @@ function _stattic_page_hides_space_brand(array $context): bool
 // A gate is drawn for a visitor the Space has not let in, so a logo stored in
 // the Space (`theme.logo: "/brand/logo.svg"`) sits behind that same gate and
 // draws as a broken image. Keep it only where anyone may already read it.
-function _stattic_page_drop_gated_logos(string $html, array $context): string
+function _stattic_page_drop_gated_logos(string $html, array $context, bool $hideBrand = false): string
 {
     $serving = is_array($context['serving'] ?? null) ? $context['serving'] : [];
     $host = _stattic_normalize_host_authority((string) ($_SERVER['HTTP_HOST'] ?? ''));
     $rendered = preg_replace_callback(
         '~<img\b[^>]*>~i',
-        static function (array $match) use ($serving, $host): string {
+        static function (array $match) use ($serving, $host, $hideBrand): string {
             $tag = $match[0];
             $class = _stattic_page_tag_attribute($tag, 'class');
             if ($class === null || !in_array('sf-logo', preg_split('/\s+/', trim($class)) ?: [], true)) {
                 return $tag;
+            }
+            if ($hideBrand) {
+                return '';
             }
             $src = _stattic_page_tag_attribute($tag, 'src');
             if ($src === null || !str_starts_with($src, '/') || str_starts_with($src, '//')) {
@@ -270,15 +273,16 @@ function _stattic_compose_page_artifact(string $html, string $pageId, array $con
     $hasFragment = array_key_exists('fragment', $context) && is_string($context['fragment']);
     $fragment = $hasFragment ? $context['fragment'] : '';
     if ($pageId === 'access' || $pageId === 'denied') {
-        $html = _stattic_page_drop_gated_logos($html, $context);
+        $hideBrand = _stattic_page_hides_space_brand($context);
+        $html = _stattic_page_drop_gated_logos($html, $context, $hideBrand);
+        // A private Space whose public identity hides its details on private
+        // links: its gate names neither the Space nor its logo, only the address.
+        if ($hideBrand) {
+            $html = _stattic_replace_page_runtime_slot($html, 'space-brand', '');
+        }
     }
     if ($pageId === 'denied' && $hasFragment) {
         return _stattic_replace_page_runtime_slot($html, 'denial', $fragment);
-    }
-    // A private Space whose public identity hides its details on private
-    // links: its gate names neither the Space nor its logo, only the address.
-    if (($pageId === 'access' || $pageId === 'denied') && _stattic_page_hides_space_brand($context)) {
-        $html = _stattic_replace_page_runtime_slot($html, 'space-brand', '');
     }
     if ($pageId === 'access' && $hasFragment) {
         // Custom templates place the blocks; the runtime owns their contents so

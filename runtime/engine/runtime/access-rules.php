@@ -3633,7 +3633,10 @@ function _stattic_access_url_with_params(string $url, array $params): string
     if ($query === '') {
         return $url;
     }
-    return $url . (str_contains($url, '?') ? '&' : '?') . $query;
+    $parts = explode('#', $url, 2);
+    $base = $parts[0];
+    $fragment = isset($parts[1]) ? '#' . $parts[1] : '';
+    return $base . (str_contains($base, '?') ? '&' : '?') . $query . $fragment;
 }
 
 function _stattic_returning_account_cookie_name(): string
@@ -3976,12 +3979,11 @@ function _stattic_access_lanes_fragment(
         }
     }
     $html .= $secondary . $dashboardLink . '</div>';
-    if ($lanes['password']) {
-        // External and optional by contract: script-src 'self' enables the
-        // enhancements; stricter policies keep native links and forms usable.
-        $html .= '<script src="' . _stattic_html_escape(STATTIC_ACCESS_CLIENT_SCRIPT_PATH)
-            . '" defer></script>';
-    }
+    // External and optional by contract: script-src 'self' enables the
+    // enhancements (password whitespace trim + preserving URL hash across
+    // sign-in/unlock redirects); stricter policies keep native links and forms usable.
+    $html .= '<script src="' . _stattic_html_escape(STATTIC_ACCESS_CLIENT_SCRIPT_PATH)
+        . '" defer></script>';
     return $html;
 }
 
@@ -4315,7 +4317,65 @@ function _stattic_access_handle_client_script(): void
     if ($method === 'HEAD') {
         exit;
     }
+    $droppedFragmentJson = json_encode(
+        array_values(STATTIC_RETURN_PAGE_DROPPED_FRAGMENT_PARAMS),
+        JSON_UNESCAPED_SLASHES
+    );
+    if (!is_string($droppedFragmentJson)) {
+        $droppedFragmentJson = '[]';
+    }
     echo '(function(){'
+        . 'var droppedList=' . $droppedFragmentJson . ',drop={};'
+        . 'for(var d=0;d<droppedList.length;d++){drop[droppedList[d]]=1;}'
+        . 'function paramName(raw){'
+        . 'var bytes=[],text=new TextEncoder().encode(raw.replace(/\\+/g," "));'
+        . 'for(var idx=0;idx<text.length;idx++){'
+        . 'var b=text[idx],hex=String.fromCharCode(text[idx+1]||0,text[idx+2]||0);'
+        . 'if(b===37&&/^[0-9A-Fa-f]{2}$/.test(hex)){bytes.push(parseInt(hex,16));idx+=2;}'
+        . 'else{bytes.push(b);}'
+        . '}'
+        . 'var nul=bytes.indexOf(0);'
+        . 'var name=new TextDecoder("utf-8",{ignoreBOM:true}).decode('
+        . 'new Uint8Array(nul===-1?bytes:bytes.slice(0,nul)));'
+        . 'name=name.replace(/^ +/,"");'
+        . 'var open=name.indexOf("[");'
+        . 'if(open>0&&name.indexOf("]",open)!==-1)name=name.slice(0,open);'
+        . 'return name.replace(/[ .\\[]/g,"_");'
+        . '}'
+        . 'function safeFragment(raw){'
+        . 'var frag=raw.replace(/^#/,"");'
+        . 'if(!frag)return "";'
+        . 'if(frag.charAt(0)==="/"||frag.slice(0,2)==="!/"||frag.indexOf("=")===-1)return "#"+frag;'
+        . 'var parts=frag.split("&"),kept=[];'
+        . 'for(var k=0;k<parts.length;k++){'
+        . 'var part=parts[k];if(!part)continue;'
+        . 'var key=paramName(part.split("=",1)[0]||"");'
+        . 'if(!Object.prototype.hasOwnProperty.call(drop,key))kept.push(part);'
+        . '}'
+        . 'return kept.length?"#"+kept.join("&"):"";'
+        . '}'
+        . 'var rawHash=window.location&&typeof window.location.hash==="string"?window.location.hash:"";'
+        . 'var hash=safeFragment(rawHash);'
+        . 'if(hash){'
+        . 'var inputs=document.querySelectorAll("input[name=\\"return\\"]");'
+        . 'for(var i=0;i<inputs.length;i++){'
+        . 'var v=inputs[i].value;'
+        . 'if(v&&v.indexOf("#")===-1){inputs[i].value=v+hash;}'
+        . '}'
+        . 'var links=document.querySelectorAll("a.sf-access-account,a.sf-access-switch");'
+        . 'for(var j=0;j<links.length;j++){'
+        . 'var raw=links[j].getAttribute("href");'
+        . 'if(!raw){continue;}'
+        . 'try{'
+        . 'var u=new URL(raw,window.location.href);'
+        . 'var ret=u.searchParams.get("return");'
+        . 'if(ret&&ret.indexOf("#")===-1){'
+        . 'u.searchParams.set("return",ret+hash);'
+        . 'links[j].setAttribute("href",u.origin===window.location.origin?u.pathname+u.search+u.hash:u.href);'
+        . '}'
+        . '}catch(e){}'
+        . '}'
+        . '}'
         . 'var password=document.getElementById("sf-access-password-input");'
         . 'if(password){var trimButton=document.createElement("button");'
         . 'trimButton.type="button";trimButton.className="sf-button sf-button-quiet";'
@@ -6495,6 +6555,8 @@ function _stattic_access_render_unlock_card(
         $html .= _stattic_access_request_form($returnTo, 'Request access');
     }
     $html .= '</div>';
+    $html .= '<script src="' . _stattic_html_escape(STATTIC_ACCESS_CLIENT_SCRIPT_PATH)
+        . '" defer></script>';
     $statusFragment = $status === 'invalid-password' ? '' : _stattic_access_status_fragment($status);
     _stattic_serve_page('access', [
         'status' => 401,

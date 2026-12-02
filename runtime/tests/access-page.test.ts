@@ -1971,7 +1971,7 @@ test("a bounced silent probe renders the page instead of looping", async () => {
     noGrantHtml.indexOf('<div class="sf-access-request">'),
   );
   expect(noGrantHtml).not.toContain("data-sf-access-popup");
-  expect(noGrantHtml).not.toContain("/__spacefast/access/client.js");
+  expect(noGrantHtml).toContain("/__spacefast/access/client.js");
   expect(noGrantHtml).toContain('type="submit">Request access<svg');
   const switchHref = noGrantHtml.match(/href="([^"]+)">Use another account<\/a>/)?.[1];
   expect(switchHref).toBe("/__spacefast/sign-in?return=%2Fdocs%2F&amp;prompt=select_account");
@@ -3213,4 +3213,73 @@ test("a system view token can never be redeemed into a session", async () => {
   const redeem = await landHandoff(runtime, LANES_HOST, systemViewToken(), "/docs/");
   expect(redeem.status).toBe(404);
   expect(redeem.headers.get("set-cookie")).toBeNull();
+});
+
+test("access client.js filters credential fragments identically to returnPageFragment without corrupting hash routes", async () => {
+  const scriptResponse = await get(runtime, LANES_HOST, "/__spacefast/access/client.js");
+  expect(scriptResponse.status).toBe(200);
+  const scriptSource = await scriptResponse.text();
+  const { returnPageFragment } = await import("@spacefast/common/utils/return-page");
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { runInNewContext } = await import("node:vm");
+  const { z } = await import("zod");
+  const fixtures = z
+    .object({ cases: z.array(z.object({ page: z.string() })) })
+    .parse(
+      JSON.parse(
+        readFileSync(
+          join(import.meta.dir, "../../packages/common/src/utils/return-page.fixtures.json"),
+          "utf8",
+        ),
+      ),
+    );
+  const hashes = [
+    ...fixtures.cases
+      .map((entry) => {
+        const at = entry.page.indexOf("#");
+        return at === -1 ? "" : entry.page.slice(at);
+      })
+      .filter((hash) => hash.length > 0),
+    "#/search?view=grid&state=NY",
+    "#!/items?code=42&token=keep-in-route",
+    "#access_token%00foo=secret&spacefastCommentThread=cmt_1",
+    "#access_token[0]=secret&spacefastCommentThread=cmt_2",
+    "#%61ccess_token=secret&spacefastCommentThread=cmt_3",
+    "#access.token=secret&spacefastCommentThread=cmt_4",
+    "#toString=ok&spacefastCommentThread=cmt_5",
+  ];
+
+  for (const hash of hashes) {
+    const input = { value: "/docs/" };
+    let linkHref = "/__spacefast/sign-in?return=%2Fdocs%2F";
+    const link = {
+      getAttribute: () => linkHref,
+      setAttribute: (_name: string, value: string) => {
+        linkHref = value;
+      },
+    };
+    runInNewContext(scriptSource, {
+      TextEncoder,
+      TextDecoder,
+      Uint8Array,
+      URL,
+      window: {
+        location: {
+          href: `https://${LANES_HOST}/docs/${hash}`,
+          origin: `https://${LANES_HOST}`,
+          hash,
+        },
+      },
+      document: {
+        querySelectorAll: (selector: string) => (selector.includes("input") ? [input] : [link]),
+        getElementById: () => null,
+      },
+    });
+    const expectedHash = returnPageFragment(hash);
+    expect(input.value).toBe(`/docs/${expectedHash}`);
+    expect(new URL(linkHref, `https://${LANES_HOST}`).searchParams.get("return")).toBe(
+      `/docs/${expectedHash}`,
+    );
+  }
 });

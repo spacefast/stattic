@@ -6220,6 +6220,17 @@ foreach (glob($sqliteNocaseDir . '/*') ?: [] as $file) {
 @rmdir($sqliteNocaseDir);
 unset($sqliteNocaseDir, $sqliteNocaseOpen, $sqliteNocaseLegacy, $sqliteNocaseRows, $legacyPath, $stale, $reopened, $lookup, $found, $duplicate, $second, $freshPath, $fresh, $collidingPath, $colliding, $collidingAgain);
 
+check(
+    _stattic_access_url_with_params('/pricing#spacefastCommentThread=cmt_1', ['sf_access' => 'no-grant'])
+        === '/pricing?sf_access=no-grant#spacefastCommentThread=cmt_1',
+    'access url params insert before fragment on bare path'
+);
+check(
+    _stattic_access_url_with_params('/pricing?tab=a#spacefastCommentThread=cmt_1&spacefastComment=c_2', ['sf_access' => 'no-grant'])
+        === '/pricing?tab=a&sf_access=no-grant#spacefastCommentThread=cmt_1&spacefastComment=c_2',
+    'access url params append to existing query before fragment'
+);
+
 if ($failures !== []) {
     fwrite(STDERR, "unit.php FAILED:\n");
     foreach ($failures as $failure) {

@@ -92,6 +92,14 @@ fn login(args: &[String]) -> Result<(), String> {
         }
     }
     let site = remote::normalize(&site.ok_or(USAGE)?)?;
+    // The project's own dev site runs no deploy receiver to approve a login, and needs none.
+    let dir = project.clone().unwrap_or_else(|| PathBuf::from("."));
+    if super::dev::url(&dir).is_ok_and(|dev| remote::normalize(&dev).is_ok_and(|dev| dev == site)) {
+        println!(
+            "{site} is this project's dev site: spacepress sync signs in to it on its own, so there is nothing to log in to"
+        );
+        return Ok(());
+    }
     let found = remote::discover(&site)?;
     if !found.plugin {
         return Err(remote::no_plugin(&site));

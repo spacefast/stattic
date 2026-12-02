@@ -4,14 +4,15 @@ export {};
 
 declare module "spacepress/app" {
   interface Routes {
+    "api/recipe-archive": { path: `/api/recipe-archive`; params: {  } };
     "api/registration": { path: `/api/registration`; params: {  } };
     "api/schedule": { path: `/api/schedule`; params: {  } };
-    "events/[slug]": { path: `/events/${string}`; params: { slug: string }; item: import("spacepress").RegisteredKinds extends { events: { $inferSelect: infer R } } ? R : Record<string, unknown> };
-    "journal/[slug]": { path: `/journal/${string}`; params: { slug: string }; item: import("spacepress").RegisteredKinds extends { posts: { $inferSelect: infer R } } ? R : Record<string, unknown> };
-    "recipes/[slug]": { path: `/recipes/${string}`; params: { slug: string }; item: import("spacepress").RegisteredKinds extends { recipes: { $inferSelect: infer R } } ? R : Record<string, unknown> };
-    "supplies/[slug]": { path: `/supplies/${string}`; params: { slug: string }; item: import("spacepress").RegisteredKinds extends { supplies: { $inferSelect: infer R } } ? R : Record<string, unknown> };
+    "events/[slug]": { path: `/events/${string}`; params: { slug: string } };
+    "journal/[slug]": { path: `/journal/${string}`; params: { slug: string } };
+    "recipes/[slug]": { path: `/recipes/${string}`; params: { slug: string } };
+    "supplies/[slug]": { path: `/supplies/${string}`; params: { slug: string } };
     "visits/[day]": { path: `/visits/${string}`; params: { day: string } };
-    "handbook/[...path]": { path: `/handbook/${string}`; params: { path: string[] }; item: import("spacepress").RegisteredKinds extends { handbook: { $inferSelect: infer R } } ? R : Record<string, unknown> };
+    "handbook/[...path]": { path: `/handbook/${string}`; params: { path: string[] } };
     "about": { path: `/about`; params: {  } };
     "cart": { path: `/cart`; params: {  } };
     "checkout": { path: `/checkout`; params: {  } };

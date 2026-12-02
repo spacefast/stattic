@@ -153,6 +153,47 @@ final class Cache {
 	}
 
 	/**
+	 * Campaign and click tags that links from ads, mail and social posts carry. A page never reads
+	 * one it doesn't declare. WP Cloud's edge leaves tags such as `utm_source` and `fbclid` out of
+	 * its key and Batcache keys a page without its query, so the untagged URL's purge reaches them;
+	 * a cache that keys on the whole query keeps a tagged copy for one window at most.
+	 */
+	private const TRACKING = array( 'fbclid', 'gclid', 'gbraid', 'wbraid', 'dclid', 'msclkid', 'ttclid', 'twclid', 'li_fat_id', 'igshid', 'yclid', 'mc_cid', 'mc_eid', '_ga', '_gl' );
+
+	/**
+	 * `$uri` without the tracking tags ({@see TRACKING}, `utm_*`) the page doesn't declare: the
+	 * request the page renders for, and the URL its reads are recorded under, so a tagged link is
+	 * answered from the untagged page's copy and the untagged URL's purge reaches it. The other
+	 * parameters keep their spelling and order, and the `?` stays unless nothing is left after it:
+	 * `/notes/?&utm_source=x` is `/notes/?`, which a cache keeps apart from `/notes/`.
+	 *
+	 * @param list<string> $declared the page's `search` field names
+	 */
+	public static function untracked( string $uri, array $declared ): string {
+		$at = strpos( $uri, '?' );
+		if ( false === $at ) {
+			return $uri;
+		}
+		$kept = array_filter(
+			explode( '&', substr( $uri, $at + 1 ) ),
+			static function ( string $sequence ) use ( $declared ): bool {
+				// A segment's own leading `?` is part of its name (`??fbclid=1` names `?fbclid`), not a
+				// tag a cache leaves out of its key; QueryString::parse() would strip it as a query's.
+				if ( '' === $sequence || str_starts_with( $sequence, '?' ) ) {
+					return true;
+				}
+				$name = \SpacePress\QueryString::parse( $sequence )[0][0] ?? '';
+				return in_array( $name, $declared, true )
+					|| ! ( str_starts_with( $name, 'utm_' ) || in_array( $name, self::TRACKING, true ) );
+			}
+		);
+		if ( count( $kept ) === substr_count( $uri, '&', $at ) + 1 ) {
+			return $uri;
+		}
+		return substr( $uri, 0, $at ) . ( array() !== $kept ? '?' . implode( '&', $kept ) : '' );
+	}
+
+	/**
 	 * Whether a response to `$uri` may be shared as far as its query string goes: every parameter is
 	 * one the page declares, and the address fits the read index. A shared cache keeps each query
 	 * string as its own page, so `/?junk=1` … `/?junk=500` would be 500 copies of one page, each
@@ -167,12 +208,13 @@ final class Cache {
 		if ( ! str_starts_with( $uri, '/' ) || str_starts_with( $uri, '//' ) ) {
 			return false;
 		}
-		$query = (string) ( wp_parse_url( $uri, PHP_URL_QUERY ) ?? '' );
-		if ( '' === $query ) {
-			// `/about/?` is another URL to a cache, and the index records it as `/about/`.
+		$pairs = \SpacePress\QueryString::parse( (string) ( wp_parse_url( $uri, PHP_URL_QUERY ) ?? '' ) );
+		if ( array() === $pairs ) {
+			// `/about/?` is another URL to a cache, and the index records it as `/about/`. So is
+			// `/about/?&`, a query string that names no parameter.
 			return ! str_contains( $uri, '?' ) && strlen( self::path( $uri ) ) <= self::MAX_URL;
 		}
-		foreach ( \SpacePress\QueryString::parse( $query ) as [$name] ) {
+		foreach ( $pairs as [$name] ) {
 			if ( ! in_array( $name, $declared, true ) ) {
 				return false;
 			}

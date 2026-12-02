@@ -8,7 +8,7 @@ use SpacePress\JsArray;
 use SpacePress\JsObject;
 
 /**
- * `sp/wp-hooks/` handlers (docs/config-api.md "WordPress hooks"): each compiled handler is registered
+ * `wp.action() / wp.filter()` handlers (docs/config-api.md "WordPress hooks"): each compiled handler is registered
  * with add_filter/add_action at its priority. Handlers run in WordPress's own request, outside any
  * SpacePress transaction. A handler that throws is logged; a filter then returns the value it was given,
  * so one broken handler never blanks the page or its content.
@@ -21,12 +21,14 @@ final class Hooks {
 			$run = static function ( mixed ...$args ) use ( $plugin, $hook, $views ): mixed {
 				$given = $args[0] ?? null;
 				try {
-					$plugin->app(); // the handler lives in the app's functions.php
-					$result = ( 'SpacePressApp\\' . $hook['handler'] )( ...array_map( static fn ( $a ) => self::toJs( $a, $views ), array_slice( $args, 0, $hook['args'] ) ) );
+					$app     = $plugin->app(); // the handler lives in the app's functions.php
+					$ctx     = \SpacePress\Seam::ctx( $app->db->hookCtx() );
+					$js_args = array_map( static fn ( $a ) => self::toJs( $a, $views ), array_slice( $args, 0, $hook['args'] ) );
+					$result  = ( 'SpacePressApp\\' . $hook['handler'] )( $ctx, ...$js_args );
 
 					return $hook['filter'] ? self::toPhp( $result, $given ) : null;
 				} catch ( \Throwable $e ) {
-					error_log( sprintf( '[spacepress] sp/wp-hooks/%s: %s: %s', $hook['hook'], $e::class, $e->getMessage() ) );
+					error_log( sprintf( '[spacepress] wp hook %s: %s: %s', $hook['hook'], $e::class, $e->getMessage() ) );
 
 					return $given;
 				}

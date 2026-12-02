@@ -231,6 +231,9 @@ final class Seam {
 		);
 		if ( array_key_exists( 'data', $ctx ) ) {
 			$shape['data'] = $dataShape; } // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( array_key_exists( 'patch', $ctx ) ) {
+			$shape['patch'] = $dataShape; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		}
 		return self::inputToJs( $ctx, $shape );
 	}
 
@@ -390,19 +393,69 @@ final class Seam {
 		);
 	}
 
-	/**
-	 * One row by id or by a filter (`{ slug: "hello" }`); null when no row the visitor may read matches.
-	 * A kind the visitor may not read at all is the API's 401/403, as on every list.
-	 */
+	/** Lookups shared by metadata and page rendering within the active request. */
+	private static array $get_cache = array();
+
+	public static function clear_cache(): void {
+		self::$get_cache = array();
+	}
+
+	/** Fetch a readable row by id, by filter, or by hierarchical path. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindGet( string $collection, array $selector, mixed $opts, bool $trusted ): ?JsObject {
-		$db    = Db::instance();
-		$where = array_key_exists( 'id', $selector )
-			? array( $db->schema()->collection( $collection )['primaryKey'] => self::toPhp( $selector['id'] ) )
-			: $selector['where'];
-		$row   = $db->findFirst( $collection, array( 'where' => $where ) + self::query( $collection, $opts ), self::as( $trusted ) );
+		$db     = Db::instance();
+		$viewer = self::as( $trusted );
+		$opts   = self::query( $collection, $opts );
+		if ( array_key_exists( 'id', $selector ) ) {
+			$selector = array( 'where' => array( $db->schema()->collection( $collection )['primaryKey'] => self::toPhp( $selector['id'] ) ) );
+		}
 
+		$read = static fn (): ?array => array_key_exists( 'path', $selector )
+			? self::kind_get_by_path( $db, $collection, $selector['path'], $opts, $viewer )
+			: $db->findFirst( $collection, array( 'where' => $selector['where'] ) + $opts, $viewer );
+		$key  = Render\Reads::recording()
+			? json_encode( array( Db::currentId(), $collection, $selector, $opts, $trusted, $viewer?->user ) )
+			: false;
+		if ( false === $key ) {
+			$row = $read();
+		} else {
+			if ( ! isset( self::$get_cache[ $key ] ) ) {
+				$row                     = Render\Reads::during( $read, $reads, $also );
+				self::$get_cache[ $key ] = array( $row, $reads, $also );
+			}
+			[$row, $reads, $also] = self::$get_cache[ $key ];
+			Render\Reads::replay( $reads, $also );
+		}
+
+		if ( null !== $row && null !== $viewer && Extensions::constraintReadsSafe() ) {
+			$spec = $db->schema()->collection( $collection );
+			if ( isset( $spec['wp']['postType'] ) ) {
+				Wp\CoreAccess::readable( $collection, array( (int) ( $row[ $spec['primaryKey'] ] ?? 0 ) ), $viewer );
+			}
+		}
 		return null === $row ? null : self::rowToJs( $collection, $row );
+	}
+
+	/** Resolve a slash-delimited path or an array of slugs through the parent relation. */
+	private static function kind_get_by_path( Db $db, string $collection, mixed $path, array $opts, ?Viewer $viewer ): ?array {
+		$raw      = self::toPhp( $path );
+		$segments = array_values( array_filter( is_array( $raw ) ? $raw : explode( '/', (string) $raw ), static fn ( $segment ): bool => '' !== $segment ) );
+		$spec     = $db->schema()->collection( $collection );
+		$parent   = null;
+		$row      = null;
+		$last     = count( $segments ) - 1;
+		foreach ( $segments as $index => $segment ) {
+			$where = array(
+				$spec['slug'] ?? 'slug' => $segment,
+				'parent'                => $parent ?? array( 'isNull' => true ),
+			);
+			$row   = $db->findFirst( $collection, array( 'where' => $where ) + ( $index === $last ? $opts : array() ), $viewer );
+			if ( null === $row ) {
+				return null;
+			}
+			$parent = $row[ $spec['primaryKey'] ];
+		}
+		return $row;
 	}
 
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
@@ -543,14 +596,14 @@ final class Seam {
 	}
 
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
-	public static function globalGet( string $name ): JsObject {
+	public static function globalGet( string $name, bool $trusted = false ): JsObject {
 		$db = Db::instance();
-		return self::toJs( $db->globalGet( $name, self::$viewer ), $db->schema()->global( $name )['fields'] );
+		return self::toJs( $db->globalGet( $name, self::as( $trusted ) ), $db->schema()->global( $name )['fields'] );
 	}
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
-	public static function globalUpdate( string $name, mixed $patch ): JsObject {
+	public static function globalUpdate( string $name, mixed $patch, bool $trusted = false ): JsObject {
 		$db = Db::instance();
-		return self::toJs( $db->globalUpdate( $name, $patch ), $db->schema()->global( $name )['fields'] );
+		return self::toJs( $db->globalUpdate( $name, $patch, self::as( $trusted ) ), $db->schema()->global( $name )['fields'] );
 	}
 	public static function enqueue( string $name, mixed $input, mixed $opts = null ): JsObject {
 		$spec   = Jobs\Jobs::spec( $name );

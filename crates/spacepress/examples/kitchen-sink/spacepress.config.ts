@@ -1,8 +1,25 @@
 import { defineConfig, env } from "spacepress";
+import { defineStyle, editorial } from "spacepress/styles";
 import kitchenPolicy from "./sp/plugins/kitchen-policy/index";
+
+// The kitchen's look: the editorial starter with its own terracotta, shared as one value.
+const kitchen = defineStyle({
+  ...editorial,
+  appearance: "system",
+  colors: { ...editorial.colors, light: { ...editorial.colors?.light, primary: "#b4532a" } },
+  tokens: { "kitchen-tile": "#f4ede1" },
+});
 
 export default defineConfig({
   name: "kitchen-sink",
+  // What anyone may see about the kitchen, even before signing in. The logo is the whisk the app
+  // already draws; the favicon and Open Graph image are found by their conventional names.
+  meta: {
+    title: "The Kitchen Sink",
+    description: "Recipes, a journal, a shop and a handbook: every SpacePress feature in one site.",
+    logo: "./sp/app/whisk.svg",
+  },
+  style: kitchen,
   use: [kitchenPolicy({ notice: "Made in a kitchen that handles nuts, wheat and dairy." })],
   media: { sizes: { card: { width: 600, height: 400, fit: "cover" } } },
   uploads: { backend: "local" },

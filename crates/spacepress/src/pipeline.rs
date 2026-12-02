@@ -51,6 +51,7 @@ pub struct Built {
     /// With `runtimeSchema`: which fields the project's source names (`sp/app/references.php`).
     pub references: Option<serde_json::Value>,
     /// `sp/theme.json`, when the project has one: shipped as the app plugin's `sp/app/theme.json`.
+    /// With `defineConfig({ style })` the runtime applies `crate::theme::PRESET_SHIPPED` in its place.
     pub theme: Option<serde_json::Value>,
     /// `sp/_generated/theme.css`: Tailwind v4 tokens on WordPress's preset
     /// variables ([`crate::theme`]).
@@ -170,7 +171,6 @@ pub fn build(
             }
         }
     }
-    wp_hooks(program, &mut ev, &mut ext).map_err(|d| d.phase(diag::Code::Schema))?;
     let blocks = components(program, &mut ev, &mut ext).map_err(|d| d.phase(diag::Code::Schema))?;
     // Content renders block components on any page, so every route links their stylesheets.
     let block_modules: Vec<usize> = program
@@ -183,20 +183,26 @@ pub fn build(
         })
         .map(|(_, m)| *m)
         .collect();
+    app::materialize_builtins(program, &mut ext);
+    app::apply_permalinks(&mut ext, config_span).map_err(|d| d.phase(diag::Code::Schema))?;
     app::register(program, &mut ev, &mut ext, &block_modules).map_err(|d| d.phase(diag::Code::Schema))?;
     crate::content_page::register(program, &mut ext).map_err(|d| d.phase(diag::Code::Schema))?;
     crate::commerce::pages(&ext.schema, config_span).map_err(|d| d.phase(diag::Code::Schema))?;
     crate::runtime_schema::apply(runtime_lock.as_ref(), &mut ev, &mut ext)?;
     // A query's, mutation's or job's input is its handler's parameter type: read before anything
     // reads inputs (admin screens, the compiled handlers, the client).
+    // The thread can already have cached column addresses from an earlier build.
+    crate::types::JSON_TYPES.with(|types| types.borrow_mut().clear());
     let inputs = {
-        let schema = ext.schema.clone();
-        let mut c = compile::Compiler::new(&schema, &mut ev, &ext, program);
-        c.infer_inputs(&ext.roots).map_err(|d| d.phase(diag::Code::Compile))?
+        let mut c = compile::Compiler::new(&ext.schema, &mut ev, &ext, program);
+        c.infer_inputs(&ext.roots)
     };
-    compile::apply_inputs(&mut ext.schema, inputs);
+    // Inference may cache JSON types by column address. Input application can move columns,
+    // and the ability catalog is built before the main compiler resolves JSON types.
+    crate::types::JSON_TYPES.with(|types| types.borrow_mut().clear());
+    compile::apply_inputs(&mut ext.schema, inputs.map_err(|d| d.phase(diag::Code::Compile))?);
     extract::screens(&config, &mut ev, config_span, &mut ext).map_err(|d| d.phase(diag::Code::Schema))?;
-    let mut schema = ext.schema.clone();
+    drop(config);
     let roots = std::mem::take(&mut ext.roots);
     let action_results;
     let component_props;
@@ -205,8 +211,9 @@ pub fn build(
     let queried;
     let route_effects;
     let route_calls;
-    let catalog = crate::wordpress::abilities::Catalog::new(&schema, &read_lock(program)?);
+    let catalog = crate::wordpress::abilities::Catalog::new(&ext.schema, &read_lock(program)?);
     let theme = read_theme(program)?;
+    resolve_meta(program, root, &mut ext)?;
     // Each collection hook kind: its compiled functions, by owning plugin (None: the app).
     let mut hooks: HookFunctions = indexmap::IndexMap::new();
     let plugin_lock_rel = program.layout.plugins_lock();
@@ -214,7 +221,7 @@ pub fn build(
     let previous_value;
     let mut personal_actions = Vec::new();
     let (functions, slots, settled) = {
-        let mut c = compile::Compiler::new(&schema, &mut ev, &ext, program);
+        let mut c = compile::Compiler::new(&ext.schema, &mut ev, &ext, program);
         c.abilities = catalog.clone();
         c.resolve_json_types().map_err(|d| d.phase(diag::Code::Compile))?;
         let slots = c.compile_roots(&roots).map_err(|d| d.phase(diag::Code::Compile))?;
@@ -255,7 +262,7 @@ pub fn build(
         };
         let mut handlers = Vec::new();
         // Each action: its ability's name, and every function its handler reaches.
-        let app = crate::wordpress::abilities::kebab(&schema.name);
+        let app = crate::wordpress::abilities::kebab(&ext.schema.name);
         let mut actions = Vec::new();
         for ((slot, name), root) in slots.iter().zip(&roots) {
             if let Some(plugin) = root.plugin {
@@ -311,6 +318,9 @@ pub fn build(
         route_calls = std::mem::take(&mut c.calls);
         (std::mem::take(&mut c.output), slots, settled)
     };
+    drop(roots);
+    drop(ev);
+    let mut schema = std::mem::take(&mut ext.schema);
     for ((table, kind), list) in hooks {
         let (_, name) = list.into_iter().next().expect("one hook per kind");
         schema
@@ -377,9 +387,9 @@ pub fn build(
         let source = analysis.store().map_err(|d| d.phase(diag::Code::Compile))?;
         // Named by the bytes the app plugin serves, which are immutable under that name.
         let shipped = crate::minify::module(&source);
-        let hash: String = {
+        let digest = |bytes: &str| {
             use sha2::{Digest, Sha256};
-            crate::hex(&Sha256::digest(shipped.as_bytes())[..6])
+            crate::hex(&Sha256::digest(bytes.as_bytes())[..6])
         };
         let stem = analysis
             .namespace
@@ -387,10 +397,19 @@ pub fn build(
             .next()
             .unwrap_or("island")
             .to_ascii_lowercase();
+        let file = format!("{stem}.{}.js", digest(&shipped));
+        let entry = analysis
+            .deferred_entry(&format!("@spacepress/islands/{file}"))
+            .map_err(|d| d.phase(diag::Code::Compile))?
+            .map(|source| {
+                let js = crate::minify::module(&source);
+                (format!("{stem}-entry.{}.js", digest(&js)), js)
+            });
         schema.islands.insert(
             analysis.namespace.clone(),
             schema::Island {
-                file: format!("{stem}.{hash}.js"),
+                file,
+                entry,
                 source,
                 shipped,
                 actions: analysis.server_actions.iter().cloned().collect(),
@@ -414,6 +433,8 @@ pub fn build(
         self::app::viewer_calls(program, app, &wordpress_uses).map_err(|d| d.phase(diag::Code::Compile))?;
     }
     route_plan::build(&mut schema, &route_effects, &route_calls);
+    drop(route_effects);
+    drop(route_calls);
     schema.wp_views =
         !wordpress_uses.is_empty() && wordpress_uses.iter().any(|u| u.kind != compile::WordPressKind::Ability);
     // Hooks run in a fixed order per collection; sort for stable output.
@@ -473,6 +494,7 @@ pub fn build(
         migrations.push(entry);
         warnings.extend(notes);
     }
+    drop(previous);
     // Each action's Ability publishes its result type as an output schema (spec §3a).
     for (name, ty) in &action_results {
         if let Some(action) = schema.actions.get_mut(name) {
@@ -507,7 +529,12 @@ pub fn build(
         .runtime_schema
         .is_some()
         .then(|| crate::runtime_schema::references(&schema, &program.root));
-    let theme_css = crate::theme::tokens(theme.as_ref().unwrap_or(&serde_json::Value::Null));
+    // Tailwind's names come from both layers, the project's file over the generated one, as WordPress merges them.
+    let layered = crate::theme::combine(schema.style.as_ref().map(crate::theme::theme_json), theme.clone());
+    let theme_css = crate::theme::tokens(
+        layered.as_ref().unwrap_or(&serde_json::Value::Null),
+        schema.style.as_ref(),
+    );
     let lint_warnings = crate::lint::check_project_with_layout(root, &program.layout);
     Ok(Built {
         theme,
@@ -535,82 +562,6 @@ pub fn build(
         plugin_report: settled.report,
         wordpress_uses,
     })
-}
-
-/// Each `sp/wp-hooks/` file becomes a root: its default export is the handler, an optional
-/// `export const priority = <integer>` its priority (default 10, so a hook's files run in file order).
-/// The hook must be in the catalog; the handler is typed from it when it compiles.
-fn wp_hooks(program: &loader::Program, ev: &mut eval::Evaluator, ext: &mut extract::Extracted) -> Result<(), Diag> {
-    use crate::value::Value;
-    for file in &program.wp_hooks {
-        let module = &program.modules[file.module];
-        let span = Span {
-            file: module.file,
-            start: 0,
-            end: 0,
-        };
-        let Some(hook) = crate::wordpress::hook(&file.hook) else {
-            let mut d = Diag::new(
-                span,
-                format!("`{}` is not a WordPress hook SpacePress types", file.hook),
-            );
-            d = match diag::suggest(&file.hook, crate::wordpress::hook_names()) {
-                Some(s) => d.help(format!(
-                    "did you mean `{s}`? Rename the file or directory under sp/wp-hooks/"
-                )),
-                None => d.help(format!(
-                    "sp/wp-hooks/ supports: {}",
-                    crate::wordpress::hook_names().collect::<Vec<_>>().join(", ")
-                )),
-            };
-            return Err(d);
-        };
-        let exports = ev.run_module(file.module)?;
-        let Some(Value::Closure(closure)) = exports.get("default") else {
-            return Err(
-                Diag::new(span, "a first/wp-hooks/ file needs a default-exported handler function").help(format!(
-                    "write `export default function ({}) {{ ... }}`",
-                    hook.params
-                        .iter()
-                        .map(|(n, _)| n.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )),
-            );
-        };
-        let priority = match exports.get("priority") {
-            None => 10,
-            Some(Value::Num(n)) if n.fract() == 0.0 && n.abs() < 1e9 => *n as i64,
-            Some(_) => {
-                return Err(Diag::new(span, "`priority` must be an integer")
-                    .help("WordPress runs lower priorities first; the default is 10"));
-            }
-        };
-        for name in exports.keys() {
-            if name != "default" && name != "priority" {
-                return Err(Diag::new(
-                    span,
-                    format!("a first/wp-hooks/ file exports only `default` and `priority`, not `{name}`"),
-                )
-                .help("move shared code into a module both files import"));
-            }
-        }
-        let index = ext.schema.wp_hooks.len();
-        ext.schema.wp_hooks.push(crate::schema::WpHook {
-            hook: file.hook.clone(),
-            filter: hook.filter,
-            priority,
-            args: hook.params.len(),
-            handler: String::new(),
-        });
-        ext.roots.push(extract::Root {
-            closure: closure.clone(),
-            slot: Slot::WpHook { index },
-            name: format!("wp_hook__{}_{}", file.hook, file.order),
-            plugin: None,
-        });
-    }
-    Ok(())
 }
 
 /// Every function exported from a `sp/components/` file under a capitalized name becomes a
@@ -779,7 +730,10 @@ fn read_plugin_lock(program: &loader::Program, path: &Path, lock_rel: &str) -> R
         return Ok(None);
     }
     let bad = |e: String| Diag::new(Span::NONE, format!("{lock_rel}: {e}")).code(diag::Code::PluginCapability);
-    let text = program.fs.read_to_string(path).map_err(|e| bad(e.to_string()))?;
+    let text = program
+        .project
+        .read_to_string(&*program.fs, path)
+        .map_err(|e| bad(e.to_string()))?;
     serde_json::from_str(&text).map(Some).map_err(|e| bad(e.to_string()))
 }
 
@@ -787,33 +741,80 @@ fn read_plugin_lock(program: &loader::Program, path: &Path, lock_rel: &str) -> R
 /// so a hosted source bundle (rooted at its own module directory, whatever `project` names) and the
 /// browser read the same lock the command line does. Absent means no locked abilities.
 fn read_lock(program: &loader::Program) -> Result<Vec<crate::wordpress::abilities::Locked>, Diag> {
-    let entry = &program.modules[program.entry].path;
     let lock_rel = program.layout.abilities_lock();
-    let path = entry.parent().expect("the entry has a directory").join(&lock_rel);
+    let path = program.root.join(&lock_rel);
     let path = path.as_path();
     if !program.fs.exists(path) {
         return Ok(Vec::new());
     }
     let text = program
-        .fs
-        .read_to_string(path)
+        .project
+        .read_to_string(&*program.fs, path)
         .map_err(|e| Diag::new(Span::NONE, format!("can't read {lock_rel}: {e}")))?;
     crate::wordpress::abilities::parse_lock(&text).map_err(|m| Diag::new(Span::NONE, m).phase(diag::Code::Import))
+}
+
+/// `defineConfig({ meta })`'s images, read beside `spacepress.config.ts` through the program's files
+/// (so the CLI, the browser and a host see the same ones), and the conventional favicon and Open
+/// Graph files when it leaves those out. Project images outside `public/` become app assets.
+fn resolve_meta(program: &loader::Program, root: &Path, ext: &mut extract::Extracted) -> Result<(), Diag> {
+    let (config, span) = ext.meta.take().unwrap_or((crate::meta::Config::default(), Span::NONE));
+    let dir = program.layout.rel("");
+    let read = &|rel: &str| -> Option<Vec<u8>> {
+        let path = root.join(rel);
+        program
+            .fs
+            .is_file(&path)
+            .then(|| program.project.read(&*program.fs, &path).ok())
+            .flatten()
+    };
+    #[cfg_attr(not(feature = "og"), allow(unused_mut))]
+    let mut meta = config
+        .resolve(&dir, read)
+        .map_err(|e| Diag::new(span, e).phase(diag::Code::Schema))?;
+    // The site's card: its `opengraph-image.tsx`, else one drawn from `meta.title` when it has no image.
+    #[cfg(feature = "og")]
+    {
+        let style = ext
+            .schema
+            .style
+            .clone()
+            .unwrap_or_else(|| crate::style::Config::default().resolve());
+        let source = |rel: &str| read(rel).and_then(|bytes| String::from_utf8(bytes).ok());
+        if let Some(png) =
+            crate::og::card(&meta, &style, &dir, source).map_err(|e| Diag::new(span, e).phase(diag::Code::Schema))?
+        {
+            use sha2::Digest;
+            let file = format!("meta-og-{}.png", crate::hex(&sha2::Sha256::digest(&png)[..6]));
+            meta.og_image = Some(crate::meta::Image::Asset { file, bytes: png });
+        }
+    }
+    if meta.is_empty() {
+        return Ok(());
+    }
+    for (file, bytes) in meta.assets() {
+        let ext_name = file.rsplit_once('.').map_or("", |(_, e)| e);
+        if let Some(info) = crate::assets::probe_image(ext_name, bytes) {
+            ext.schema.assets_meta.insert(file.to_string(), info);
+        }
+        ext.schema.assets.insert(file.to_string(), bytes.to_vec());
+    }
+    ext.schema.meta = Some(meta);
+    Ok(())
 }
 
 /// `<dir>/theme.json` beside the program's `spacepress.config.ts`, read like the abilities lock so the
 /// command line, the browser and a hosted source bundle see the same file. Absent means no styles of
 /// the project's own.
 fn read_theme(program: &loader::Program) -> Result<Option<serde_json::Value>, Diag> {
-    let entry = &program.modules[program.entry].path;
     let theme_rel = program.layout.theme_file();
-    let path = entry.parent().expect("the entry has a directory").join(&theme_rel);
+    let path = program.root.join(&theme_rel);
     if !program.fs.exists(&path) {
         return Ok(None);
     }
     let text = program
-        .fs
-        .read_to_string(&path)
+        .project
+        .read_to_string(&*program.fs, &path)
         .map_err(|e| Diag::new(Span::NONE, format!("can't read {theme_rel}: {e}")).phase(diag::Code::Import))?;
     crate::theme::parse(&text)
         .map(Some)
@@ -821,6 +822,15 @@ fn read_theme(program: &loader::Program) -> Result<Option<serde_json::Value>, Di
 }
 
 impl Built {
+    /// The site's light palette: `defineConfig({ style })`'s with `sp/theme.json`'s colors over it.
+    pub fn light_palette(&self) -> crate::style::Colors {
+        self.schema
+            .style
+            .as_ref()
+            .map(|style| crate::theme::site_palette(style, self.theme.as_ref()))
+            .unwrap_or_default()
+    }
+
     /// One line for the command line: what was built.
     pub fn summary(&self) -> String {
         let s = &self.schema;

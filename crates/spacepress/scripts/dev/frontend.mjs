@@ -15,6 +15,9 @@ add_filter('script_module_loader_src', static function ($src, $id) {
     if (!is_readable($state)) return $src;
     $launchers = json_decode((string) file_get_contents($state), true);
     $vite = is_array($launchers) ? ($launchers[$path] ?? null) : null;
+    if (!is_string($vite) && is_array($launchers) && preg_match('#/public(/spacepress-assets/.+)\\z#', $path, $m) === 1) {
+        $vite = $launchers[$m[1]] ?? null;
+    }
     if (!is_string($vite)) return $src;
     // A path is on the site's own address, where a proxy passes /__sp_vite/ on to Vite.
     return str_starts_with($vite, '/') ? home_url($vite) : $vite;

@@ -33,6 +33,12 @@ final class JsUrl implements \Stringable {
 	}
 
 	public static function canParse( mixed $url, mixed $base = JsUndefined::Value ): bool {
+		// Native URI and the bundled parser can apply different IDNA rules. Keep Unicode,
+		// percent-encoded input, punycode, and whitespace normalization on the bundled path.
+		if ( is_string( $url ) && JsUndefined::Value === $base && extension_loaded( 'uri' )
+			&& 0 === preg_match( '/[^!-~]|%|xn--/i', $url ) ) {
+			return null !== \Uri\WhatWg\Url::parse( $url );
+		}
 		return WhatwgUrl::canParse( self::text( $url ), JsUndefined::Value === $base ? null : self::text( $base ) );
 	}
 

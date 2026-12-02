@@ -24,6 +24,7 @@ delete_option( 'sp_' . $app . '_schema' );
 delete_option( 'sp_' . $app . '_post_types' );
 delete_option( 'sp_' . $app . '_refused' );
 delete_option( 'sp_' . $app . '_seed_refused' );
+delete_option( 'sp_' . $app . '_seed_collections' );
 delete_option( 'sp_rewrite_rules' );
 
 // Exactly the capability names WordPress derives from this app's `capability_type` ([<type>_item,

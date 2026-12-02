@@ -2841,8 +2841,8 @@ export default defineConfig({ name: "upgraded", admin: false });"#;
     /// `version` against the migration baseline `previous`.
     fn finalize_spacepress(private: &Path, version: &str, fields: &str, previous: Option<&str>) {
         let config = format!(
-            r#"import {{ defineConfig, table, integer, text }} from "spacepress";
-export const votes = table({{ weight: integer().default(1){fields} }});
+            r#"import {{ defineConfig, f, table }} from "spacepress";
+export const votes = table({{ weight: f.integer().default(1){fields} }});
 export default defineConfig({{ name: "hosted", admin: false }});"#
         );
         let files: [(&str, &[u8]); 2] = [
@@ -2919,8 +2919,13 @@ export default defineConfig({{ name: "hosted", admin: false }});"#
         let private = temp.path().join(".stattic/storage");
         // v1 is live; v2 and v3 were both published against it, each adding a field.
         finalize_spacepress(&private, "v1", "", None);
-        finalize_spacepress(&private, "v2", ", summary: text().optional()", Some("v1"));
-        finalize_spacepress(&private, "v3", ", subtitle: text().optional()", Some("v1"));
+        finalize_spacepress(&private, "v2", ", summary: f.text().optional()", Some("v1"));
+        finalize_spacepress(
+            &private,
+            "v3",
+            ", subtitle: f.text().optional()",
+            Some("v1"),
+        );
         let published = spacepress_manifest(&private, "v3");
         let old_build = published["build"].as_str().unwrap().to_owned();
         let v2 = spacepress_manifest(&private, "v2");
@@ -2999,7 +3004,7 @@ export default defineConfig({{ name: "hosted", admin: false }});"#
         let temp = tempdir().unwrap();
         let private = temp.path().join(".stattic/storage");
         finalize_spacepress(&private, "v1", "", None);
-        finalize_spacepress(&private, "v2", ", summary: text().optional()", Some("v1"));
+        finalize_spacepress(&private, "v2", ", summary: f.text().optional()", Some("v1"));
         let code = |result: Result<Value>| match result {
             Err(FinalizeError::Invalid { code, .. }) => code,
             other => panic!("expected a refusal, got {other:?}"),
@@ -3293,21 +3298,18 @@ export default defineConfig({{ name: "hosted", admin: false }});"#
     fn finalize_compiles_spacepress_bundle_with_pre_split_imports() {
         let app = serde_json::to_vec(&json!({
             "files": {
-                "spacepress.config.ts": r#"import { collection, defineConfig, text } from "spacepress";
-export const notes = collection({ title: text() }, { title: "title", access: { read: "anyone" } });
+                "spacepress.config.ts": r#"import { collection, defineConfig, f } from "spacepress";
+export const notes = collection({ title: f.text() }, { title: "title", access: { read: "anyone" } });
 export default defineConfig({ name: "pre-split", admin: false });"#,
-                "sp/actions.ts": r#"import { db, HttpError, mutation, table, text } from "spacepress";
-export const messages = table({ body: text() }, { access: { read: "admin" } });
-export const send = mutation({ access: "anyone" }, async ({ body }: { body: string }) => {
+                "sp/actions.ts": r#"import { db, f, HttpError, mutation, table } from "spacepress";
+export const messages = table({ body: f.text() }, { access: { read: "admin" } });
+export const send = mutation({ access: "anyone" }, async (_ctx, { body }: { body: string }) => {
   if (!body) throw new HttpError(422, "invalid_input", "Required", "/body");
-  const [row] = await db.insert(messages).values({ body }).returning();
-  return { id: row?.id ?? null };
+  const row = await db.system.messages.create({ body });
+  return { id: row.id };
 });"#,
-                "sp/queries.ts": r#"import { query } from "spacepress";
-import { notes } from "spacepress:db";
-import { notes as scopedNotes } from "@spacefast/spacepress:db";
-export const listNotes = query({ access: "anyone" }, async () => await notes.list({ limit: 5 }));
-export const listScopedNotes = query({ access: "anyone" }, async () => await scopedNotes.list({ limit: 5 }));"#,
+                "sp/queries.ts": r#"import { db, query } from "spacepress";
+export const listNotes = query({ access: "anyone" }, async () => await db.notes.list({ limit: 5 }));"#,
                 "sp/app/account/page.tsx": r#"import { is_user_logged_in } from "php/wordpress";
 import { redirect } from "spacepress/app";
 import { Account } from "../../components/Account";

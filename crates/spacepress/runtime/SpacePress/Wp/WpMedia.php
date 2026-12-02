@@ -370,7 +370,12 @@ final class WpMedia implements Media {
 		$q    = Sql::select( $this->schema, $this->view, self::TABLE, $opts );
 		$rows = $this->db->run( $q['sql'], $q['params'] );
 
-		return array_map( fn ( array $r ) => $this->row( (int) $r['id'] ), $rows );
+		$ids = array_map( 'intval', array_column( $rows, 'id' ) );
+		if ( count( $ids ) > 1 && ! $this->db->inTransaction() ) {
+			// row() uses core attachment and metadata APIs. Warm both caches in bulk.
+			_prime_post_caches( $ids, false, true );
+		}
+		return array_map( $this->row( ... ), $ids );
 	}
 
 	public function update( int $id, array $patch ): ?array {

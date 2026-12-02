@@ -39,6 +39,4 @@ Edit the tables and run `spacepress build`. Read the generated migration before 
 
 - From a browser or another server: the generated client (`first.tasks.list(...)`) or
   `/wp-json/spacepress/v1/tasks`. Both apply the table's `access` rules.
-- From an action, a hook or a job: `import { tasks } from "spacepress/server/db"` and call `tasks.list()`,
-  `tasks.create()` and the rest. An action runs in one transaction with everything it writes, to
-  tables and to WordPress content alike; a throw rolls all of it back.
+- From a query, mutation, hook or job: use `ctx.db.tasks.list()`, `ctx.db.tasks.create()` and the rest (or `import { db } from "spacepress/server"` in async server components and standalone helpers). A mutation runs in one transaction with everything it writes, to tables and to WordPress content alike; a throw rolls all of it back.

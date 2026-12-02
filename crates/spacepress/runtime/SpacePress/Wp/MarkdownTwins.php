@@ -355,7 +355,10 @@ final class MarkdownTwins {
 		// The route table answers for a `sp/app/` page without a read; only a URL the theme renders
 		// asks whether its item has a twin, which reads the kind's rule for a signed-out visitor.
 		if ( AppRouter::instance()?->serves( self::html_url() ) || self::kind() !== null ) {
-			header( 'Link: <' . self::twin( self::html_url() ) . '>; rel="alternate"; type="text/markdown"', false );
+			// Sent before the router untags the request (AppRouter::untag): a tagged link's page is
+			// shared as the untagged one, so this header must not carry one visitor's tags either.
+			$url = AppRouter::instance()?->untagged( self::html_url() ) ?? self::html_url();
+			header( 'Link: <' . self::twin( $url ) . '>; rel="alternate"; type="text/markdown"', false );
 		}
 		$signal = self::contentSignal();
 		if ( '' !== $signal ) {

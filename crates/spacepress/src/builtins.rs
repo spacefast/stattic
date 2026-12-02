@@ -17,6 +17,8 @@ pub enum BuiltinModule {
     Events,
     Util,
     Zlib,
+    /// The byte helpers imported from spacepress/server. This is not a Node module.
+    ServerBytes,
 }
 
 impl BuiltinModule {
@@ -42,6 +44,7 @@ impl BuiltinModule {
             BuiltinModule::Events => "events",
             BuiltinModule::Util => "util",
             BuiltinModule::Zlib => "zlib",
+            BuiltinModule::ServerBytes => "spacepress/server.bytes",
         }
     }
 
@@ -55,12 +58,14 @@ impl BuiltinModule {
             BuiltinModule::Events => "node:events",
             BuiltinModule::Util => "node:util",
             BuiltinModule::Zlib => "node:zlib",
+            BuiltinModule::ServerBytes => "spacepress/server.bytes",
         }
     }
 
     /// The exports SpacePress code may import. A module with none isn't available yet.
     pub const fn exports(self) -> &'static [&'static str] {
         match self {
+            BuiltinModule::ServerBytes => &["xxHash32", "deflateSync", "inflateSync", "gzipSync", "gunzipSync"],
             BuiltinModule::Crypto => &[
                 "createHash",
                 "createHmac",
@@ -97,7 +102,7 @@ impl BuiltinModule {
                 "webcrypto",
                 "subtle",
             ],
-            BuiltinModule::Buffer => &["Buffer", "constants", "kMaxLength", "atob", "btoa"],
+            BuiltinModule::Buffer => &["Buffer", "constants", "kMaxLength", "atob", "btoa", "isUtf8", "isAscii"],
             BuiltinModule::Path => &[
                 "join",
                 "resolve",
@@ -241,7 +246,8 @@ pub const ERROR_CONSTRUCTORS: &[&str] = &["Error", "TypeError", "RangeError", "S
 // Columns: surface, names, overload, evaluator arity, emitter arity, runtime arity.
 #[rustfmt::skip]
 pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
-    ("spacepress", &["collection", "table", "userProjection"], overload("fields: object, options?: object", arity(1, 2), None, None)),
+    ("spacepress", &["collection", "table"], overload("fields: object, options?: object", arity(1, 2), None, None)),
+    ("spacepress", &["extend"], overload("target: \"posts\" | \"pages\" | \"users\", options?: object", arity(1, 2), None, None)),
     ("spacepress", &["global"], overload("fields: object, options?: object", arity(1, 3), None, None)),
     ("spacepress", &["defineRelations"], overload("schema: object, relations: function", arity(2, 2), None, None)),
     ("spacepress", &["ref"], overload("kind: Collection | () => Collection", arity(1, 1), None, None)),
@@ -250,10 +256,12 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("spacepress", &["taxonomy"], overload("fields?: object, options?: object", arity(0, 2), None, None)),
     ("spacepress", &["terms"], overload("taxonomy: Taxonomy | () => Taxonomy", arity(1, 1), None, None)),
     ("spacepress", &["defineConfig", "env", "adminScreen", "adminWidget", "adminDashboard", "item"], overload("one configuration or environment name", arity(1, 1), None, None)),
-    ("spacepress", &["query", "mutation", "job"], overload("options: object, handler: function", arity(2, 2), None, None)),
+    ("spacepress", &["query", "mutation"], overload("options: object, handler: function", arity(2, 2), None, None)),
+    ("spacepress", &["job"], overload("optionsOrHandler, handler?: function", arity(1, 2), None, None)),
     ("spacepress", &["cron"], overload("schedule: string, handler: function", arity(2, 2), None, None)),
     ("spacepress", &["files"], overload("options: object", arity(1, 2), None, None)),
     ("spacepress", &["relation"], overload("options?: object", arity(0, 1), None, None)),
+    ("wp", &["action", "filter"], overload("hook: string, optionsOrHandler, handler?: function", arity(2, 3), None, None)),
     ("field", &["text", "slug", "media"], overload("options?: object", arity(0, 1), None, None)),
     ("field", &["integer", "number", "boolean", "date", "timestamp", "json", "email", "url", "richText"], overload("no arguments", arity(0, 0), None, None)),
     ("field", &["file"], overload("bucket: FileBucket", arity(1, 1), None, None)),
@@ -261,9 +269,11 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("field", &["group", "repeater", "blocks"], overload("fields: object", arity(1, 1), None, None)),
     ("column", &["optional", "localized", "many", "unique", "defaultNow"], overload("no runtime arguments", arity(0, 0), None, None)),
     ("column", &["searchable"], overload("on?: boolean", arity(0, 1), None, None)),
-    ("column", &["access", "showIf", "ui", "min", "max", "pattern", "validate", "default", "$default", "$onUpdate", "was", "column", "alias", "onDelete", "reverse"], overload("one value or callback", arity(1, 1), None, None)),
+    ("column", &["access", "showIf", "ui", "min", "max", "pattern", "validate", "default", "onUpdate", "$default", "$onUpdate", "was", "column", "alias", "onDelete", "reverse"], overload("one value or callback", arity(1, 1), None, None)),
     ("column", &["references"], overload("target: function, options?: object", arity(1, 2), None, None)),
     ("constructor", &["HttpError"], overload("runtime-only status: number, code: string, message: string, details?: object", None, arity(3, 4), None)),
+    ("constructor", &["Response"], overload("runtime-only body?: string | null, init?: { status?: number; headers?: Record<string, string> }", None, arity(0, 2), None)),
+    ("Response", &["json"], overload("runtime-only data: unknown, init?: { status?: number; headers?: Record<string, string> }", None, arity(1, 2), None)),
     ("db", &["insert", "update", "delete"], overload("collection: static registered Collection reference", None, arity(1, 1), None)),
     ("db.builder", &["values", "set"], overload("one values or changes object", None, arity(1, 1), None)),
     ("db.builder", &["where"], overload("one filter object; updates require set(...) first", None, arity(1, 1), None)),
@@ -292,8 +302,9 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("Object", &["hasOwn"], overload("receiver: data, key: propertyKey (evaluator: primitive)", arity(2, 2), arity(2, 2), arity(2, 2))),
     ("Object", &["defineProperty"], overload("target: plain object | function, key: string | symbol (run time only), descriptor: data or accessor descriptor", arity(3, 3), None, arity(3, 3))),
     ("Object", &["getOwnPropertyDescriptor"], overload("build time only: target: object | function | primitive, key: string", arity(2, 2), None, None)),
+    ("Object", &["getPrototypeOf"], overload("target: plain object | compiled class instance | prototype (checked JavaScript only)", None, None, arity(1, 1))),
     ("Object", &["create"], overload("build time only: prototype: null | Object.prototype (no properties argument)", arity(1, 2), None, None)),
-    ("Object", &["freeze"], overload("refused: object freezing is not modeled", None, None, None)),
+    ("Object", &["freeze"], overload("checked JavaScript only: freeze a plain object or return a primitive", None, None, arity(0, VARIADIC))),
     ("Object", &["assign"], overload("build time only in typed code; checked JavaScript also at run time: target: object | function (build time) | object or array (run time), ...sources: object", arity(1, VARIADIC), None, arity(1, VARIADIC))),
     ("Reflect", &["ownKeys"], overload("target: object or array (checked JavaScript only)", None, None, arity(1, 1))),
     ("Array", &["isArray"], overload("value?: unknown", arity(0, 1), arity(1, 1), arity(0, 1))),
@@ -366,7 +377,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("date", &["toISOString", "toJSON", "getTime", "valueOf"], overload("no arguments", None, arity(0, 0), arity(0, 0))),
     ("regex", &["test"], overload("text: string", None, arity(1, 1), arity(0, 1))),
     ("regex", &["exec"], overload("text: string", None, None, arity(0, 1))),
-    ("set", &["has"], overload("value: unknown", arity(1, 1), arity(1, 1), arity(0, 1))),
+    ("set", &["has"], overload("value: unknown", arity(1, 1), arity(1, 1), arity(0, VARIADIC))),
     ("set", &["add", "delete"], overload("value: unknown", None, arity(1, 1), arity(0, 1))),
     ("map", &["get", "has"], overload("key: unknown", arity(1, 1), arity(1, 1), arity(0, 1))),
     ("map", &["delete"], overload("key: unknown", None, arity(1, 1), arity(0, 1))),
@@ -408,6 +419,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("boolean", &["toString", "valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
     ("function", &["call"], overload("thisArg?: unknown, ...arguments: unknown[]", None, None, arity(0, VARIADIC))),
     ("function", &["apply"], overload("thisArg?: unknown, arguments?: array-like", None, None, arity(0, 2))),
+    ("function", &["bind"], overload("Set.prototype.has only: thisArg?: unknown, ...arguments: unknown[]", None, None, arity(0, VARIADIC))),
     ("function", &["valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
 
     ("array", &["copyWithin", "reduceRight", "toSpliced", "with", "toLocaleString"], overload("unimplemented native methods are refused", None, None, None)),
@@ -417,7 +429,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("date", &["toString", "toDateString", "toTimeString", "toUTCString", "toGMTString", "getDate", "setDate", "getDay", "getFullYear", "setFullYear", "getHours", "setHours", "getMilliseconds", "setMilliseconds", "getMinutes", "setMinutes", "getMonth", "setMonth", "getSeconds", "setSeconds", "setTime", "getTimezoneOffset", "getUTCDate", "setUTCDate", "getUTCDay", "getUTCFullYear", "setUTCFullYear", "getUTCHours", "setUTCHours", "getUTCMilliseconds", "setUTCMilliseconds", "getUTCMinutes", "setUTCMinutes", "getUTCMonth", "setUTCMonth", "getUTCSeconds", "setUTCSeconds", "getYear", "setYear", "toLocaleString", "toLocaleDateString", "toLocaleTimeString", "toTemporalInstant"], overload("unimplemented native methods are refused", None, None, None)),
     ("set", &["difference", "intersection", "isSubsetOf", "isSupersetOf", "isDisjointFrom", "symmetricDifference", "union"], overload("unimplemented native methods are refused", None, None, None)),
     ("map", &["getOrInsert", "getOrInsertComputed"], overload("unimplemented native methods are refused", None, None, None)),
-    ("function", &["bind", "toString"], overload("unimplemented native methods are refused", None, None, None)),
+    ("function", &["toString"], overload("unimplemented native methods are refused", None, None, None)),
     ("Math", &["acos", "acosh", "asin", "asinh", "atan", "atanh", "atan2", "cbrt", "expm1", "clz32", "cos", "cosh", "fround", "hypot", "imul", "log1p", "log2", "log10", "sin", "sinh", "tan", "tanh", "f16round"], overload("unimplemented native methods are refused", None, None, None)),
 ];
 

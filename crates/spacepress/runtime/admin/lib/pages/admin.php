@@ -71,12 +71,15 @@ wp_add_inline_script(
 	)
 );
 
+$sp_admin_embed = sp_admin_embed_request();
+
 /**
  * Context the page hands the app at boot. Plugins may add keys through the filter.
  *
  * @return array
  */
 function sp_admin_get_boot_context() {
+	$embed  = sp_admin_embed_request();
 	$plugin = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
 	return apply_filters(
 		'sp_admin_boot_context',
@@ -96,6 +99,11 @@ function sp_admin_get_boot_context() {
 				// origin root (`/blog/`) routes and frames correctly only if the app learns both here.
 				'mount_url'                => sp_admin_url( '/' ),
 				'admin_url'                => admin_url(),
+				// `?embed=1[&theme=light|dark]`: framed by a host page, without the sidebar.
+				'embed'                    => $embed['embed'],
+				'theme'                    => $embed['theme'],
+				// `?return=<relative-path>`: same-tab return link back to the live page.
+				'return_path'              => sp_admin_return_path_request(),
 			)
 		)
 	);
@@ -266,7 +274,7 @@ wp_enqueue_script_module( 'spacepress-admin-boot' );
 
 // Output the admin page.
 ?><!DOCTYPE html>
-<html <?php language_attributes(); ?>>
+<html <?php language_attributes(); ?><?php echo 'dark' === $sp_admin_embed['theme'] ? ' class="sp-admin-theme-dark"' : ''; ?>>
 <head>
 	<meta charset="<?php bloginfo( 'charset' ); ?>">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
@@ -290,6 +298,13 @@ wp_enqueue_script_module( 'spacepress-admin-boot' );
 
 		body {
 			margin: 0;
+		}
+
+		/* Embed mode in the host's dark theme: no light flash before the app paints. */
+		html.sp-admin-theme-dark {
+			background: #1e1e1e;
+			color: #f0f0f0;
+			color-scheme: dark;
 		}
 	</style>
 <?php
@@ -325,7 +340,7 @@ do_action( 'admin_head' );
 
 ?>
 </head>
-<body class="<?php echo esc_attr( apply_filters( 'sp_admin_body_class', 'spacepress-admin' ) ); ?>">
+<body class="<?php echo esc_attr( apply_filters( 'sp_admin_body_class', 'spacepress-admin' . ( $sp_admin_embed['embed'] ? ' is-embedded' : '' ) ) ); ?>">
 	<div id="spacepress-admin-app" style="height: 100vh;box-sizing: border-box;"></div>
 <?php
 

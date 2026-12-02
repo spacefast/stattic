@@ -82,7 +82,7 @@ final class Runner {
 								$fn    = '\\SpacePressApp\\' . $spec['handler'];
 								$input = \SpacePress\Seam::toJs( is_array( $input ) ? $input : array(), $spec['input'] ?? array() );
 								$ctx   = \SpacePress\Seam::ctx( $ctx );
-								\SpacePress\Fetch::inJob( static fn (): mixed => \SpacePress\Timers::run( static fn (): mixed => $fn( $input, $ctx ) ) );
+								\SpacePress\Fetch::inJob( static fn (): mixed => \SpacePress\Timers::run( static fn (): mixed => $fn( $ctx, $input ) ) );
 							}
 							Storage::run( 'UPDATE {jobs} SET "state" = \'done\', "attempts" = ?, "dedupe" = NULL, "lockedAt" = NULL, "lastError" = NULL, "doneAt" = ? WHERE "id" = ?', array( $attempt, Js::iso( Js::now() ), $id ) );
 						}

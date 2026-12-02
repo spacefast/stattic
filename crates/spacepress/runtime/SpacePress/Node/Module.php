@@ -25,6 +25,7 @@ final class Module implements Dispatch {
 		'util'           => array( Util::class ),
 		'events'         => array( Events::class ),
 		'zlib'           => array( Zlib::class ),
+		'spacepress/server.bytes' => array( \SpacePress\ServerBytes::class ),
 	);
 
 	/** @var array<string, self> */

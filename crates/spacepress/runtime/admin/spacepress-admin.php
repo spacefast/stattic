@@ -224,6 +224,7 @@ function sp_admin_render_page() {
 		wp_die( esc_html__( 'You cannot access SpacePress Admin.', 'spacepress-admin' ), '', array( 'response' => 403 ) );
 	}
 	nocache_headers();
+	sp_admin_send_frame_headers();
 	require plugin_dir_path( __FILE__ ) . 'lib/pages/admin.php';
 	exit;
 }

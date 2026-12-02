@@ -4,7 +4,6 @@ namespace SpacePress\Node;
 
 use SpacePress\Crypto as Limits;
 use SpacePress\HttpError;
-use SpacePress\JsArrayBuffer;
 use SpacePress\JsError;
 use SpacePress\JsUndefined;
 
@@ -49,17 +48,33 @@ final class Hash implements Dispatch {
 
 	public function update( mixed $data, mixed $encoding = JsUndefined::Value ): self {
 		$context = $this->live();
-		if ( $data instanceof JsArrayBuffer || ! is_string( $data ) && ! Buffer::isView( $data ) ) {
+		$bytes   = self::input( $data, $encoding, $this->size );
+		hash_update( $context, $bytes );
+		$this->size += strlen( $bytes );
+		return $this;
+	}
+
+	/** One-shot callers already validated the digest algorithm and normalized the output encoding. */
+	public static function one_shot( string $algorithm, mixed $data, ?string $encoding ): mixed {
+		$input = self::input( $data, JsUndefined::Value, 0 );
+		if ( 'hex' === $encoding ) {
+			return hash( $algorithm, $input );
+		}
+		$bytes = hash( $algorithm, $input, true );
+		return null === $encoding ? Buffer::wrap( $bytes ) : Buffer::encode( $bytes, $encoding );
+	}
+
+	private static function input( mixed $data, mixed $encoding, int $previous_bytes ): string {
+		if ( ! is_string( $data ) && ! Buffer::isView( $data ) ) {
 			throw JsError::node( 'The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView', 'TypeError', 'ERR_INVALID_ARG_TYPE' );
 		}
-		$bytes = is_string( $data ) ? Buffer::decode( $data, Buffer::encoding( $encoding ) ?? 'utf8' ) : Buffer::bytes( $data, 'data' );
-		$size  = $this->size + strlen( $bytes );
-		if ( $size > Limits::MAX_DATA ) {
+		$bytes = is_string( $data ) && JsUndefined::Value !== $encoding
+			? Buffer::decode( $data, Buffer::encoding( $encoding ) ?? 'utf8' )
+			: Buffer::bytes( $data, 'data' );
+		if ( $previous_bytes + strlen( $bytes ) > Limits::MAX_DATA ) {
 			throw new HttpError( 413, 'crypto_input_too_large', 'The crypto input is too large.' );
 		}
-		hash_update( $context, $bytes );
-		$this->size = $size;
-		return $this;
+		return $bytes;
 	}
 
 	public function digest( mixed $encoding = JsUndefined::Value ): mixed {

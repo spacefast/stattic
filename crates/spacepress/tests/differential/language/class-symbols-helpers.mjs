@@ -172,7 +172,8 @@ const LOAD = Symbol.for("load");
 class Bag {
   values = [1, 2, 3];
   *[ITEMS]() { for (const value of this.values) yield value * 10; }
-  async [LOAD](extra) { const base = await Promise.resolve(this.values.length); return base + extra; }
+  async [LOAD](extra, ...more) { const base = await Promise.resolve(this.values.length); return base + extra + more.length; }
+  load(...args) { return this[LOAD](...args); }
   static [LOAD]() { return this === Bag ? "Bag" : "subclass"; }
 }
 class BigBag extends Bag {
@@ -181,7 +182,7 @@ class BigBag extends Bag {
 
 export async function symbolKinds() {
   const bag = new Bag();
-  return [[...bag[ITEMS]()], await bag[LOAD](4), Bag[LOAD](), BigBag[LOAD](), [...new BigBag()[ITEMS]()]];
+  return [[...bag[ITEMS]()], await bag[LOAD](4), await bag.load(4, 5, 6), Bag[LOAD](), BigBag[LOAD](), [...new BigBag()[ITEMS]()]];
 }
 
 export function prototypeMembers() {

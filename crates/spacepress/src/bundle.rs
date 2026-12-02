@@ -128,7 +128,8 @@ pub(crate) fn relative(root: &Path, path: &Path) -> std::io::Result<String> {
 }
 
 struct Recording {
-    root: PathBuf,
+    /// The canonical project: every listing and read stays inside it.
+    project: crate::project_root::ProjectRoot,
     files: RefCell<BTreeSet<String>>,
     canonical: RefCell<BTreeMap<String, String>>,
     fs: Rc<dyn Fs>,
@@ -140,37 +141,56 @@ impl Fs for Recording {
         self.packages
     }
     fn read_dir(&self, path: &Path) -> std::io::Result<Vec<PathBuf>> {
-        self.fs.read_dir(path)
+        self.project.read_dir(&*self.fs, path)
     }
     fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
         let real = self.canonicalize(path)?;
         let text = self.fs.read_to_string(&real)?;
-        self.files.borrow_mut().insert(relative(&self.root, path)?);
-        self.files.borrow_mut().insert(relative(&self.root, &real)?);
+        self.files.borrow_mut().insert(relative(self.project.real(), path)?);
+        self.files.borrow_mut().insert(relative(self.project.real(), &real)?);
         Ok(text)
     }
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
         let real = self.canonicalize(path)?;
         let bytes = self.fs.read(&real)?;
-        self.files.borrow_mut().insert(relative(&self.root, path)?);
-        self.files.borrow_mut().insert(relative(&self.root, &real)?);
+        self.files.borrow_mut().insert(relative(self.project.real(), path)?);
+        self.files.borrow_mut().insert(relative(self.project.real(), &real)?);
         Ok(bytes)
     }
     fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
-        let real = self.fs.canonicalize(path)?;
-        self.canonical
-            .borrow_mut()
-            .insert(relative(&self.root, path)?, relative(&self.root, &real)?);
+        let rel = relative(self.project.real(), path)?;
+        let real = self.project.contain(&*self.fs, path)?;
+        // The project itself is the bundle's root, not an input.
+        if !rel.is_empty() {
+            self.canonical
+                .borrow_mut()
+                .insert(rel, relative(self.project.real(), &real)?);
+        }
         Ok(real)
     }
+    // A path that resolves out of the project is reported as it is on disk, as the loader sees it
+    // natively: a symlinked folder the loader skips stays skipped, and reading or listing one fails.
+    fn is_symlink(&self, path: &Path) -> bool {
+        self.fs.is_symlink(path)
+    }
     fn is_file(&self, path: &Path) -> bool {
-        self.canonicalize(path).is_ok_and(|p| self.fs.is_file(&p))
+        self.probe(path, |fs, p| fs.is_file(p))
     }
     fn is_dir(&self, path: &Path) -> bool {
-        self.canonicalize(path).is_ok_and(|p| self.fs.is_dir(&p))
+        self.probe(path, |fs, p| fs.is_dir(p))
     }
     fn exists(&self, path: &Path) -> bool {
-        self.canonicalize(path).is_ok()
+        self.probe(path, |fs, p| fs.exists(p))
+    }
+}
+
+impl Recording {
+    fn probe(&self, path: &Path, test: impl Fn(&dyn Fs, &Path) -> bool) -> bool {
+        match self.canonicalize(path) {
+            Ok(real) => test(&*self.fs, &real),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => test(&*self.fs, path),
+            Err(_) => false,
+        }
     }
 }
 
@@ -186,9 +206,10 @@ pub struct Capture {
 
 /// Capture exactly the files read by loading and compiling, through the caller's filesystem.
 pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture, Diag> {
-    let project = fs.canonicalize(project).map_err(io)?;
+    let root = crate::project_root::ProjectRoot::new(&*fs, project).map_err(io)?;
+    let project = root.real().to_path_buf();
     let recording = Rc::new(Recording {
-        root: project.clone(),
+        project: root,
         files: RefCell::new(BTreeSet::new()),
         canonical: RefCell::new(BTreeMap::new()),
         fs: fs.clone(),
@@ -209,10 +230,10 @@ pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture
     }
     let migration_dir = project.join(program.layout.migrations());
     if fs.is_dir(&migration_dir) {
-        for path in fs.read_dir(&migration_dir).map_err(io)? {
+        for path in recording.read_dir(&migration_dir).map_err(io)? {
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             if fs.is_dir(&path) {
-                for child in fs.read_dir(&path).map_err(io)? {
+                for child in recording.read_dir(&path).map_err(io)? {
                     let file = child.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     let rel = format!("{name}/{file}");
                     safe_migration_name(&rel)?;
@@ -224,10 +245,11 @@ pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture
             }
         }
     }
+    let scoped = recording.project.scoped(&*fs);
     let mut sync_bytes = 0usize;
     for collection in built.schema.collections.values() {
         let Some(sync) = &collection.sync else { continue };
-        for path in sync_files(&*fs, &project, sync)? {
+        for path in sync_files(&scoped, &project, sync)? {
             let text = recording.read_to_string(&path).map_err(io)?;
             sync_bytes += text.len();
             if sync_bytes > 8 * 1024 * 1024 {
@@ -239,7 +261,7 @@ pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture
     for path in recording.files.borrow().iter() {
         safe_input(path)?;
         let bundle = if is_vendor(path) { &mut vendor } else { &mut app };
-        let bytes = fs.read(&project.join(path)).map_err(io)?;
+        let bytes = scoped.read(&project.join(path)).map_err(io)?;
         match String::from_utf8(bytes) {
             Ok(text) => {
                 bundle.files.insert(path.clone(), text);
@@ -259,7 +281,7 @@ pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture
     let vendor = serde_json::to_string(&vendor).map_err(|e| failure(e.to_string()))?;
     let manifest = manifest_for(&built.schema.name, &app, &vendor);
     let mut public_files = Vec::new();
-    capture_assets(&*fs, &project.join("public"), &project, &mut public_files)?;
+    capture_assets(&scoped, &project.join("public"), &project, &mut public_files)?;
     public_files.sort();
     crate::assets::require_frontend_styles(&program, |file| {
         public_files.binary_search(&format!("public/{file}")).is_ok()
@@ -517,6 +539,9 @@ impl Fs for CapturedFs {
     }
     fn is_dir(&self, path: &Path) -> bool {
         self.key(path).is_some_and(|p| {
+            if p.is_empty() {
+                return true;
+            }
             let prefix = p + "/";
             self.sources
                 .files
@@ -812,6 +837,9 @@ pub(crate) fn seed_records(
     schema: &crate::schema::Schema,
     check: bool,
 ) -> Result<Vec<(String, serde_json::Value)>, Diag> {
+    let project = crate::project_root::ProjectRoot::new(fs, root).map_err(io)?;
+    let scoped = project.scoped(fs);
+    let root = project.real();
     let mut seeds = Vec::new();
     for (name, collection) in &schema.collections {
         let Some(sync) = &collection.sync else { continue };
@@ -823,8 +851,8 @@ pub(crate) fn seed_records(
         // A folder tree: (record index, the file holding its parent), resolved once every file is read.
         let mut parents: Vec<(usize, Option<String>)> = Vec::new();
         let mut by_path: BTreeMap<String, String> = BTreeMap::new();
-        for path in sync_files(fs, root, sync)? {
-            let text = fs.read_to_string(&path).map_err(io)?;
+        for path in sync_files(&scoped, root, sync)? {
+            let text = scoped.read_to_string(&path).map_err(io)?;
             let parsed = if sync["format"] == "md" {
                 crate::sync::files::md_record(&text)
             } else {

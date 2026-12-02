@@ -210,7 +210,7 @@ fn current_relative_import(path: &str, name: &str) -> String {
     components.join("/")
 }
 
-const LEGACY_SERVER_EXPORTS: &[&str] = &["db", "HttpError", "once", "mail", "connectors"];
+const LEGACY_SERVER_EXPORTS: &[&str] = &["db", "HttpError"];
 const LEGACY_REACT_CORE_HOOKS: &[&str] = &["useState", "useEffect", "useRef"];
 const LEGACY_SPACEPRESS_REACT_HOOKS: &[&str] = &[
     "useMount",
@@ -236,13 +236,10 @@ fn is_legacy_client_spacepress_module(name: &str) -> bool {
 }
 
 fn remap_legacy_module_specifier(path: &str, name: &str) -> Option<String> {
-    if matches!(
-        name,
-        "typedpress:db" | "spacepress:db" | "@spacefast/spacepress:db"
-    ) {
-        Some("spacepress/server/db".into())
-    } else if name == "php/wordpress" {
+    if name == "php/wordpress" {
         Some("spacepress/server/wp".into())
+    } else if matches!(name, "typedpress:db" | "@spacefast/spacepress:db") {
+        Some("spacepress:db".into())
     } else if name == "@spacefast/spacepress/client" {
         Some("spacepress/client".into())
     } else if name == "typedpress" || name.starts_with("typedpress/") {
@@ -345,10 +342,10 @@ fn current_source_text(path: &str, mut text: String) -> String {
     let mut use_live_locals: BTreeSet<String> = BTreeSet::new();
 
     // Previously released CLIs and existing apps may import server runtime symbols
-    // (`db`, `HttpError`, `once`, `mail`, `connectors`) from the root `spacepress`
-    // module, or React/Interactivity hooks from `spacepress/client`. Rewrite those
-    // imports (and legacy string-first-arg `useLive("kind", ...)` calls) so existing
-    // apps keep compiling without forcing an immediate rewrite.
+    // (`db`, `HttpError`) from the root `spacepress` module, or React/Interactivity
+    // hooks from `spacepress/client`. Rewrite those imports (and legacy string-first-arg
+    // `useLive("kind", ...)` calls) so existing apps keep compiling without forcing
+    // an immediate rewrite.
     for stmt in &parsed.program.body {
         let Statement::ImportDeclaration(import) = stmt else {
             continue;
@@ -1326,10 +1323,10 @@ mod tests {
 
     #[test]
     fn current_source_text_adapts_legacy_spacepress_imports() {
-        let mixed = r#"import { db, email, HttpError, mail, mutation, table } from "spacepress";"#;
+        let mixed = r#"import { db, f, HttpError, mutation, table } from "spacepress";"#;
         assert_eq!(
             current_source_text("sp/contact.ts", mixed.into()),
-            "import { email, mutation, table } from \"spacepress\";\nimport { db, HttpError, mail } from \"spacepress/server\";"
+            "import { f, mutation, table } from \"spacepress\";\nimport { db, HttpError } from \"spacepress/server\";"
         );
 
         let server_only = r#"import { db } from "spacepress";"#;
@@ -1338,10 +1335,10 @@ mod tests {
             "import { db } from \"spacepress/server\";"
         );
 
-        let wp_and_db = "import { is_user_logged_in } from \"php/wordpress\";\nimport { posts } from \"spacepress:db\";\nimport { notes } from \"typedpress:db\";\n";
+        let wp_import = "import { is_user_logged_in } from \"php/wordpress\";\n";
         assert_eq!(
-            current_source_text("sp/app/account/page.tsx", wp_and_db.into()),
-            "import { is_user_logged_in } from \"spacepress/server/wp\";\nimport { posts } from \"spacepress/server/db\";\nimport { notes } from \"spacepress/server/db\";\n"
+            current_source_text("sp/app/account/page.tsx", wp_import.into()),
+            "import { is_user_logged_in } from \"spacepress/server/wp\";\n"
         );
 
         let desktop_client = "\"use client\";\nimport { useEvent, useMount, useState } from \"spacepress/client\";\n";
@@ -1350,11 +1347,21 @@ mod tests {
             "\"use client\";\nimport { useState } from \"react\";\nimport { useEvent, useMount } from \"spacepress/react\";\n"
         );
 
-        let scoped_aliases = "import { posts } from \"@spacefast/spacepress:db\";\nimport { createClient } from \"@spacefast/spacepress/client\";\n";
+        let scoped_client = "import { createClient } from \"@spacefast/spacepress/client\";\n";
         assert_eq!(
-            current_source_text("sp/lib.ts", scoped_aliases.into()),
-            "import { posts } from \"spacepress/server/db\";\nimport { createClient } from \"spacepress/client\";\n"
+            current_source_text("sp/lib.ts", scoped_client.into()),
+            "import { createClient } from \"spacepress/client\";\n"
         );
+
+        for legacy_db in [
+            "import { posts } from \"typedpress:db\";\n",
+            "import { posts } from \"@spacefast/spacepress:db\";\n",
+        ] {
+            assert_eq!(
+                current_source_text("sp/app/page.tsx", legacy_db.into()),
+                "import { posts } from \"spacepress:db\";\n"
+            );
+        }
 
         let legacy_use_live = "\"use client\";\nimport { useLive, useState } from \"spacepress/client\";\nexport function Todos() {\n  const [ready] = useState(true);\n  const a = useLive(\"todos\");\n  const b = useLive<{ id: number }>(\"todos\", { limit: 20 });\n  const c = useLive(\"todos\", { limit: 5 }, { enabled: ready });\n  return <div>{a.data}{b.data}{c.data}</div>;\n}\n";
         assert_eq!(

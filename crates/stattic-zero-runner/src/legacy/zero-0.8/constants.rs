@@ -12,7 +12,7 @@ pub const DB_CAPABILITY_ABI: &str = "stattic-zero-db-capability-v1";
 /// The image renderer this binary links. It is part of every render-cache key,
 /// so an upgrade cannot serve pixels the previous renderer produced. Bump it
 /// with the `takumi` dependency — `image::tests` fails if the two disagree.
-pub(crate) const RENDERER_ABI: &str = "takumi-2.6.1";
+pub(crate) const RENDERER_ABI: &str = "takumi-2.13.1";
 
 pub(crate) const JS_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const JS_STACK_LIMIT_BYTES: usize = 512 * 1024;

@@ -2,7 +2,7 @@
 //! Resolves local sources and installed source packages; never installs or executes package code.
 
 use crate::diag::{self, Diag, Result, Span};
-use crate::ir::{ArrEl, DeclKind, Expr, ExprKind, FnBody, Func, Module, Pat, Prop, PropKey, Stmt};
+use crate::ir::{ArrEl, ClassFieldKey, DeclKind, Expr, ExprKind, FnBody, Func, Module, Pat, Prop, PropKey, Stmt};
 use crate::lower::Lowerer;
 use oxc_allocator::Allocator;
 use oxc_parser::{ParseOptions, Parser};
@@ -23,18 +23,22 @@ pub(crate) fn email_module(root: &Path, path: &Path) -> bool {
     path.starts_with(root.join(EMAILS_DIR))
 }
 
-/// Server-only runtime APIs (`db`, `HttpError`, `once`, `mail`, `connectors`).
+/// Server-only runtime APIs (`db`, `HttpError`).
 pub const SERVER_MODULE: &str = "spacepress/server";
-/// Page and layout helpers for `<dir>/app/` and components (docs/spec/rendering.md §2–§4).
+/// Page and layout helpers for `<dir>/app/` and components (`Link`, `Content`, `headings`, `apiReference`, ...).
 pub const APP_MODULE: &str = "spacepress/app";
-/// Navigation and OpenAPI helpers for server pages (src/compile/content.rs).
-pub const CONTENT_MODULE: &str = "spacepress/content";
+/// Commerce schema builders (`store`, `product`, `productCategory`, `productTag`, `order`).
+pub const COMMERCE_MODULE: &str = "spacepress/commerce";
+/// Admin UI builders (`adminScreen`, `adminWidget`, `adminDashboard`, `item`).
+pub const ADMIN_MODULE: &str = "spacepress/admin";
 /// Opt-in CLI-only destructive migration escape hatch (ADR 2026-11-21 §3).
 pub const DANGER_MODULE: &str = "spacepress/danger";
-/// WordPress core from TypeScript: abilities, hook types and functions (docs/decisions/2026-11-07-wordpress-from-typescript.md).
+/// Style starters for `defineConfig({ style })`: plain objects (`studio`, `editorial`, …) and `defineStyle`.
+pub const STYLES_MODULE: &str = "spacepress/styles";
+/// WordPress core from TypeScript: `wp.action`, `wp.filter`, `abilities`, and core functions.
 pub const WORDPRESS_MODULE: &str = "spacepress/server/wp";
-/// The app's kinds, by registered name (docs/spec/spec.md §2.1); typed by `<dir>/_generated/db.d.ts`.
-pub const DB_MODULE: &str = "spacepress/server/db";
+/// Standard package.json subpath import for `<dir>/_generated/api`.
+pub const GENERATED_API_ALIAS: &str = "#sp/api";
 /// Standard React hooks in `"use client"` components (`useState`, `useEffect`, `useRef`).
 pub const REACT_MODULE: &str = "react";
 /// SpacePress client React hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`).
@@ -52,7 +56,7 @@ pub fn is_server_module(spec: &str) -> bool {
 
 /// Whether `spec` is compiled server-only in SpacePress (refused inside `"use client"` components).
 pub fn is_server_only_module(spec: &str) -> bool {
-    is_server_module(spec) || spec == APP_MODULE || spec == CONTENT_MODULE
+    is_server_module(spec) || spec == APP_MODULE
 }
 
 /// Whether `spec` is SpacePress's React hooks module (`spacepress/react` or `@spacepress/client/react`).
@@ -70,14 +74,20 @@ pub fn client_builtin_module(spec: &str) -> bool {
     spec == REACT_MODULE || is_client_react_module(spec) || is_client_sdk_module(spec)
 }
 
-/// Whether a relative import `spec` from `from_file` targets `<dir>/_generated/api` (the zero-server-code
-/// generated client/island API bridge).
+/// Whether an import `spec` from `from_file` targets `#sp/api` or `<dir>/_generated/api`
+/// (the zero-server-code generated client/island API bridge).
 pub fn is_generated_api_import(
     project_root: &Path,
     layout: &crate::layout::Layout,
     from_file: &Path,
     spec: &str,
 ) -> bool {
+    if matches!(
+        spec,
+        GENERATED_API_ALIAS | "#sp/api.js" | "#sp/api.mjs" | "#sp/api.ts" | "#sp/api.d.ts"
+    ) {
+        return true;
+    }
     if !spec.starts_with('.') {
         return false;
     }
@@ -126,10 +136,11 @@ pub fn builtin_module(spec: &str) -> bool {
     spec == SP_MODULE
         || spec == SERVER_MODULE
         || spec == WORDPRESS_MODULE
-        || spec == DB_MODULE
         || spec == APP_MODULE
-        || spec == CONTENT_MODULE
+        || spec == COMMERCE_MODULE
+        || spec == ADMIN_MODULE
         || spec == DANGER_MODULE
+        || spec == STYLES_MODULE
         || crate::builtins::module(spec).is_some()
 }
 
@@ -212,6 +223,138 @@ impl Fs for Generated {
     }
 }
 
+/// A file system with files laid over another one: each path in `files` reads as its source, whatever
+/// the inner file system holds there, and the directories above it exist. A host passes the files it
+/// adapts (an `app` extracted from another config, a generated module) and builds the project in place,
+/// without copying it to a temporary directory. Paths are absolute, as every [`Fs`] path is.
+pub struct Overlay {
+    inner: Rc<dyn Fs>,
+    files: std::collections::BTreeMap<PathBuf, String>,
+}
+
+impl Overlay {
+    /// `files` by path relative to `root` (`sp/app/page.tsx`) or absolute. Each is found by its path
+    /// as given and by its path through the real `root`, so a symlinked checkout reads it either way.
+    pub fn new(inner: Rc<dyn Fs>, root: &Path, files: impl IntoIterator<Item = (String, String)>) -> Self {
+        let root = normalize_path(root);
+        let real_root = inner.canonicalize(&root).ok().filter(|real| *real != root);
+        let mut out = std::collections::BTreeMap::new();
+        for (path, source) in files {
+            let path = Path::new(&path);
+            let path = normalize_path(&if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                root.join(path)
+            });
+            if let Some(real_root) = &real_root
+                && let Ok(rest) = path.strip_prefix(&root)
+            {
+                out.insert(real_root.join(rest), source.clone());
+            }
+            out.insert(path, source);
+        }
+        Overlay { inner, files: out }
+    }
+
+    fn overlaid(&self, path: &Path) -> Option<&String> {
+        self.files.get(&normalize_path(path))
+    }
+
+    fn holds_dir(&self, path: &Path) -> bool {
+        let path = normalize_path(path);
+        self.files.keys().any(|file| file != &path && file.starts_with(&path))
+    }
+}
+
+impl Fs for Overlay {
+    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<PathBuf>> {
+        let dir = normalize_path(path);
+        let mut entries: std::collections::BTreeSet<PathBuf> = match self.inner.read_dir(path) {
+            Ok(entries) => entries.into_iter().collect(),
+            Err(_) if self.holds_dir(&dir) => Default::default(),
+            Err(e) => return Err(e),
+        };
+        for file in self.files.keys() {
+            if let Ok(rest) = file.strip_prefix(&dir)
+                && let Some(first) = rest.components().next()
+            {
+                entries.insert(dir.join(first));
+            }
+        }
+        Ok(entries.into_iter().collect())
+    }
+    fn is_symlink(&self, path: &Path) -> bool {
+        self.overlaid(path).is_none() && self.inner.is_symlink(path)
+    }
+    fn allow_packages(&self) -> bool {
+        self.inner.allow_packages()
+    }
+    fn captured(&self) -> bool {
+        self.inner.captured()
+    }
+    fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
+        match self.overlaid(path) {
+            Some(source) => Ok(source.clone()),
+            None => self.inner.read_to_string(path),
+        }
+    }
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        match self.overlaid(path) {
+            Some(source) => Ok(source.as_bytes().to_vec()),
+            None => self.inner.read(path),
+        }
+    }
+    fn is_file(&self, path: &Path) -> bool {
+        self.overlaid(path).is_some() || self.inner.is_file(path)
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        self.overlaid(path).is_none() && (self.holds_dir(path) || self.inner.is_dir(path))
+    }
+    fn exists(&self, path: &Path) -> bool {
+        self.overlaid(path).is_some() || self.holds_dir(path) || self.inner.exists(path)
+    }
+    /// An overlaid file or folder resolves through its nearest ancestor on the inner file system, as
+    /// that system resolves it (a symlinked checkout, macOS's `/var` → `/private/var`), so overlaid and
+    /// on-disk modules agree on the project root.
+    fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
+        if self.overlaid(path).is_none() {
+            match self.inner.canonicalize(path) {
+                result @ Ok(_) => return result,
+                Err(e) if !self.holds_dir(path) => return Err(e),
+                Err(_) => {}
+            }
+        }
+        let path = normalize_path(path);
+        let mut base = path.as_path();
+        let mut rest = Vec::new();
+        while let Some(parent) = base.parent() {
+            rest.push(base.file_name().unwrap_or_default().to_owned());
+            base = parent;
+            // The nearest real folder above it, though overlaid files sit inside it too.
+            if self.overlaid(base).is_none()
+                && let Ok(real) = self.inner.canonicalize(base)
+            {
+                return Ok(rest.iter().rev().fold(real, |out, part| out.join(part)));
+            }
+        }
+        Ok(path)
+    }
+}
+
+/// Loads the project at `entry` with `overrides` laid over the disk ([`Overlay`]): each one's source
+/// replaces or adds the file at its path, relative to the entry's directory.
+pub fn load_with_overrides(
+    entry: &Path,
+    overrides: impl IntoIterator<Item = (String, String)>,
+) -> std::result::Result<Program, Vec<Diag>> {
+    // An absolute entry, as `Disk::canonicalize` gives on-disk paths, so overlaid and on-disk
+    // modules compare as paths.
+    let entry =
+        std::path::absolute(entry).map_err(|e| vec![Diag::new(Span::NONE, format!("{}: {e}", entry.display()))])?;
+    let root = entry.parent().unwrap_or(Path::new("/"));
+    load_from(Rc::new(Overlay::new(Rc::new(Disk), root, overrides)), &entry)
+}
+
 /// The real file system.
 pub struct Disk;
 
@@ -253,6 +396,9 @@ pub struct Program {
     pub entry: usize,
     /// The source of these modules; later passes that look beside them (sync directories) ask it.
     pub fs: Rc<dyn Fs>,
+    /// [`Program::root`] as the boundary every file the build finds by walking the project, or reads
+    /// beside it, must resolve inside (imports are fenced on their own, see [`fence`]).
+    pub project: crate::project_root::ProjectRoot,
     /// `sp/wp-hooks/` handler files, in registration order (see [`wp_hook_files`]).
     pub wp_hooks: Vec<WpHookFile>,
     /// Every app module under `sp/` (see [`app_files`]), in path order. Each one's exported kinds,
@@ -335,18 +481,24 @@ struct StylesManifest {
 }
 
 fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std::result::Result<Program, Vec<Diag>> {
-    let entry = fs
-        .canonicalize(entry)
-        .map_err(|e| vec![Diag::new(Span::NONE, format!("{}: {e}", entry.display())).code(diag::Code::Import)])?;
-    let root = entry.parent().expect("entry has a directory").to_path_buf();
-    let layout = crate::layout::Layout::from_fs(&*fs, &entry).map_err(|diag| vec![diag])?;
+    let import_error = |e: std::io::Error| vec![Diag::new(Span::NONE, e.to_string()).code(diag::Code::Import)];
+    let parent = entry
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let project = crate::project_root::ProjectRoot::new(&*fs, parent).map_err(import_error)?;
+    let root = project.real().to_path_buf();
+    let entry = project.contain(&*fs, entry).map_err(import_error)?;
+    let scoped = project.scoped(&*fs);
+    let layout = crate::layout::Layout::from_fs(&scoped, &entry).map_err(|diag| vec![diag])?;
     let frontend_styles_rel = layout.frontend_styles();
     let manifest = root.join(&frontend_styles_rel);
     // A live project that names the package builds its plain stylesheets with it, and has no
     // manifest before its first build (a fresh clone). A stored capture took its manifest along.
-    let frontend = !fs.captured() && frontend_enabled(&*fs, &root).map_err(|diag| vec![diag])?;
+    let frontend = !fs.captured() && frontend_enabled(&scoped, &root).map_err(|diag| vec![diag])?;
     let frontend_styles = if !discover_styles && fs.is_file(&manifest) && (fs.captured() || frontend) {
-        fs.read_to_string(&manifest)
+        scoped
+            .read_to_string(&manifest)
             .and_then(|text| {
                 serde_json::from_str::<StylesManifest>(&text)
                     .map(|manifest| manifest.styles)
@@ -362,6 +514,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         HashMap::new()
     };
     let mut program = Program {
+        project: project.clone(),
         root,
         layout,
         frontend_styles,
@@ -393,10 +546,12 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         return Err(vec![Diag::new(Span::NONE, message).help(help).code(diag::Code::Import)]);
     }
     let sp_dir = program.layout.root_path(&program.root);
-    match app_files(&*fs, &sp_dir) {
+    match app_files(&scoped, &sp_dir) {
         Ok(files) => {
             for path in files {
-                match load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics) {
+                match discovered(&scoped, &path)
+                    .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
+                {
                     Ok(module) => program.app_modules.push(module),
                     Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
                 }
@@ -405,7 +560,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
     }
     // An Astro project's `src/content.config.ts`: its glob collections are kinds (crate::astro_content).
-    match crate::astro_content::module(&*fs, &program.root, &program.layout) {
+    match crate::astro_content::module(&scoped, &program.root, &program.layout) {
         Ok(Some((path, source))) => {
             let generated = Generated {
                 inner: fs.clone(),
@@ -448,28 +603,33 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         diagnostics.push(
             Diag::new(
                 Span { file, start: 0, end: 0 },
-                "wp-hooks/ beside spacepress.config.ts is from an earlier layout; its handlers would not register",
+                "wp-hooks/ is gone: declare WordPress hooks with wp.action() and wp.filter()",
             )
-            .help("move it into the SpacePress root: mkdir -p sp && git mv wp-hooks sp/wp-hooks")
+            .help("import `{ wp }` from \"spacepress/server/wp\" and export `wp.filter(...)` or `wp.action(...)` from sp/server.ts")
             .code(diag::Code::Import),
         );
     }
-    let dir = program.root.join(program.layout.wp_hooks());
-    match wp_hook_files(&*fs, &dir) {
-        Ok(files) => {
-            for (hook, order, path) in files {
-                match load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics) {
-                    Ok(module) => program.wp_hooks.push(WpHookFile { hook, module, order }),
-                    Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
-                }
-            }
-        }
-        Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
+    let wp_hooks_dir = program.root.join(program.layout.wp_hooks());
+    if fs.is_dir(&wp_hooks_dir) {
+        let file = diag::register_file(&wp_hooks_dir, "");
+        diagnostics.push(
+            Diag::new(
+                Span { file, start: 0, end: 0 },
+                format!(
+                    "{}/ is gone: declare WordPress hooks with wp.action() and wp.filter()",
+                    program.layout.wp_hooks()
+                ),
+            )
+            .help("import `{ wp }` from \"spacepress/server/wp\" and export `wp.filter(\"the_content\", (ctx, content) => ...)` from sp/server.ts, then remove the wp-hooks/ folder")
+            .code(diag::Code::Import),
+        );
     }
-    match component_files(&*fs, &sp_dir.join(COMPONENTS_DIR)) {
+    match component_files(&scoped, &sp_dir.join(COMPONENTS_DIR)) {
         Ok(files) => {
             for path in files {
-                match load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics) {
+                match discovered(&scoped, &path)
+                    .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
+                {
                     Ok(module) => {
                         let relative = path.strip_prefix(&sp_dir).unwrap_or(&path);
                         let relative = relative.to_string_lossy().replace('\\', "/");
@@ -481,10 +641,12 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         }
         Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
     }
-    match crate::app::discover(&*fs, &sp_dir) {
+    match crate::app::discover(&scoped, &sp_dir) {
         Ok(table) => {
             for (relative, path) in crate::app::route_paths(&sp_dir, &table) {
-                match load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics) {
+                match discovered(&scoped, &path)
+                    .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
+                {
                     Ok(module) => program.app_files.push((relative, module)),
                     Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
                 }
@@ -493,7 +655,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         }
         Err(d) => diagnostics.extend(d.into_iter().map(|d| d.phase(diag::Code::Import))),
     }
-    match component_files(&*fs, &program.root.join(EMAILS_DIR)) {
+    match component_files(&scoped, &program.root.join(EMAILS_DIR)) {
         Ok(files) => {
             for path in files {
                 let relative = path.strip_prefix(&program.root).unwrap_or(&path);
@@ -504,15 +666,12 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
                     continue;
                 }
                 let relative = relative.to_string_lossy().replace('\\', "/");
-                let module = fs
-                    .canonicalize(&path)
-                    .map_err(|e| Diag::new(Span::NONE, format!("{}: {e}", path.display())))
-                    .and_then(|path| {
-                        if !email_module(&program.root, &path) {
-                            return Err(Diag::new(Span::NONE, format!("{relative} must resolve inside emails/")));
-                        }
-                        load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics)
-                    });
+                let module = discovered(&scoped, &path).and_then(|path| {
+                    if !email_module(&program.root, &path) {
+                        return Err(Diag::new(Span::NONE, format!("{relative} must resolve inside emails/")));
+                    }
+                    load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics)
+                });
                 match module {
                     Ok(module) => program.emails.push((relative, module)),
                     Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
@@ -751,6 +910,14 @@ pub fn wp_hook_files(fs: &dyn Fs, dir: &Path) -> Result<Vec<(String, usize, Path
     Ok(out)
 }
 
+/// A module the loader found by walking the project (not through an import) must resolve inside it:
+/// a symlinked folder or file that leads out of the project is refused by name.
+fn discovered(scoped: &dyn Fs, path: &Path) -> Result<PathBuf> {
+    scoped
+        .canonicalize(path)
+        .map_err(|e| Diag::new(Span::NONE, e.to_string()).code(diag::Code::Import))
+}
+
 fn load_module(
     fs: &dyn Fs,
     path: &Path,
@@ -794,43 +961,6 @@ fn load_module(
         });
     }
     normalize_spacefast_modules(&mut body, commonjs.as_mut());
-    // `"spacepress:db"` gives this app's kinds to the module that imports them; re-exporting it would hand
-    // them on under another module's name, which no evaluator path resolves.
-    // Locals bound by `import { x } from "spacepress:db"`: exporting one again is the same re-export.
-    let db_locals: std::collections::HashSet<&str> = body
-        .iter()
-        .filter_map(|s| match s {
-            Stmt::Import { source, specs, .. } if source == DB_MODULE => Some(specs),
-            _ => None,
-        })
-        .flatten()
-        .map(|spec| spec.local.as_str())
-        .collect();
-    for stmt in &body {
-        let reexports = match stmt {
-            Stmt::ExportNames { from: Some(from), .. } | Stmt::ExportAll { from, .. } => from == DB_MODULE,
-            Stmt::ExportNames { names, from: None, .. } => {
-                names.iter().any(|(local, _)| db_locals.contains(local.as_str()))
-            }
-            _ => false,
-        };
-        if let Stmt::ExportNames { span, .. } | Stmt::ExportAll { span, .. } = stmt
-            && reexports
-        {
-            let installed = path
-                .strip_prefix(&program.root)
-                .is_ok_and(|rel| rel.components().any(|c| c.as_os_str() == "node_modules"));
-            diagnostics.push(
-                Diag::new(*span, "\"spacepress/server/db\" can't be re-exported")
-                    .help(if installed {
-                        "a plugin takes the app's kinds as options, e.g. seo({ posts }); it can't import \"spacepress/server/db\""
-                    } else {
-                        "import the kinds where they're used: `import { posts } from \"spacepress/server/db\"`"
-                    })
-                    .code(diag::Code::Import),
-            );
-        }
-    }
     let is_email = email_module(&program.root, path);
     let mut imports: Vec<(String, Span)> = body.iter().filter_map(import_source).collect();
     let first_require = imports.len();
@@ -885,13 +1015,13 @@ fn load_module(
                 );
                 continue;
             }
-            if spec == SP_MODULE || spec == DANGER_MODULE {
+            if spec == SP_MODULE || spec == COMMERCE_MODULE || spec == ADMIN_MODULE || spec == DANGER_MODULE {
                 diagnostics.push(
                     Diag::new(
                         span,
                         format!("a \"use client\" component can't import runtime values from \"{spec}\""),
                     )
-                    .help("use `import type { ... } from \"spacepress\"` for shared types, or move server code into an action")
+                    .help("use `import type { ... } from \"spacepress\"` for shared types, or move server code into a query() or mutation()")
                     .code(diag::Code::Import),
                 );
                 continue;
@@ -906,7 +1036,7 @@ fn load_module(
                 diagnostics.push(
                     Diag::new(span, format!("a \"use client\" component can't import \"{spec}\""))
                         .help(
-                            "\"use client\" components compile to the WordPress Interactivity API: import React hooks from \"react\", SpacePress hooks from \"spacepress/react\", generated `api` from \"../_generated/api\", and relative modules",
+                            "\"use client\" components compile to the WordPress Interactivity API: import React hooks from \"react\", SpacePress hooks from \"spacepress/react\", generated `api` from \"#sp/api\", and relative modules",
                         )
                         .code(diag::Code::Import),
                 );
@@ -917,7 +1047,7 @@ fn load_module(
                 diagnostics.push(
                     Diag::new(span, format!("\"{spec}\" runs in the browser, not on the server"))
                         .help(
-                            "add \"use client\" at the top of a client component, or use \"spacepress/server/db\" and \"spacepress/server\" on the server",
+                            "add \"use client\" at the top of a client component, or use `ctx.db` / \"spacepress/server\" on the server",
                         )
                         .code(diag::Code::Import),
                 );
@@ -947,7 +1077,7 @@ fn load_module(
             diagnostics.push(
                 Diag::new(span, format!("\"{spec}\" isn't available"))
                     .help(
-                        "available server modules: \"spacepress/server\", \"spacepress/server/db\", and \"spacepress/server/wp\" (page and content helpers are \"spacepress/app\" and \"spacepress/content\")",
+                        "available server modules: \"spacepress/server\" and \"spacepress/server/wp\" (page helpers are \"spacepress/app\")",
                     )
                     .code(diag::Code::Import),
             );
@@ -1040,6 +1170,11 @@ fn resolve_query_asset(fs: &dyn Fs, from: &Path, bare: &str, span: Span) -> Resu
     Ok(canonical)
 }
 
+/// Loads an asset import with a Vite query modifier (`?url`, `?raw`, `?inline`, `?meta`).
+///
+/// For `?url`, static assets and stylesheets emit hashed files under `sp/app/assets/` (stylesheets
+/// are bundled and minified first). `.js?url` and `.mjs?url` copy raw entry bytes as-is for
+/// self-contained scripts without bundling relative imports.
 fn load_query_asset(
     fs: &dyn Fs,
     path: &Path,
@@ -1097,9 +1232,12 @@ fn load_query_asset(
                 program.assets.insert(id, asset);
                 return Ok(id);
             }
+            // Copies raw entry bytes for self-contained `.js`/`.mjs` scripts without bundling
+            // relative imports.
+            _ if crate::assets::is_javascript(&relative) => crate::assets::Kind::File,
             _ => {
                 return Err(Diag::new(span, format!("can't import \"{relative}?url\""))
-                    .help("`?url` supports static assets and CSS files")
+                    .help("`?url` supports static assets, CSS, and self-contained .js/.mjs scripts")
                     .code(diag::Code::Import));
             }
         },
@@ -1600,12 +1738,16 @@ fn fence(
     )))
 }
 
-/// Crisp migration diagnostics for pre-split SpacePress import specifiers.
+/// Crisp migration diagnostics for removed/moved SpacePress import specifiers.
 fn legacy_specifier_diag(spec: &str) -> Option<(String, String)> {
     match spec {
-        "spacepress:db" => Some((
-            "\"spacepress:db\" moved to \"spacepress/server/db\"".into(),
-            "replace `from \"spacepress:db\"` with `from \"spacepress/server/db\"`".into(),
+        "spacepress:db" | "spacepress/server/db" | "@spacefast/spacepress/server/db" => Some((
+            format!("\"{spec}\" is gone: use `ctx.db` in handlers/pages or `import {{ db }} from \"spacepress/server\"` in server components"),
+            "call `db.<kind>.list(...)` / `db.system.<kind>.list(...)` instead of importing kinds from a virtual module".into(),
+        )),
+        "spacepress/content" | "@spacefast/spacepress/content" => Some((
+            format!("\"{spec}\" is gone: `nav`/`pager` live on hierarchical kinds (`db.<kind>.nav(doc)`) and `headings`/`apiReference` moved to \"spacepress/app\""),
+            "use `db.docs.nav(doc)` / `db.docs.pager(doc)` and `import { headings, apiReference } from \"spacepress/app\"`".into(),
         )),
         "php/wordpress" => Some((
             "\"php/wordpress\" moved to \"spacepress/server/wp\"".into(),
@@ -1631,10 +1773,11 @@ fn normalize_spacefast_modules(body: &mut [Stmt], commonjs: Option<&mut CommonJs
             SPACEFAST_APP_MODULE | "@spacefast/spacepress" => SP_MODULE,
             "@spacefast/spacepress/server" => SERVER_MODULE,
             "@spacefast/spacepress/app" => APP_MODULE,
-            "@spacefast/spacepress/content" => CONTENT_MODULE,
-            "@spacefast/spacepress/server/db" => DB_MODULE,
+            "@spacefast/spacepress/commerce" => COMMERCE_MODULE,
+            "@spacefast/spacepress/admin" => ADMIN_MODULE,
             "@spacefast/spacepress/server/wp" => WORDPRESS_MODULE,
             "@spacefast/spacepress/danger" => DANGER_MODULE,
+            "@spacefast/spacepress/styles" => STYLES_MODULE,
             _ => continue,
         };
         *spec = canonical.to_owned();
@@ -1663,7 +1806,7 @@ fn import_source(s: &Stmt) -> Option<(String, Span)> {
         Stmt::ExportNames {
             from: Some(from), span, ..
         }
-        | Stmt::ExportAll { from, span } => Some((from.clone(), *span)),
+        | Stmt::ExportAll { from, span, .. } => Some((from.clone(), *span)),
         _ => None,
     }
 }
@@ -2315,6 +2458,9 @@ impl CommonJsScope<'_> {
                     validate_commonjs_name(base, class.span)?;
                 }
                 for field in &class.fields {
+                    if let ClassFieldKey::Symbol(key) = &field.key {
+                        self.expression(key)?;
+                    }
                     if let Some(value) = &field.init {
                         self.expression(value)?;
                     }

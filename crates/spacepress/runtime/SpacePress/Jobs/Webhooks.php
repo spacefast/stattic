@@ -103,7 +103,7 @@ final class Webhooks {
 		if ( array_key_exists( 'previous', $input ) && null !== $input['previous'] ) {
 			$data['previous'] = $input['previous'];
 		}
-		$body     = Js::jsonStringify(
+		$body    = Js::jsonStringify(
 			array(
 				'id'         => $ctx['jobId'],
 				'event'      => $input['event'],
@@ -112,17 +112,25 @@ final class Webhooks {
 				'data'       => $data,
 			)
 		) ?? '{}';
-		$t        = intdiv( Js::now(), 1000 );
-		$response = Http::post(
-			$url,
-			$body,
-			array(
-				'Content-Type'         => 'application/json',
-				'SpacePress-Event-Id'  => $ctx['jobId'],
-				'SpacePress-Event'     => $input['event'],
-				'SpacePress-Signature' => 't=' . $t . ',v1=' . self::sign( $secret, $t . '.' . $body ),
-			)
+		$t       = intdiv( Js::now(), 1000 );
+		$headers = array(
+			'Content-Type'         => 'application/json',
+			'SpacePress-Event-Id'  => $ctx['jobId'],
+			'SpacePress-Event'     => $input['event'],
+			'SpacePress-Signature' => 't=' . $t . ',v1=' . self::sign( $secret, $t . '.' . $body ),
 		);
+		if ( isset( $hook['bearerToken'] ) ) {
+			if ( 'https' !== strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) ) ) {
+				throw new \RuntimeException( 'webhook bearer authentication requires an HTTPS URL' );
+			}
+			$token = Env::resolve( $hook['bearerToken'] );
+			// RFC 6750 section 2.1: b64token. Reject a missing or invalid binding before delivery.
+			if ( null === $token || 1 !== preg_match( '#^[A-Za-z0-9._~+/-]+=*$#D', $token ) ) {
+				throw new \RuntimeException( 'webhook bearer token is missing or invalid' );
+			}
+			$headers['Authorization'] = 'Bearer ' . $token;
+		}
+		$response = Http::post( $url, $body, $headers );
 		if ( $response['status'] < 200 || $response['status'] > 299 ) {
 			throw new \RuntimeException( "webhook endpoint answered {$response['status']}" );
 		}

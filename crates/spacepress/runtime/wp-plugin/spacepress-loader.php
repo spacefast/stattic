@@ -391,7 +391,24 @@ if ( ! class_exists( Store::class, false ) ) {
 				}
 			}
 			$seed   = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
-			$counts = is_dir( $seed ) ? \SpacePress\Sync\Seed::run( \SpacePress\Wp\Runtime::plugin(), $seed ) : null;
+			$counts = null;
+			if ( is_dir( $seed ) ) {
+				$plugin = \SpacePress\Wp\Runtime::plugin();
+				$run    = new \ReflectionMethod( \SpacePress\Sync\Seed::class, 'run' );
+				if ( $run->getNumberOfParameters() < 5 ) {
+					$counts = \SpacePress\Wp\Migrator::locked(
+						$plugin->connection(),
+						'seed',
+						static function () use ( $plugin, $seed ): array {
+							// An older runtime writes records without updating receipts.
+							delete_option( 'sp_' . $plugin->schema->name() . '_seed_collections' );
+							return \SpacePress\Sync\Seed::run( $plugin, $seed );
+						}
+					);
+				} else {
+					$counts = \SpacePress\Sync\Seed::run( $plugin, $seed, false, null, true, self::$loaded['manifest']['runtime'] );
+				}
+			}
 			$result = array(
 				'migrations' => array_values( $migrations ),
 				'seed'       => $counts,

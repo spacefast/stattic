@@ -7,11 +7,14 @@
 //! - `import hero from "./hero.png"` (or `.svg`, `.woff2`, `.mp4`, `.pdf`, etc.): copied into
 //!   `sp/app/assets/<stem>-<hash>.<ext>`, and evaluates to its immutable URL (with intrinsic image
 //!   dimensions recorded for automatic `width`/`height` on `<img>` and `<Image>`);
-//! - Vite query modifiers: `?url` (explicit URL), `?raw` (UTF-8 string), `?inline` (data URI),
-//!   `?meta` (`{ src, width, height, format }` for images).
+//! - Vite query modifiers: `?url` (explicit URL; copies raw entry bytes for self-contained
+//!   `.js`/`.mjs` scripts without bundling relative imports), `?raw` (UTF-8 string), `?inline`
+//!   (data URI), `?meta` (`{ src, width, height, format }` for images).
 //!
 //! Every emitted file is named `<stem>-<hash>.<ext>` from a SHA-256 of its bytes under `sp/app/assets/`,
 //! so a changed file gets a new URL and an old one never changes (1-year immutable `Cache-Control`).
+
+pub(crate) mod responsive;
 
 use crate::diag::{Diag, Result, Span};
 use indexmap::IndexMap;
@@ -234,6 +237,7 @@ pub fn mime_type(ext: &str) -> &'static str {
         "pdf" => "application/pdf",
         "wasm" => "application/wasm",
         "css" => "text/css",
+        "js" | "mjs" => "text/javascript",
         "txt" => "text/plain",
         "csv" => "text/csv",
         "xml" => "application/xml",
@@ -451,7 +455,6 @@ fn hash(bytes: &[u8]) -> String {
     crate::hex(&Sha256::digest(bytes)[..8])
 }
 
-#[cfg(feature = "cli")]
 pub(crate) fn is_javascript(path: &str) -> bool {
     path.rsplit_once('.')
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("js") || extension.eq_ignore_ascii_case("mjs"))

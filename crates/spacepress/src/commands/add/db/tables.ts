@@ -12,11 +12,11 @@
 // - Removing a field or table from the schema retires it and preserves its stored data.
 // - To rename the export for wp_sp_tasks, set `storageName: "tasks"`. To rename a field while
 //   keeping SQL column old_sql and REST input name oldField, use `.column("old_sql").alias("oldField")`.
-import { boolean, date, ref, table, text } from "spacepress";
+import { f, table } from "spacepress";
 
 export const projects = table({
-  name: text().max(120),
-  archived: boolean().default(false),
+  name: f.text().max(120),
+  archived: f.boolean().default(false),
 }, {
   // Who may do what. A role admits itself and every role above it:
   // subscriber < author < editor < admin. "subscriber" is anyone with an account.
@@ -28,11 +28,11 @@ export const tasks = table({
   // project, and deleting a project deletes its tasks. The field name is also the relation:
   // `first.tasks.list({ with: { project: true } })` reads each task with its project, and
   // `first.projects.list({ with: { tasks: true } })` reads each project with its tasks.
-  // ref() can point at a collection() too: a table row can belong to a post.
-  project: ref(projects).onDelete("cascade"),
-  title: text().max(200),
-  done: boolean().default(false),
-  dueOn: date().optional(),
+  // f.ref() can point at a collection() too: a table row can belong to a post.
+  project: f.ref(projects).onDelete("cascade"),
+  title: f.text().max(200),
+  done: f.boolean().default(false),
+  dueOn: f.date().optional(),
 }, {
   access: {
     read: "subscriber",

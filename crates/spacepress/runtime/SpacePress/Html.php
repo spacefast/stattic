@@ -421,12 +421,20 @@ final class Html {
 			$tail = Js::truthy( $selected ) ? ' selected=""' : '';
 		}
 		if ( 'img' === $tag && is_string( $attributes['src'] ?? null ) && class_exists( Assets::class, false ) ) {
-			$src = $attributes['src'];
-			if ( ! array_key_exists( 'width', $attributes ) && ! array_key_exists( 'height', $attributes ) ) {
-				$meta = Assets::metaForUrl( $src );
-				if ( null !== $meta ) {
+			$src  = $attributes['src'];
+			$meta = Assets::metaForUrl( $src );
+			if ( null !== $meta ) {
+				if ( ! array_key_exists( 'width', $attributes ) && ! array_key_exists( 'height', $attributes ) ) {
 					$attributes['width']  = $meta['width'];
 					$attributes['height'] = $meta['height'];
+				}
+				if ( ! empty( $meta['variants'] ) && ! array_key_exists( 'srcSet', $attributes ) && ! array_key_exists( 'srcset', $attributes ) ) {
+					$candidates = array();
+					foreach ( $meta['variants'] as $width => $file ) {
+						$candidates[] = Assets::url( $file ) . ' ' . $width . 'w';
+					}
+					$candidates[]         = $src . ' ' . $meta['width'] . 'w';
+					$attributes['srcSet'] = implode( ', ', $candidates );
 				}
 			}
 			$fp = $attributes['fetchPriority'] ?? $attributes['fetchpriority'] ?? null;

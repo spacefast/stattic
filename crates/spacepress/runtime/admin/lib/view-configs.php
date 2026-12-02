@@ -29,6 +29,7 @@ add_filter(
 				'mediaField' => 'avatar',
 				'titleField' => 'username',
 				'fields'     => array(
+					'account',
 					'email',
 					'roles',
 					'posts',
@@ -94,6 +95,7 @@ add_filter(
 						'label'    => __( 'User details', 'spacepress-admin' ),
 						'children' => array(
 							'avatar',
+							'account',
 							'username',
 							array(
 								'id'       => 'user_names',
@@ -120,65 +122,94 @@ add_filter(
 					),
 				),
 			),
-			'actions'         => array( 'quick_edit', 'full_edit', 'delete', 'update_role' ),
-			'tabs'            => array(
+			'actions'         => array( 'quick_edit', 'full_edit', 'delete', 'update_role', 'account' ),
+			// App users and Space members share wp_users; the first tabs keep them apart.
+			'tabs'            => array_merge(
 				array(
-					'slug'    => 'all',
-					'label'   => __( 'All', 'spacepress-admin' ),
-					'filters' => array(),
-				),
-				array(
-					'slug'    => 'administrator',
-					'label'   => __( 'Administrator', 'spacepress-admin' ),
-					'filters' => array(
-						array(
-							'field'    => 'roles',
-							'operator' => 'is',
-							'value'    => 'administrator',
-						),
+					array(
+						'slug'    => 'all',
+						'label'   => __( 'All', 'spacepress-admin' ),
+						'filters' => array(),
 					),
 				),
-				array(
-					'slug'    => 'editor',
-					'label'   => __( 'Editor', 'spacepress-admin' ),
-					'filters' => array(
-						array(
-							'field'    => 'roles',
-							'operator' => 'is',
-							'value'    => 'editor',
+				sp_admin_has_members() ? array(
+					array(
+						'slug'    => 'app',
+						'label'   => __( 'App users', 'spacepress-admin' ),
+						'filters' => array(
+							array(
+								'field'    => 'account',
+								'operator' => 'is',
+								'value'    => 'app',
+							),
 						),
 					),
-				),
-				array(
-					'slug'    => 'author',
-					'label'   => __( 'Author', 'spacepress-admin' ),
-					'filters' => array(
-						array(
-							'field'    => 'roles',
-							'operator' => 'is',
-							'value'    => 'author',
+					array(
+						'slug'    => 'members',
+						'label'   => __( 'Space members', 'spacepress-admin' ),
+						'filters' => array(
+							array(
+								'field'    => 'account',
+								'operator' => 'is',
+								'value'    => 'member',
+							),
 						),
 					),
-				),
+				) : array(),
 				array(
-					'slug'    => 'contributor',
-					'label'   => __( 'Contributor', 'spacepress-admin' ),
-					'filters' => array(
-						array(
-							'field'    => 'roles',
-							'operator' => 'is',
-							'value'    => 'contributor',
+					array(
+						'slug'    => 'administrator',
+						'label'   => __( 'Administrator', 'spacepress-admin' ),
+						'filters' => array(
+							array(
+								'field'    => 'roles',
+								'operator' => 'is',
+								'value'    => 'administrator',
+							),
 						),
 					),
-				),
-				array(
-					'slug'    => 'subscriber',
-					'label'   => __( 'Subscriber', 'spacepress-admin' ),
-					'filters' => array(
-						array(
-							'field'    => 'roles',
-							'operator' => 'is',
-							'value'    => 'subscriber',
+					array(
+						'slug'    => 'editor',
+						'label'   => __( 'Editor', 'spacepress-admin' ),
+						'filters' => array(
+							array(
+								'field'    => 'roles',
+								'operator' => 'is',
+								'value'    => 'editor',
+							),
+						),
+					),
+					array(
+						'slug'    => 'author',
+						'label'   => __( 'Author', 'spacepress-admin' ),
+						'filters' => array(
+							array(
+								'field'    => 'roles',
+								'operator' => 'is',
+								'value'    => 'author',
+							),
+						),
+					),
+					array(
+						'slug'    => 'contributor',
+						'label'   => __( 'Contributor', 'spacepress-admin' ),
+						'filters' => array(
+							array(
+								'field'    => 'roles',
+								'operator' => 'is',
+								'value'    => 'contributor',
+							),
+						),
+					),
+					array(
+						'slug'    => 'subscriber',
+						'label'   => __( 'Subscriber', 'spacepress-admin' ),
+						'filters' => array(
+							array(
+								'field'    => 'roles',
+								'operator' => 'is',
+								'value'    => 'subscriber',
+							),
 						),
 					),
 				),

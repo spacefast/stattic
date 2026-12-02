@@ -32,6 +32,7 @@ final class Access {
 
 	public static function clearCache(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		self::$cache = array();
+		Seam::clear_cache();
 	}
 
 	/** @return array{read: array, create: array, update: array, delete: array, restore: array, purge: array} */

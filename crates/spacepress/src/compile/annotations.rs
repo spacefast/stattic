@@ -151,7 +151,14 @@ impl Compiler<'_, '_> {
                 if let Some(imported) = self.sp_type_import(module, name).as_deref().filter(|imported| {
                     matches!(
                         *imported,
-                        "User" | "Role" | "HookCtx" | "AccessCtx" | "ValidateCtx" | "RouteRequest" | "RouteResponse"
+                        "User"
+                            | "Role"
+                            | "HookCtx"
+                            | "AccessCtx"
+                            | "ValidateCtx"
+                            | "RouteRequest"
+                            | "RouteResponse"
+                            | "MoneyFormat"
                     )
                 }) {
                     let data = match args.as_slice() {
@@ -168,6 +175,7 @@ impl Compiler<'_, '_> {
                         "HookCtx" => Some(types::hook_ctx_with(data.unwrap_or_else(any_data))),
                         "AccessCtx" => Some(types::access_ctx(data.unwrap_or_else(any_data))),
                         "ValidateCtx" if data.is_none() => Some(types::data_ctx(any_data())),
+                        "MoneyFormat" if data.is_none() => Some(types::money_format()),
                         "RouteRequest" if data.is_none() => Some(types::route_request()),
                         "RouteResponse" if data.is_none() => Some(types::route_response()),
                         _ => None,
@@ -235,9 +243,9 @@ impl Compiler<'_, '_> {
                                 }
                             }
                         }
-                        // `"spacepress/content"`'s types, so a component can take the tree `nav()` returns.
+                        // `"spacepress/app"`'s content types (`NavItem`, `PagerLink`, `Heading`, `ApiReference`, ...).
                         if let Stmt::Import { source, specs, .. } = stmt
-                            && source == crate::loader::CONTENT_MODULE
+                            && source == crate::loader::APP_MODULE
                         {
                             for spec in specs {
                                 if spec.local == *name
@@ -249,7 +257,9 @@ impl Compiler<'_, '_> {
                             }
                         }
                         if let Stmt::Import { source, specs, .. } = stmt
-                            && (source == crate::loader::SP_MODULE || source == crate::loader::SERVER_MODULE)
+                            && (source == crate::loader::SP_MODULE
+                                || source == crate::loader::SERVER_MODULE
+                                || source == crate::loader::WORDPRESS_MODULE)
                         {
                             for spec in specs {
                                 if spec.local == *name
@@ -258,6 +268,18 @@ impl Compiler<'_, '_> {
                                     match imported.as_str() {
                                         "FieldAccessCtx" => return Ok(types::field_access_ctx()),
                                         "JobCtx" => return Ok(types::job_ctx()),
+                                        "QueryCtx" => return Ok(types::query_ctx()),
+                                        "MutationCtx" => return Ok(types::mutation_ctx()),
+                                        "RouteCtx" => return Ok(types::route_ctx()),
+                                        "WpCtx" => return Ok(types::wp_ctx()),
+                                        "Db" => return Ok(Ty::Db(types::DbCap::Full)),
+                                        "ReadOnlyDb" => return Ok(Ty::Db(types::DbCap::ReadOnly)),
+                                        "SystemDb" => return Ok(Ty::Db(types::DbCap::System)),
+                                        "SystemReadOnlyDb" => return Ok(Ty::Db(types::DbCap::SystemReadOnly)),
+                                        "Mail" => return Ok(Ty::Mail),
+                                        "Connectors" => return Ok(Ty::Connectors),
+                                        "Once" => return Ok(Ty::Once),
+                                        "Files" => return Ok(Ty::Files),
                                         _ => {}
                                     }
                                 }
@@ -302,6 +324,8 @@ impl Compiler<'_, '_> {
                     ("AbortSignal", []) => Ty::AbortSignal,
                     ("URL", []) => Ty::Url,
                     ("URLSearchParams", []) => Ty::UrlParams,
+                    ("Response", []) => Ty::Host(types::HostTy::Response),
+                    ("Headers", []) => Ty::Host(types::HostTy::Headers),
                     // Bytes are checked JavaScript values in typed code (compile/host.rs).
                     ("Buffer" | "Uint8Array" | "ArrayBuffer" | "TextEncoder" | "TextDecoder", []) => Ty::Dynamic,
                     // The built-in subclasses are the same runtime value as `Error`; `name` tells them apart.

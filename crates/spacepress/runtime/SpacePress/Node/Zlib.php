@@ -37,7 +37,7 @@ final class Zlib {
 		);
 		foreach ( array( 'gzip', 'gunzip', 'deflate', 'inflate', 'deflateRaw', 'inflateRaw', 'unzip' ) as $mode ) {
 			$exports[ $mode . 'Sync' ] = static fn ( mixed $input = JsUndefined::Value, mixed $options = JsUndefined::Value ): JsTypedArray
-				=> self::run( $mode, self::options( $mode, $options ), Buffer::bytes( $input, 'buffer' ) );
+				=> Buffer::wrap( self::run( $mode, self::options( $mode, $options ), Buffer::bytes( $input, 'buffer' ) ) );
 			$exports[ $mode ]          = static fn ( mixed $input = JsUndefined::Value, mixed $options = JsUndefined::Value, mixed $callback = JsUndefined::Value ): JsUndefined
 				=> self::callback( $mode, $input, $options, $callback );
 		}
@@ -57,7 +57,7 @@ final class Zlib {
 		JsJobs::enqueue(
 			static function () use ( $mode, $bytes, $config, $callback ): void {
 				try {
-					$result = self::run( $mode, $config, $bytes );
+					$result = Buffer::wrap( self::run( $mode, $config, $bytes ) );
 				} catch ( JsError $error ) {
 					$callback( Js::thrownValue( $error ) );
 					return;
@@ -106,7 +106,12 @@ final class Zlib {
 		return (int) $value;
 	}
 
-	private static function run( string $mode, array $options, string $bytes ): JsTypedArray {
+	/** Bun-style compression takes default options, returns a plain Uint8Array, and reads one gzip member. */
+	public static function single_stream( string $mode, string $bytes ): JsTypedArray {
+		return JsTypedArray::fromBytes( self::run( $mode, self::options( $mode, JsUndefined::Value ), $bytes, false ) );
+	}
+
+	private static function run( string $mode, array $options, string $bytes, bool $multiple_members = true ): string {
 		if ( ! \extension_loaded( 'zlib' ) ) {
 			throw JsError::node( 'node:zlib requires the PHP zlib extension', 'Error', 'Z_STREAM_ERROR' );
 		}
@@ -118,10 +123,9 @@ final class Zlib {
 		};
 		$limit = $options['limit'];
 		unset( $options['limit'] );
-		$result = \in_array( $mode, array( 'gzip', 'deflate', 'deflateRaw' ), true )
+		return \in_array( $mode, array( 'gzip', 'deflate', 'deflateRaw' ), true )
 			? self::deflate( $bytes, $format, $options, $limit )
-			: self::inflate( $bytes, $format, $options['window'], $limit );
-		return Buffer::wrap( $result );
+			: self::inflate( $bytes, $format, $options['window'], $limit, $multiple_members );
 	}
 
 	private static function deflate( string $bytes, int $format, array $options, int $limit ): string {
@@ -149,7 +153,7 @@ final class Zlib {
 		return $result;
 	}
 
-	private static function inflate( string $bytes, int $format, int $window, int $limit ): string {
+	private static function inflate( string $bytes, int $format, int $window, int $limit, bool $multiple_members ): string {
 		$result  = '';
 		$offset  = 0;
 		$length  = \strlen( $bytes );
@@ -171,7 +175,7 @@ final class Zlib {
 			$offset += $read;
 			if ( ZLIB_STREAM_END === $status ) {
 				// gzip accepts multiple members and ignores anything after a zero byte.
-				if ( ZLIB_ENCODING_GZIP !== $format || $offset >= $length || "\0" === $bytes[ $offset ] ) {
+				if ( ! $multiple_members || ZLIB_ENCODING_GZIP !== $format || $offset >= $length || "\0" === $bytes[ $offset ] ) {
 					return $result;
 				}
 				$context = self::inflate_context( $format, $window );

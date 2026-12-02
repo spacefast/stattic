@@ -12,7 +12,9 @@ pub(crate) fn prepare_styles(project: &Path) -> Result<Option<File>> {
     if !project.join(crate::layout::CONFIG).is_file() {
         return Ok(None);
     }
-    if !crate::loader::frontend_enabled(&crate::loader::Disk, project)? {
+    let disk = crate::loader::Disk;
+    let root = crate::project_root::ProjectRoot::new(&disk, project).map_err(|e| error(e.to_string()))?;
+    if !crate::loader::frontend_enabled(&root.scoped(&disk), project)? {
         return Ok(None);
     }
     let guard = (|| -> std::io::Result<File> {

@@ -1,6 +1,6 @@
 {
   "files": {
-    "typedpress.config.ts": "import { collection, defineConfig, text, richText, slug } from \"typedpress\";\n                    const pattern = \"tp/content/posts/*.md\";\n                    export const posts = collection({ title: text(), slug: slug({ source: \"title\" }), body: richText().optional() }, { title: \"title\", content: \"body\", uid: true, sync: pattern });\n                    export { ping } from \"./tp/index\"; export default defineConfig({ name: \"hosted\", admin: false });",
+    "typedpress.config.ts": "import { collection, defineConfig, f } from \"typedpress\";\n                    const pattern = \"tp/content/posts/*.md\";\n                    export const posts = collection({ title: f.text(), slug: f.slug({ source: \"title\" }), body: f.richText().optional() }, { title: \"title\", content: \"body\", uid: true, sync: pattern });\n                    export { ping } from \"./tp/index\"; export default defineConfig({ name: \"hosted\", admin: false });",
     "tp/content/posts/hello.md": "---\ntitle: Hello\nslug: hello\n---\nFirst post.\n",
     "tp/_generated/frontend-styles.json": "{\"styles\":{\"tp/app/site.css\":\"/typedpress-styles/assets/site.css\"}}",
     "tp/app/page.tsx": "import \"./site.css\"; import \"./local.css\"; export default function Home() { return <h1>Legacy SpacePress page</h1>; }",

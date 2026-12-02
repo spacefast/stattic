@@ -1506,6 +1506,7 @@ fn find_compromised_in_html_tokens(html: &str) -> Option<(usize, String)> {
             }
             html5gum::Token::Comment(_)
             | html5gum::Token::Doctype(_)
+            | html5gum::Token::ProcessingInstruction(_)
             | html5gum::Token::Error(_) => {}
         }
     }

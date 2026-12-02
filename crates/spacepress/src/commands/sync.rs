@@ -8,21 +8,27 @@
 //! ```
 //!
 //! Without `--site`, the project's running dev site. The credential is the one `spacepress login`
-//! stored for the site, or `SP_APP_PASSWORD` / `SP_TOKEN` in the environment (`remote::sign_in`).
+//! stored for the site, or `SP_APP_PASSWORD` / `SP_TOKEN` in the environment (`remote::sign_in`); the
+//! dev site needs neither: an administrator's application password is minted for it (`dev::credential`).
+//!
+//! `--adopt` only records a base where a file and its record already agree (`spacepress dev` runs it
+//! once the site is up, so seeded records start out agreed on); it changes no file and nothing on the site.
 //!
 //! `--pr` runs on a fresh worktree of the default branch and opens or updates one pull request with
 //! the result (see `sync::pr`); it needs `GITHUB_TOKEN`.
 //!
-//! Exit codes: 0 ok, 1 failed, 2 changes pending or conflicts (`--check`), 3 usage, 4 auth.
+//! Exit status is 0 for success, 1 for sync errors, 2 for pending changes or conflicts under
+//! `--check`, 3 for usage or setup errors, 4 for authentication failures, and 5 for unresolved
+//! conflicts after applying a local sync (`--pr` reports them in its pull request and exits 0).
 
 use crate::sync::apply::{self, Options};
-use crate::sync::client::Client;
+use crate::sync::client::{Client, Credential};
 use crate::sync::{Report, git, pr};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: spacepress sync [status | resolve <uid>] [dir] [--site <url>] [--only c1,c2] [--check] [--no-commit] [--json]\n       spacepress sync --pr [dir] [--site <url>] [--repo owner/name] [--base branch] [--json]";
+const USAGE: &str = "usage: spacepress sync [status | resolve <uid>] [dir] [--site <url>] [--only c1,c2] [--check] [--adopt] [--no-commit] [--json]\n       spacepress sync --pr [dir] [--site <url>] [--repo owner/name] [--base branch] [--json]";
 
 struct Flags {
     mode: Mode,
@@ -30,6 +36,7 @@ struct Flags {
     site: Option<String>,
     only: Option<Vec<String>>,
     check: bool,
+    adopt: bool,
     commit: bool,
     json: bool,
     pr: bool,
@@ -50,6 +57,7 @@ fn parse(args: &[String]) -> Result<Flags, String> {
         site: None,
         only: None,
         check: false,
+        adopt: false,
         commit: true,
         json: false,
         pr: false,
@@ -72,6 +80,7 @@ fn parse(args: &[String]) -> Result<Flags, String> {
                 )
             }
             "--check" => flags.check = true,
+            "--adopt" => flags.adopt = true,
             "--no-commit" => flags.commit = false,
             "--json" => flags.json = true,
             "--pr" => flags.pr = true,
@@ -112,6 +121,9 @@ fn parse(args: &[String]) -> Result<Flags, String> {
         // drop out of it.
         return Err("--pr syncs every kind; it takes no --only".into());
     }
+    if flags.adopt && (flags.check || flags.pr || !matches!(flags.mode, Mode::Sync)) {
+        return Err("--adopt only records agreed bases; it takes no --check, --pr, status or resolve".into());
+    }
     if !flags.pr && (flags.repo.is_some() || flags.base.is_some()) {
         return Err("--repo and --base go with --pr".into());
     }
@@ -136,21 +148,58 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         },
     };
-    let credential = match super::remote::require(&site) {
-        Ok(signed) => signed.credential,
+    let project = flags.project.canonicalize().unwrap_or(flags.project.clone());
+    // The project's own dev site needs no `spacepress login`: one is minted for it on first use.
+    let dev_site = flags.site.is_none();
+    if dev_site && let Err(e) = super::dev::secure(&site) {
+        eprintln!("{e}");
+        return ExitCode::from(3);
+    }
+    // Only a missing credential falls back to minting; a misconfigured one (both env vars set) is reported.
+    let stored = match super::remote::sign_in(&site) {
+        Ok(Some(signed)) => Some(signed.credential),
+        Ok(None) if dev_site => None,
+        Ok(None) => {
+            let e = super::remote::require(&site).err().unwrap_or_default();
+            eprintln!("{e}\n{USAGE}\n{}", super::remote::SIGN_IN);
+            return ExitCode::from(3);
+        }
         Err(e) => {
             eprintln!("{e}\n{USAGE}\n{}", super::remote::SIGN_IN);
             return ExitCode::from(3);
         }
     };
-    let project = flags.project.canonicalize().unwrap_or(flags.project.clone());
-    let client = match Client::new(&site, credential) {
+    let minted = stored.is_none();
+    let connect = |fresh: bool| -> Result<Client, String> {
+        let credential = match &stored {
+            Some(credential) => credential.clone(),
+            None => Credential::AppPassword(super::dev::credential(&project, &site, fresh)?),
+        };
+        Client::new(&site, credential)
+    };
+    let mut client = match connect(false) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(3);
         }
     };
+    // A minted password outlives a dev site that was deleted and created again: mint a new one once.
+    // An anonymous answer is a refused credential too.
+    if minted
+        && match client.get("/me") {
+            Err(p) => matches!(p.status, 401 | 403),
+            Ok(me) => me.is_null(),
+        }
+    {
+        client = match connect(true) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(3);
+            }
+        };
+    }
     // Fail on credentials before touching any file; an anonymous answer from /me is a wrong credential.
     match client.get("/me") {
         Err(p) if matches!(p.status, 401 | 403) => {
@@ -167,6 +216,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let options = Options {
         only: flags.only.clone(),
         check,
+        adopt: flags.adopt,
     };
     let mut pr = None;
     let (mut report, result) = if flags.pr {
@@ -200,7 +250,7 @@ pub fn run(args: &[String]) -> ExitCode {
         (report, result)
     };
     let mut commit = None;
-    if result.is_ok() && !check && flags.commit && !flags.pr && !report.written.is_empty() {
+    if result.is_ok() && !check && !flags.adopt && flags.commit && !flags.pr && !report.written.is_empty() {
         let paths = report.written.clone();
         let message = format!(
             "spacepress sync: {} applied, {} conflicts",
@@ -221,6 +271,8 @@ pub fn run(args: &[String]) -> ExitCode {
         {
             2
         }
+        // `--pr` delivers conflicts as drafts in its pull request, so a scheduled run stays green.
+        (_, false) if !flags.pr && !report.conflicts.is_empty() => 5,
         _ => 0,
     };
     if flags.json {

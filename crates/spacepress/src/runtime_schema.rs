@@ -99,8 +99,8 @@ pub fn declare(program: &Program, ev: &mut Evaluator<'_>, config: &Value) -> Res
         return Ok(None);
     }
     let text = program
-        .fs
-        .read_to_string(&path)
+        .project
+        .read_to_string(&*program.fs, &path)
         .map_err(|e| Diag::new(Span::NONE, format!("can't read {LOCK}: {e}")).code(Code::Import))?;
     let lock: Json = serde_json::from_str(&text)
         .map_err(|e| Diag::new(Span::NONE, format!("{LOCK} isn't valid JSON: {e}")).code(Code::Schema))?;
@@ -1384,9 +1384,9 @@ mod tests {
     fn a_lock_field_named_like_a_relation_of_its_kind_is_refused() {
         let project = PathBuf::from("/rtschema");
         // `ref(articles)` on a table gives `articles` the reverse relation `votes`.
-        let schema = "import { collection, table, text, ref } from \"spacepress\";\n\
-            export const articles = collection({ title: text() });\n\
-            export const votes = table({ article: ref(articles) });\n";
+        let schema = "import { collection, f, table } from \"spacepress\";\n\
+            export const articles = collection({ title: f.text() });\n\
+            export const votes = table({ article: f.ref(articles) });\n";
         let config = "import { defineConfig } from \"spacepress\";\n\
             export default defineConfig({ name: \"rtschema\", runtimeSchema: true });\n";
         let lock = lock_of("articles", "votes", &serde_json::json!({ "type": "text" }));

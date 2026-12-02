@@ -93,13 +93,17 @@ fn paging_parameters() -> Value {
     })
 }
 
-/// `{ data: rows, cursor }`: one page of a list.
+/// A page of rows with a continuation cursor and an optional permission-filtered total.
 fn page(row: Value) -> Value {
     json!({
         "description": "One page of rows.",
         "content": { "application/json": { "schema": {
             "type": "object",
-            "properties": { "data": { "type": "array", "items": row }, "cursor": { "type": ["string", "null"] } },
+            "properties": {
+                "data": { "type": "array", "items": row },
+                "cursor": { "type": ["string", "null"] },
+                "total": { "type": "integer", "minimum": 0, "description": "Visible rows matching the query before pagination, when the controller supplies this count." }
+            },
             "required": ["data", "cursor"],
         } } },
     })
@@ -1532,7 +1536,7 @@ impl Builder<'_> {
             self.define(
                 "MenuItem",
                 json!({ "type": "object", "properties": {
-                "label": text(), "url": text(),
+                "label": text(), "url": text(), "id": integer(), "titleAttr": text(), "cssClasses": text(), "target": text(),
                 "item": { "type": ["object", "null"], "properties": { "kind": { "type": "string" }, "id": integer() } },
                 "children": { "type": "array", "items": self.own_ref("MenuItem") },
             } }),
@@ -1540,8 +1544,13 @@ impl Builder<'_> {
             self.define(
                 "Menu",
                 json!({ "type": "object", "properties": {
-                "location": { "type": "string" }, "items": { "type": "array", "items": self.own_ref("MenuItem") },
+                "location": { "type": "string" }, "id": integer(), "label": text(), "items": { "type": "array", "items": self.own_ref("MenuItem") },
             }, "required": ["location", "items"] }),
+            );
+            let details = query(
+                "details",
+                "Include WordPress menu and item IDs and link attributes.",
+                json!({ "type": "string", "enum": ["1"] }),
             );
             let anyone = Access::anyone();
             if !global("menus") {
@@ -1555,6 +1564,7 @@ impl Builder<'_> {
                         "The menu in each theme location, as a tree.",
                     )
                     .rule(&anyone)
+                    .params([details.clone()])
                     .ok(
                         200,
                         envelope("The menus.", json!({ "type": "array", "items": self.own_ref("Menu") })),
@@ -1571,11 +1581,14 @@ impl Builder<'_> {
                     "The menu in one theme location.",
                 )
                 .rule(&anyone)
-                .params([path_param(
-                    "location",
-                    "The theme location, for example `primary`.",
-                    json!({ "type": "string" }),
-                )])
+                .params([
+                    path_param(
+                        "location",
+                        "The theme location, for example `primary`.",
+                        json!({ "type": "string" }),
+                    ),
+                    details,
+                ])
                 .ok(200, envelope("The menu.", self.own_ref("Menu")))
                 .errors(&[404]),
             );
@@ -2033,9 +2046,9 @@ mod tests {
     #[test]
     fn names_shared_with_wordpress_kinds_leave_no_dangling_reference() {
         let doc = document(
-            "import { collection, global, text } from \"spacepress\";\n\
-             export const categories = collection({ title: text() }, { title: \"title\" });\n\
-             export const posts = global({ motto: text().default(\"x\") });\n",
+            "import { collection, f, global } from \"spacepress\";\n\
+             export const categories = collection({ title: f.text() }, { title: \"title\" });\n\
+             export const posts = global({ motto: f.text().default(\"x\") });\n",
         );
         assert_eq!(dangling(&doc), Vec::<String>::new());
         assert_eq!(doc["paths"]["/tags"]["get"]["operationId"], "tags.list");

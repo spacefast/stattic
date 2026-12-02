@@ -45,8 +45,27 @@ pub(crate) fn package(
         manifest.insert(path.clone(), crate::hex(&Sha256::digest(bytes)[..6]));
     }
 
-    let schema_php = crate::schema_php::render(&built.schema);
-    let files = build_files(built, &built.schema, &schema_php, migrations, public, &manifest);
+    let mut variants = crate::assets::responsive::Variants::new();
+    for (file, meta) in &built.schema.assets_meta {
+        if let Some(bytes) = built.schema.assets.get(file)
+            && let Some(images) = crate::assets::responsive::generate(file, bytes, meta)
+        {
+            variants.insert(file.clone(), images);
+        }
+    }
+    let schema_php = crate::schema_php::render_with_variants(&built.schema, &variants);
+    let mut files = build_files(built, &built.schema, &schema_php, migrations, public, &manifest);
+    for image in variants.into_values().flatten() {
+        files.push((
+            format!(
+                "spacepress-app-{}/{}/{}",
+                built.schema.name,
+                crate::assets::DIR,
+                image.file
+            ),
+            image.bytes,
+        ));
+    }
     (schema_php, files)
 }
 
@@ -101,6 +120,26 @@ fn build_files(
             (serde_json::to_string_pretty(theme).expect("JSON") + "\n").into_bytes(),
         ));
     }
+    // `defineConfig({ style })`: its theme.json with the project's file merged over it, the semantic
+    // variables and dark variant the runtime inlines on the site and in the editor canvas, and the
+    // build-time token sheet a host loads for its own UI.
+    if let Some(style) = &schema.style {
+        let layer = crate::theme::combine(Some(crate::theme::theme_json(style)), built.theme.clone())
+            .expect("a generated layer");
+        let light = crate::theme::site_palette(style, built.theme.as_ref());
+        files.push((
+            at(crate::theme::PRESET_SHIPPED),
+            (serde_json::to_string_pretty(&layer).expect("JSON") + "\n").into_bytes(),
+        ));
+        files.push((
+            at(crate::theme::RUNTIME_SHIPPED),
+            crate::theme::runtime_css(style, &light).into_bytes(),
+        ));
+        files.push((
+            at(crate::theme::HOST_SHIPPED),
+            crate::theme::host_css(style, &light).into_bytes(),
+        ));
+    }
     // Each `page.md`'s Markdown, which the site stores as a WordPress Page on its first request.
     if let Some(bodies) = crate::content_page::bodies_php(schema) {
         files.push((at("sp/app/content.php"), bodies.into_bytes()));
@@ -122,6 +161,9 @@ fn build_files(
     }
     // Compiled `"use client"` stores, which the page loads as script modules (generator B).
     for island in schema.islands.values() {
+        if let Some((file, source)) = &island.entry {
+            files.push((at(&format!("sp/app/client/{file}")), source.as_bytes().to_vec()));
+        }
         files.push((
             at(&format!("sp/app/client/{}", island.file)),
             island.shipped.as_bytes().to_vec(),

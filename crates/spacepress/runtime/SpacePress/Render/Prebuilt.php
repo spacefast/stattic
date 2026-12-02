@@ -370,7 +370,7 @@ final class Prebuilt {
 				continue;
 			}
 			$callable = '\\SpacePressApp\\' . $fn;
-			$list     = Seam::asViewer( $anonymous, static fn () => Seam::toPhp( \SpacePress\JsJobs::await( $callable() ) ) );
+			$list     = Seam::asViewer( $anonymous, static fn () => Seam::toPhp( \SpacePress\JsJobs::await( $callable( new \SpacePress\JsObject() ) ) ) );
 			foreach ( is_array( $list ) ? $list : array() as $i => $params ) {
 				$urls[] = array(
 					'path'  => self::fill( $pattern, is_array( $params ) ? $params : array(), (string) $route['page'], $i ),
@@ -565,12 +565,15 @@ final class Prebuilt {
 	/**
 	 * plugins_loaded: answer a GET or HEAD for a prebuilt path from its file, before WordPress parses
 	 * the request. Anything that could make the answer differ falls through to the router: a query
-	 * string, a signed-in, preview or comment-author cookie, `Accept: text/markdown` (the Markdown
+	 * string other than tracking tags, a signed-in, preview or comment-author cookie, `Accept: text/markdown` (the Markdown
 	 * negotiation's, rendering.md §5), another spelling of the path (`/about` for `/about/`), a missing file or one past
 	 * MAX_AGE, and a site that hides itself from the public.
 	 */
 	public static function serve(): void {
-		if ( ! in_array( $_SERVER['REQUEST_METHOD'] ?? 'GET', array( 'GET', 'HEAD' ), true ) || '' !== (string) ( $_SERVER['QUERY_STRING'] ?? '' ) || is_admin() ) {
+		// A prebuilt page declares no parameters: a query string of tracking tags alone
+		// (Cache::untracked) is the untagged page.
+		$request = Cache::untracked( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), array() );
+		if ( ! in_array( $_SERVER['REQUEST_METHOD'] ?? 'GET', array( 'GET', 'HEAD' ), true ) || str_contains( $request, '?' ) || is_admin() ) {
 			return;
 		}
 		// `Accept: text/markdown` on an HTML URL is the Markdown negotiation's (MarkdownTwins::negotiate,
@@ -578,7 +581,6 @@ final class Prebuilt {
 		if ( str_contains( strtolower( (string) ( $_SERVER['HTTP_ACCEPT'] ?? '' ) ), 'text/markdown' ) ) {
 			return;
 		}
-		$request = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 		if ( Cache::viewerCookie() || ! Cache::shareable( $request, array() ) ) {
 			return;
 		}

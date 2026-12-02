@@ -2,7 +2,7 @@
 // contain. Every action runs under Node and as compiled PHP; the JSON results must be
 // byte-identical.
 import { defineConfig, mutation } from "spacepress";
-import { fastpath, hoistedVar, named, recursiveLocal, selfBound, selfBoundReassigned, selfBoundSuspending } from "./function-expressions-helpers.mjs";
+import { bindMethods, fastpath, hoistedVar, named, recursiveLocal, selfBound, selfBoundReassigned, selfBoundSuspending } from "./function-expressions-helpers.mjs";
 
 const run = (handler: () => unknown) => mutation({}, handler);
 
@@ -39,6 +39,8 @@ export const functionRecursiveLocal = run(() => recursiveLocal());
 export const functionTyped = run(() => typedRecursion());
 
 export const functionHoistedVar = run(() => hoistedVar());
+
+export const functionBindMethods = run(() => bindMethods());
 
 export const functionSelfBound = run(() => selfBound());
 

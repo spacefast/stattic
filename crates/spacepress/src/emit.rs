@@ -1,5 +1,5 @@
 use crate::app_plugin::{readme, substitute};
-use crate::{pipeline::Built, platform, runtime_files};
+use crate::{loader::Disk, pipeline::Built, platform, project_root::ProjectRoot, runtime_files};
 use std::path::Path;
 
 /// Writes `content` to `path` unless the file already holds exactly those bytes, so an unchanged
@@ -28,41 +28,26 @@ pub(crate) fn write(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<b
     Ok(true)
 }
 
-/// Every file under `root`, by `/`-separated path below it, sorted.
-fn read_tree(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> std::io::Result<()> {
-        let mut entries = std::fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                walk(root, &path, out)?;
-            } else {
-                let rel = path
-                    .strip_prefix(root)
-                    .expect("under root")
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                out.push((rel, std::fs::read(&path)?));
-            }
-        }
-        Ok(())
-    }
-    let mut out = Vec::new();
-    walk(root, root, &mut out)?;
-    Ok(out)
+/// Every file under `dir`, by `/`-separated path below it, sorted, read inside `project`.
+fn read_tree(project: &ProjectRoot, dir: &Path) -> std::io::Result<Files> {
+    project
+        .files(&Disk, dir)?
+        .into_iter()
+        .map(|(rel, path)| Ok((rel, project.read(&Disk, &path)?)))
+        .collect()
 }
 
-/// The ledger's migration folders (`<id>/migration.sql` and `<id>/ops.json`), by relative path.
-fn read_migrations(dir: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
+/// The ledger's migration folders (`<id>/migration.sql` and `<id>/ops.json`), by relative path,
+/// read inside `bound`.
+fn read_migrations(bound: &Path, dir: &Path) -> std::io::Result<Files> {
     let mut out = Vec::new();
     if dir.is_dir() {
-        let mut entries = std::fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let path = entry.path();
+        let project = ProjectRoot::new(&Disk, bound)?;
+        let mut entries = project.read_dir(&Disk, dir)?;
+        entries.sort();
+        for path in entries {
             if path.is_dir() {
-                let id = entry.file_name().to_string_lossy().into_owned();
+                let id = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 if !crate::migrate::is_migration_id(&id) {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
@@ -77,7 +62,7 @@ fn read_migrations(dir: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
                             format!("{}: incomplete migration folder (missing {file})", path.display()),
                         ));
                     }
-                    out.push((format!("{id}/{file}"), std::fs::read(&f)?));
+                    out.push((format!("{id}/{file}"), project.read(&Disk, &f)?));
                 }
             }
         }
@@ -235,8 +220,14 @@ pub(crate) type Files = Vec<(String, Vec<u8>)>;
 /// The app plugin's files (path below the plugins directory, bytes), and the `schema.php` they
 /// were made with.
 pub(crate) fn app_files(project: &Path, migrations: &Path, built: &Built) -> std::io::Result<(String, Files)> {
+    // A host compiles into a ledger it wrote itself, outside the source tree: that folder is its bound.
+    let bound = if migrations.starts_with(project) {
+        project
+    } else {
+        migrations
+    };
     let (schema_php, mut files) =
-        crate::app_plugin::package(built, read_migrations(migrations)?, public_files(project)?);
+        crate::app_plugin::package(built, read_migrations(bound, migrations)?, public_files(project)?);
     if built.schema.ships_seed() {
         let seeds = crate::bundle::seed_records(&crate::loader::Disk, project, &built.schema, true)
             .map_err(|e| std::io::Error::other(e.message))?;
@@ -261,14 +252,21 @@ pub(crate) fn app_files(project: &Path, migrations: &Path, built: &Built) -> std
     Ok((schema_php, files))
 }
 
-/// The public files carried in the app plugin, with paths relative to `public/`.
+/// The public files carried in the app plugin, with paths relative to `public/`: the project's
+/// `public/`, and for a folder of Markdown files the static files its pages link to.
 pub(crate) fn public_files(project: &Path) -> std::io::Result<Files> {
     let public = project.join("public");
-    if public.is_dir() {
-        read_tree(&public)
+    let mut files = if public.is_dir() {
+        read_tree(&ProjectRoot::new(&Disk, project)?, &public)?
     } else {
-        Ok(Vec::new())
+        Vec::new()
+    };
+    for (rel, bytes) in crate::markdown_site::public_files(project)? {
+        if !files.iter().any(|(have, _)| *have == rel) {
+            files.push((rel, bytes));
+        }
     }
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -320,5 +318,57 @@ mod tests {
         assert!(write(&staged, "new").unwrap());
         assert_eq!(std::fs::read_to_string(&staged).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(&published).unwrap(), "old");
+    }
+
+    /// `public/` ships what is inside the project: a file or folder linked from elsewhere fails the
+    /// build by name, and a link to another place in the project ships that file.
+    #[cfg(unix)]
+    #[test]
+    fn public_files_refuse_links_out_of_the_project_and_follow_links_inside_it() {
+        use std::os::unix::fs::symlink;
+        let work = tempfile::tempdir().unwrap();
+        let project = work.path().join("app");
+        let outside = work.path().join("outside");
+        std::fs::create_dir_all(project.join("public")).unwrap();
+        std::fs::create_dir_all(project.join("assets")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "private").unwrap();
+        std::fs::write(project.join("assets/logo.svg"), "<svg/>").unwrap();
+        std::fs::write(project.join("public/robots.txt"), "ok").unwrap();
+        symlink(project.join("assets"), project.join("public/brand")).unwrap();
+        let files = super::public_files(&project).unwrap();
+        let names: Vec<&str> = files.iter().map(|(rel, _)| rel.as_str()).collect();
+        assert_eq!(names, ["brand/logo.svg", "robots.txt"]);
+
+        symlink(outside.join("secret.txt"), project.join("public/linked.txt")).unwrap();
+        let error = super::public_files(&project).unwrap_err().to_string();
+        assert!(
+            error.contains("linked.txt") && error.contains("outside the project"),
+            "{error}"
+        );
+        std::fs::remove_file(project.join("public/linked.txt")).unwrap();
+
+        symlink(&outside, project.join("public/shared")).unwrap();
+        let error = super::public_files(&project).unwrap_err().to_string();
+        assert!(
+            error.contains("shared") && error.contains("outside the project"),
+            "{error}"
+        );
+    }
+
+    /// A migration folder linked in from elsewhere is not the project's ledger.
+    #[cfg(unix)]
+    #[test]
+    fn read_migrations_refuses_a_ledger_linked_from_outside_the_project() {
+        let work = tempfile::tempdir().unwrap();
+        let project = work.path().join("app");
+        let elsewhere = work.path().join("ledger");
+        std::fs::create_dir_all(project.join("sp/_generated")).unwrap();
+        std::fs::create_dir_all(elsewhere.join("20260101000000_aaaaaa_init")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, project.join("sp/_generated/migrations")).unwrap();
+        let error = super::read_migrations(&project, &project.join("sp/_generated/migrations"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("outside the project"), "{error}");
     }
 }

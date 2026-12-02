@@ -768,7 +768,7 @@ export type PostOrder = Partial<Record<"id" | "title" | "slug" | "content" | "ex
 export interface Recipe {
 	id: Id<"recipes">;
 	title: string;
-	slug: string;
+	slug: string | null;
 	content: string | null;
 	excerpt: string | null;
 	servings: number;
@@ -784,7 +784,7 @@ export interface Recipe {
 }
 export interface RecipeInsert {
 	title: string;
-	slug?: string;
+	slug?: string | null;
 	content?: string | null;
 	excerpt?: string | null;
 	servings?: number;
@@ -795,7 +795,7 @@ export interface RecipeInsert {
 }
 export interface RecipePatch {
 	title?: string;
-	slug?: string;
+	slug?: string | null;
 	content?: string | null;
 	excerpt?: string | null;
 	servings?: number;
@@ -1610,25 +1610,22 @@ export interface ActivityFilter {
 export type ActivityOrder = Partial<Record<"id" | "eventId" | "summary" | "createdAt" | "author" | "updatedAt" | "deletedAt" | "deletedBy", "asc" | "desc">> | string;
 export interface Member {
 	id: Id<"members">;
-	email: string;
-	name: string;
 	website: string | null;
 	plan: "free" | "supporter";
+	email: string;
 	role: "guest" | "subscriber" | "author" | "editor" | "admin";
 }
 export interface MemberInsert {
-	email: string;
-	name: string;
 	website?: string | null;
 	plan?: "free" | "supporter";
+	email: string;
 	role?: "guest" | "subscriber" | "author" | "editor" | "admin";
 	password?: string;
 }
 export interface MemberPatch {
-	email?: string;
-	name?: string;
 	website?: string | null;
 	plan?: "free" | "supporter";
+	email?: string;
 	role?: "guest" | "subscriber" | "author" | "editor" | "admin";
 	password?: string;
 }
@@ -1651,38 +1648,6 @@ export interface MemberFilter {
 		lte?: number;
 		in?: number[];
 		notIn?: number[];
-		isNull?: true;
-		isNotNull?: true;
-	};
-	email?: string | null | {
-		eq?: string | null;
-		ne?: string | null;
-		gt?: string;
-		gte?: string;
-		lt?: string;
-		lte?: string;
-		in?: string[];
-		notIn?: string[];
-		like?: string;
-		ilike?: string;
-		notLike?: string;
-		notIlike?: string;
-		isNull?: true;
-		isNotNull?: true;
-	};
-	name?: string | null | {
-		eq?: string | null;
-		ne?: string | null;
-		gt?: string;
-		gte?: string;
-		lt?: string;
-		lte?: string;
-		in?: string[];
-		notIn?: string[];
-		like?: string;
-		ilike?: string;
-		notLike?: string;
-		notIlike?: string;
 		isNull?: true;
 		isNotNull?: true;
 	};
@@ -1718,6 +1683,22 @@ export interface MemberFilter {
 		isNull?: true;
 		isNotNull?: true;
 	};
+	email?: string | null | {
+		eq?: string | null;
+		ne?: string | null;
+		gt?: string;
+		gte?: string;
+		lt?: string;
+		lte?: string;
+		in?: string[];
+		notIn?: string[];
+		like?: string;
+		ilike?: string;
+		notLike?: string;
+		notIlike?: string;
+		isNull?: true;
+		isNotNull?: true;
+	};
 	role?: "guest" | "subscriber" | "author" | "editor" | "admin" | null | {
 		eq?: "guest" | "subscriber" | "author" | "editor" | "admin" | null;
 		ne?: "guest" | "subscriber" | "author" | "editor" | "admin" | null;
@@ -1739,7 +1720,7 @@ export interface MemberFilter {
 	OR?: MemberFilter[];
 	NOT?: MemberFilter;
 }
-export type MemberOrder = Partial<Record<"id" | "email" | "name" | "website" | "plan" | "role", "asc" | "desc">> | string;
+export type MemberOrder = Partial<Record<"id" | "website" | "plan" | "email" | "role", "asc" | "desc">> | string;
 export interface Topic {
 	id: Id<"topics">;
 	name: string;

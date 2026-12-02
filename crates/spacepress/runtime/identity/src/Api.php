@@ -709,8 +709,11 @@ final class Api {
 				return Webhooks::inventory( $this->db );
 			}
 			if ( 'authentication' === $op ) {
+				$providers = array_keys( Providers::config() );
 				return array(
-					'providers' => array_keys( Providers::config() ),
+					'providers' => $providers,
+					// The redirect URI to register with each provider: on this site's own domain.
+					'callbacks' => array_combine( $providers, array_map( array( Providers::class, 'callbackUrl' ), $providers ) ),
 					'keys'      => Keys::jwks(),
 					'email'     => array(
 						'transport'   => 'wp_mail',
@@ -780,7 +783,7 @@ final class Api {
 					409,
 				);
 			}
-			$this->accounts->suspend( $uid, $r->get_param( 'suspended' ) === true );
+			Users::suspend( $uid, $r->get_param( 'suspended' ) === true );
 			return array( 'updated' => true );
 		}
 		if ( 'people/erase' === $op && 'POST' === $method ) {
@@ -789,10 +792,7 @@ final class Api {
 			);
 		}
 		if ( 'sessions/revoke' === $op && 'POST' === $method ) {
-			$this->sessions->revoke(
-				(int) $this->field( $r, 'user_id' ),
-				$this->field( $r, 'id' ),
-			);
+			Users::revoke( (int) $this->field( $r, 'user_id' ), $this->field( $r, 'id' ) );
 			return array( 'revoked' => true );
 		}
 		if ( 'webhooks' === $op && 'POST' === $method ) {

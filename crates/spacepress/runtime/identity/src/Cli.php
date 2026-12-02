@@ -51,9 +51,9 @@ final class Cli {
 
 		return match ( $args[0] ?? '' ) {
 			'account' => Plugin::$accounts->profile( $user() ),
-			'suspend' => self::done( Plugin::$accounts->suspend( $user(), true ), 'Account suspended and sessions revoked.' ),
-			'restore' => self::done( Plugin::$accounts->suspend( $user(), false ), 'Account restored.' ),
-			'revoke' => self::done( Plugin::$sessions->revoke( $user() ), 'All identity sessions revoked.' ),
+			'suspend' => self::done( Users::suspend( $user(), true ), 'Account suspended and sessions revoked.' ),
+			'restore' => self::done( Users::suspend( $user(), false ), 'Account restored.' ),
+			'revoke' => self::done( Users::revoke( $user() ), 'All identity sessions revoked.' ),
 			'erase' => self::done( ( new Privacy( Plugin::$db, Plugin::$security ) )->erase( $user() ), 'Identity data erased. WordPress author retained as Deleted account.' ),
 			'app' => ( $args[1] ?? '' ) === 'add' ? Applications::add(
 				(string) ( $flags['name'] ?? '' ),

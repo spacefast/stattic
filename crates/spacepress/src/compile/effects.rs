@@ -17,7 +17,10 @@ pub(super) enum Step {
     DynamicDescendants,
     /// Recursive calls can reach descendants beyond the program's explicit paths.
     Descendants,
+    /// A widened typed binding can change descendants, optionally with one terminal field name.
+    TypedDescendants(Option<String>),
     Result,
+    PrototypeOf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -57,7 +60,7 @@ fn projected_suffix<'a>(path: &'a [Step], prefix: &[Step]) -> Option<&'a [Step]>
             return Some(&[]);
         }
         let actual = path.get(i)?;
-        if actual == &Step::DynamicDescendants {
+        if matches!(actual, Step::TypedDescendants(_) | Step::DynamicDescendants) {
             return Some(&path[i..]);
         }
         if actual != step
@@ -221,9 +224,9 @@ impl Effects {
         }
         #[cfg(debug_assertions)]
         PROJECTIONS.with(|count| count.set(0));
-        // A solve that finds a JavaScript-owned binding past the widening threshold stops; the next
+        // A solve that finds a binding past its widening threshold stops; the next
         // solve starts again from the initial graph with that binding widened. See `WIDEN_ABOVE`.
-        let mut widened = IndexSet::new();
+        let mut widened = IndexMap::new();
         let effects = loop {
             let mut attempt = graph.clone();
             attempt.widened = widened.clone();
@@ -248,6 +251,22 @@ impl Effects {
             .map_or_else(|| ty.clone(), |p| self.read_view_type(p.binding, &p.path, ty))
     }
 
+    pub fn module_binding_reassigned(&self, cell: &Value, name: &str) -> bool {
+        let Value::Object(cell) = cell else {
+            unreachable!("a module binding cell is an object");
+        };
+        self.captured_data
+            .get(&(1, Rc::as_ptr(cell) as usize))
+            .and_then(|place| self.binding_writes.get(&place.binding))
+            .is_some_and(|paths| {
+                paths.iter().any(|path| match path.as_slice() {
+                    [] | [Step::Descendants | Step::DynamicDescendants] => true,
+                    [Step::Field(key)] => key == name,
+                    _ => false,
+                })
+            })
+    }
+
     pub fn read_view_type(&self, binding: Span, view: &[Step], ty: &Ty) -> Ty {
         self.numeric.get(&binding).map_or_else(
             || ty.clone(),
@@ -255,7 +274,7 @@ impl Effects {
                 paths
                     .iter()
                     .filter_map(|path| below_view(path, view))
-                    .fold(ty.clone(), |ty, path| widen(&ty, path))
+                    .fold(ty.clone(), |ty, (path, above)| widen_view(&ty, path, view, above))
             },
         )
     }
@@ -269,7 +288,11 @@ impl Effects {
         );
         self.incoming.get(&binding).map_or_else(
             || ty.clone(),
-            |paths| paths.iter().fold(ty.clone(), |ty, path| widen(&ty, path)),
+            |paths| {
+                paths
+                    .iter()
+                    .fold(ty.clone(), |ty, path| widen_view(&ty, path, &[], true))
+            },
         )
     }
 
@@ -314,24 +337,27 @@ impl Effects {
                 paths
                     .filter(|p| p.binding == binding)
                     .filter_map(|p| below_view(&p.path, view))
-                    .fold(ty.clone(), |ty, path| widen(&ty, path))
+                    .fold(ty.clone(), |ty, (path, above)| widen_view(&ty, path, view, above))
             },
         )
     }
 }
 
 /// What a place changes below a read view: its steps after the view when it lies under it, or
-/// its `Descendants`/`DynamicDescendants` tail when it was cut above the end of the view and so
+/// its descendant summary when it was cut above the end of the view and so
 /// covers all of it, as `projected_suffix` treats that step. Steps before the cut must equal
 /// the view's.
-fn below_view<'a>(path: &'a [Step], view: &[Step]) -> Option<&'a [Step]> {
+fn below_view<'a>(path: &'a [Step], view: &[Step]) -> Option<(&'a [Step], bool)> {
     if let Some(rest) = path.strip_prefix(view) {
-        return Some(rest);
+        return Some((rest, false));
     }
-    let cut = path
-        .iter()
-        .position(|step| matches!(step, Step::Descendants | Step::DynamicDescendants))?;
-    (cut < view.len() && path[..cut] == view[..cut]).then(|| &path[cut..])
+    let cut = path.iter().position(|step| {
+        matches!(
+            step,
+            Step::Descendants | Step::TypedDescendants(_) | Step::DynamicDescendants
+        )
+    })?;
+    (cut < view.len() && path[..cut] == view[..cut]).then(|| (&path[cut..], true))
 }
 
 fn invalidate_paths<'a>(
@@ -342,12 +368,35 @@ fn invalidate_paths<'a>(
     constraint: &Ty,
 ) -> Ty {
     paths.filter(|p| p.binding == binding).fold(ty.clone(), |ty, p| {
-        if let Some(path) = projected_suffix(&p.path, view) {
-            restore(&ty, constraint, path)
-        } else if projected_suffix(view, &p.path).is_some() {
-            restore_constraint(&ty, constraint)
+        match projected_suffix(&p.path, view) {
+            // A summary above the view can replace the viewed value itself.
+            Some(path @ [Step::TypedDescendants(name), ..])
+                if summary_may_replace(name.as_deref(), view.get(p.path.len() - path.len()..)) =>
+            {
+                let restored = restore_constraint(&ty, constraint);
+                if name.is_none() {
+                    without_array_bounds(restored)
+                } else {
+                    restored
+                }
+            }
+            Some(path) => restore(&ty, constraint, path),
+            None if projected_suffix(view, &p.path).is_some() => restore_constraint(&ty, constraint),
+            None => ty,
+        }
+    })
+}
+
+fn summary_may_replace(name: Option<&str>, rest: Option<&[Step]>) -> bool {
+    rest.is_some_and(|rest| {
+        if let Some(name) = name {
+            rest.iter().any(|step| match step {
+                Step::Field(field) => field == name,
+                Step::Index => true,
+                _ => false,
+            })
         } else {
-            ty
+            !rest.is_empty()
         }
     })
 }
@@ -366,6 +415,7 @@ fn restore_constraint(ty: &Ty, constraint: &Ty) -> Ty {
             std::iter::once((**t).clone()).chain(ts.iter().cloned()),
         ))),
         (Ty::Array(t), Ty::Array(c)) => Ty::Array(Box::new(restore_constraint(t, c))),
+        (Ty::Map(t), Ty::Map(c)) => Ty::Map(Box::new(restore_constraint(t, c))),
         (Ty::Obj(fields), Ty::Obj(original)) => Ty::Obj(
             original
                 .iter()
@@ -386,17 +436,64 @@ fn restore_constraint(ty: &Ty, constraint: &Ty) -> Ty {
     }
 }
 
+fn without_array_bounds(ty: Ty) -> Ty {
+    match ty {
+        Ty::NonEmptyArray(t) | Ty::Array(t) => Ty::Array(Box::new(without_array_bounds(*t))),
+        Ty::Tuple(ts) | Ty::ArrayLiteral(ts) => {
+            Ty::Array(Box::new(Ty::union(ts.into_iter().map(without_array_bounds))))
+        }
+        Ty::Obj(fields) => Ty::Obj(
+            fields
+                .into_iter()
+                .map(|(k, (t, opt))| (k, (without_array_bounds(t), opt)))
+                .collect(),
+        ),
+        Ty::Map(t) => Ty::Map(Box::new(without_array_bounds(*t))),
+        Ty::Instance(id, fields) => Ty::Instance(id, Box::new(without_array_bounds(*fields))),
+        Ty::Union(ts) => Ty::union(ts.into_iter().map(without_array_bounds)),
+        ty => ty,
+    }
+}
+
+fn descendant_constraint(ty: &Ty, constraint: &Ty) -> Ty {
+    // A member write can replace descendants while leaving a guarded receiver in place.
+    let constraint = if ty.is_nullable() {
+        constraint.clone()
+    } else {
+        constraint.non_null()
+    };
+    match ty {
+        Ty::Union(items) if items.iter().any(|item| item.bool_literal() == Some(false)) => constraint,
+        _ if ty.is_bool() => constraint,
+        _ => constraint.without_bool(false),
+    }
+}
+
 fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
+    let narrowed;
+    let constraint =
+        if matches!(path.first(), Some(Step::TypedDescendants(Some(_)))) && matches!(constraint, Ty::Union(_)) {
+            narrowed = descendant_constraint(ty, constraint);
+            &narrowed
+        } else {
+            constraint
+        };
     if let (Ty::Instance(id, fields), Ty::Instance(_, original)) = (ty, constraint) {
         return Ty::Instance(id.clone(), Box::new(restore(fields, original, path)));
     }
     let Some((step, rest)) = path.split_first() else {
         return restore_constraint(ty, constraint);
     };
+    // A named summary can select a field at any depth. Keep it while descending containers.
+    let rest = if matches!(step, Step::TypedDescendants(Some(_))) {
+        path
+    } else {
+        rest
+    };
     match (ty, step) {
         (_, Step::DynamicValue | Step::DynamicDescendants) => Ty::Dynamic,
         (Ty::NonEmptyArray(t), Step::Resize | Step::Descendants) => Ty::Array(t.clone()),
-        (Ty::NonEmptyArray(t), Step::Index) => {
+        (Ty::NonEmptyArray(t), Step::Index | Step::TypedDescendants(Some(_))) => {
             let original = match constraint {
                 Ty::NonEmptyArray(c) | Ty::Array(c) => c.as_ref(),
                 _ => t.as_ref(),
@@ -404,20 +501,32 @@ fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
             Ty::NonEmptyArray(Box::new(restore(t, original, rest)))
         }
         (Ty::Union(ts), _) => Ty::union(ts.iter().map(|t| restore(t, constraint, path))),
-        (_, Step::Descendants) => {
-            // A member write can replace descendants, never the receiver binding: a receiver
-            // narrowed away from null, or from an "or false" result's `false`, stays narrowed.
-            let constraint = if ty.is_nullable() {
-                constraint.clone()
+        (Ty::Obj(fields), Step::TypedDescendants(Some(name))) => {
+            let Ty::Obj(original) = constraint else {
+                return restore_constraint(ty, constraint);
+            };
+            let mut fields = fields.clone();
+            for (key, (declared, optional)) in original {
+                if key == name {
+                    let restored = fields.get(key).map_or_else(
+                        || declared.clone(),
+                        |(current, _)| restore_constraint(current, declared),
+                    );
+                    fields.insert(key.clone(), (restored, *optional));
+                } else if let Some((current, _)) = fields.get_mut(key) {
+                    *current = restore(current, declared, path);
+                }
+            }
+            Ty::Obj(fields)
+        }
+        (_, Step::Descendants | Step::TypedDescendants(None)) => {
+            let constraint = descendant_constraint(ty, constraint);
+            let restored = restore_constraint(ty, &constraint);
+            if matches!(step, Step::TypedDescendants(None)) {
+                without_array_bounds(restored)
             } else {
-                constraint.non_null()
-            };
-            let constraint = match ty {
-                Ty::Union(items) if items.iter().any(|item| item.bool_literal() == Some(false)) => constraint,
-                _ if ty.is_bool() => constraint,
-                _ => constraint.without_bool(false),
-            };
-            restore_constraint(ty, &constraint)
+                restored
+            }
         }
         (Ty::Obj(fields), Step::Field(field)) => {
             let mut fields = fields.clone();
@@ -441,15 +550,22 @@ fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
                 })
                 .collect(),
         ),
-        (Ty::Array(t), Step::Index) => match constraint.non_null() {
-            Ty::Array(original) => Ty::Array(Box::new(restore(t, &original, rest))),
+        (Ty::Array(t), Step::Index | Step::TypedDescendants(Some(_))) => match constraint.non_null() {
+            Ty::Array(original) | Ty::NonEmptyArray(original) => Ty::Array(Box::new(restore(t, &original, rest))),
+            _ => ty.clone(),
+        },
+        (Ty::Map(t), Step::TypedDescendants(Some(_))) => match constraint.non_null() {
+            Ty::Map(original) => {
+                let restored = restore_constraint(t, &original);
+                Ty::Map(Box::new(restore(&restored, &original, path)))
+            }
             _ => ty.clone(),
         },
         (Ty::Map(t), _) => match constraint.non_null() {
             Ty::Map(original) => Ty::Map(Box::new(restore(t, &original, rest))),
             _ => ty.clone(),
         },
-        (Ty::Tuple(ts), Step::Index) | (Ty::ArrayLiteral(ts), Step::Index) => {
+        (Ty::Tuple(ts) | Ty::ArrayLiteral(ts), Step::Index | Step::TypedDescendants(Some(_))) => {
             let original = match constraint.non_null() {
                 Ty::Tuple(ts) | Ty::ArrayLiteral(ts) => ts,
                 _ => return ty.clone(),
@@ -470,6 +586,19 @@ fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
     }
 }
 
+fn widen_view(ty: &Ty, path: &[Step], view: &[Step], above: bool) -> Ty {
+    let widened = widen(ty, path);
+    if above
+        && let [Step::TypedDescendants(Some(name)), ..] = path
+        && !matches!(view.last(), Some(Step::Field(field)) if field != name)
+    {
+        // The cut may cover the viewed scalar as well as fields inside it.
+        widen(&widened, &[])
+    } else {
+        widened
+    }
+}
+
 fn widen(ty: &Ty, path: &[Step]) -> Ty {
     if let Ty::Instance(id, fields) = ty {
         return Ty::Instance(id.clone(), Box::new(widen(fields, path)));
@@ -484,21 +613,33 @@ fn widen(ty: &Ty, path: &[Step]) -> Ty {
     match (ty, step) {
         (_, Step::DynamicValue | Step::DynamicDescendants) => Ty::Dynamic,
         (Ty::NonEmptyArray(t), Step::Resize | Step::Descendants) => Ty::Array(Box::new(widen(t, rest))),
+        (Ty::NonEmptyArray(t), Step::TypedDescendants(_)) => Ty::NonEmptyArray(Box::new(widen(t, path))),
         (Ty::NonEmptyArray(t), Step::Index) => Ty::NonEmptyArray(Box::new(widen(t, rest))),
         (Ty::Union(ts), _) => Ty::union(ts.iter().map(|t| widen(t, path))),
-        (_, Step::Descendants) => match ty {
-            Ty::Obj(fields) => Ty::Obj(
-                fields
-                    .iter()
-                    .map(|(k, (t, opt))| (k.clone(), (widen(t, path), *opt)))
-                    .collect(),
-            ),
-            Ty::Array(t) => Ty::Array(Box::new(widen(t, path))),
-            Ty::Map(t) => Ty::Map(Box::new(widen(t, path))),
-            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| widen(t, path)).collect()),
-            Ty::ArrayLiteral(ts) => Ty::ArrayLiteral(ts.iter().map(|t| widen(t, path)).collect()),
-            _ => widen(ty, &[]),
-        },
+        (_, Step::Descendants | Step::TypedDescendants(_)) => {
+            let name = match step {
+                Step::TypedDescendants(Some(name)) => Some(name),
+                _ => None,
+            };
+            match ty {
+                Ty::Obj(fields) => Ty::Obj(
+                    fields
+                        .iter()
+                        .map(|(k, (t, opt))| {
+                            let widened = widen(t, path);
+                            let widened = if name == Some(k) { widen(&widened, &[]) } else { widened };
+                            (k.clone(), (widened, *opt))
+                        })
+                        .collect(),
+                ),
+                Ty::Array(t) => Ty::Array(Box::new(widen(t, path))),
+                Ty::Map(t) => Ty::Map(Box::new(widen_view(t, path, &[], true))),
+                Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| widen(t, path)).collect()),
+                Ty::ArrayLiteral(ts) => Ty::ArrayLiteral(ts.iter().map(|t| widen(t, path)).collect()),
+                _ if name.is_some() => ty.clone(),
+                _ => widen(ty, &[]),
+            }
+        }
         (Ty::Obj(fields), Step::Field(field)) => {
             let mut fields = fields.clone();
             if let Some((ty, _)) = fields.get_mut(field) {
@@ -526,18 +667,29 @@ pub(super) fn class_static_read(ty: &Ty) -> Ty {
 
 type Places = IndexSet<Place>;
 
+#[derive(Clone, Copy)]
+enum Widening {
+    Typed,
+    Dynamic,
+}
+
+fn descendant_step(path: &[Step]) -> Step {
+    if path
+        .iter()
+        .any(|step| matches!(step, Step::DynamicValue | Step::DynamicDescendants))
+    {
+        Step::DynamicDescendants
+    } else if let Some(step @ Step::TypedDescendants(_)) = path.last() {
+        step.clone()
+    } else {
+        Step::Descendants
+    }
+}
+
 /// Cuts a derived place at the solver's depth bound, keeping whether a dynamic write reached it.
 fn bounded(mut p: Place, max_depth: usize) -> Place {
     if p.path.len() > max_depth {
-        let terminal = if p
-            .path
-            .iter()
-            .any(|step| matches!(step, Step::DynamicValue | Step::DynamicDescendants))
-        {
-            Step::DynamicDescendants
-        } else {
-            Step::Descendants
-        };
+        let terminal = descendant_step(&p.path);
         p.path.truncate(max_depth);
         p.path.push(terminal);
     }
@@ -551,26 +703,33 @@ fn bounded(mut p: Place, max_depth: usize) -> Place {
 /// reaches thousands. See docs/decisions/2026-11-08-effects-widening.md.
 const WIDEN_ABOVE: usize = 64;
 
-/// The end-of-pass check sees a group only after a whole pass. Alias expansion within one pass
-/// can grow a group far past `WIDEN_ABOVE` first (360K places in one files-sdk event set), so it
-/// widens a JavaScript-owned binding as soon as one of its groups in the set being expanded
-/// passes this bound. It is far above `WIDEN_ABOVE` so it only cuts a pass that would run away;
-/// every program that finished before reaches the same widened bindings as before. See
-/// docs/decisions/2026-11-12-effects-event-scale.md.
+/// Alias expansion can grow a group by thousands of places before the end-of-pass check.
+/// Widen bindings during that expansion. Typed bindings retain their declared types.
 const RUNAWAY_ABOVE: usize = 1024;
 
 /// Coarsens a place of a widened binding to its first step and everything below it.
-fn coarsened(mut p: Place, widened: &IndexSet<Span>) -> Place {
-    if p.path.len() > 1 && widened.contains(&p.binding) {
+fn coarsened(mut p: Place, widened: &IndexMap<Span, Widening>) -> Place {
+    if let Some(widening) = widened.get(&p.binding)
+        && p.path.len() > 1
+    {
+        let terminal = match (widening, descendant_step(&p.path)) {
+            (Widening::Dynamic, _) | (_, Step::DynamicDescendants) => Step::DynamicDescendants,
+            (Widening::Typed, step @ Step::TypedDescendants(_)) => step,
+            (Widening::Typed, _) => Step::TypedDescendants(match p.path.last() {
+                Some(Step::Field(name)) if name != "length" => Some(name.clone()),
+                _ => None,
+            }),
+        };
         p.path.truncate(1);
-        p.path.push(Step::DynamicDescendants);
+        p.path.push(terminal);
     }
     p
 }
 
-/// A place a solver rule derives into an effect set: cut at the depth bound, then coarsened.
-fn derived(p: Place, max_depth: usize, widened: &IndexSet<Span>) -> Place {
-    coarsened(bounded(p, max_depth), widened)
+/// A place a solver rule derives into an effect set. Coarsen before applying the depth bound so
+/// typed summaries can retain the last field of a long path.
+fn derived(p: Place, max_depth: usize, widened: &IndexMap<Span, Widening>) -> Place {
+    bounded(coarsened(p, widened), max_depth)
 }
 
 /// The elements of an insertion-ordered set from position `from` up to `to`.
@@ -662,6 +821,7 @@ struct EdgeRead {
 struct Call {
     receiver: Option<Place>,
     callee: Place,
+    construction: Option<Construction>,
     args: Vec<Option<Place>>,
     spreads: IndexSet<usize>,
     result: Place,
@@ -685,12 +845,59 @@ impl Call {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Construction {
+    Constructor,
+    Fields,
+}
+
+impl Construction {
+    fn member(self) -> Step {
+        Step::Field(match self {
+            Self::Constructor => ":constructor".into(),
+            Self::Fields => ":fields".into(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ClassOrigin {
+    Class(Span),
+    Prototype(Span),
+    Instance(Span),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClassCopyKind {
+    Shallow,
+    PrototypeMethods,
+}
+
+impl ClassOrigin {
+    fn project(self, path: &[Step], bases: &IndexMap<Span, Span>) -> Option<Self> {
+        path.iter().try_fold(self, |origin, step| match (origin, step) {
+            (Self::Class(class), Step::Field(key)) if key == "prototype" => Some(Self::Prototype(class)),
+            (Self::Instance(class) | Self::Prototype(class), Step::Field(key)) if key == "constructor" => {
+                Some(Self::Class(class))
+            }
+            (Self::Class(class), Step::Index) | (Self::Instance(class), Step::PrototypeOf) => {
+                Some(Self::Prototype(class))
+            }
+            (Self::Instance(class) | Self::Prototype(class), Step::Index) => Some(Self::Class(class)),
+            (Self::Prototype(class), Step::PrototypeOf) => bases.get(&class).copied().map(Self::Prototype),
+            _ => None,
+        })
+    }
+}
+
 #[derive(Clone, Default)]
 struct Graph {
     javascript_modules: IndexSet<usize>,
     javascript_functions: IndexSet<Span>,
     scalar_functions: IndexSet<Span>,
     classes: IndexSet<usize>,
+    class_bases: IndexMap<Span, Span>,
+    class_origins: IndexMap<Span, IndexSet<(Vec<Step>, ClassOrigin)>>,
     methods: IndexSet<Span>,
     captured: IndexSet<Span>,
     roots: IndexSet<Span>,
@@ -706,10 +913,12 @@ struct Graph {
     argument_values: IndexMap<Span, Place>,
     argument_reads: IndexSet<Span>,
     rest_parameters: IndexMap<Span, usize>,
+    field_initializers: IndexMap<Span, Step>,
     values: IndexSet<(Place, Span)>,
     slice_methods: Places,
     borrowed_slices: Vec<(Place, Place, Place, Span)>,
     copies: IndexSet<(Place, Place, Span)>,
+    class_copy_kinds: IndexMap<(Place, Place, Span), ClassCopyKind>,
     captured_data: IndexMap<(u8, usize), Place>,
     external: IndexSet<Span>,
     escaped: Places,
@@ -727,10 +936,10 @@ struct Graph {
     function_writes: IndexMap<Span, IdSet>,
     events: IndexMap<Span, IdSet>,
     write_events: IndexMap<Span, IdSet>,
-    /// JavaScript-owned bindings whose effect places are coarsened. Fixed for one solve, except
+    /// Bindings whose effect places are coarsened. Fixed for one solve, except
     /// that alias expansion adds a binding whose group runs away within a pass (`RUNAWAY_ABOVE`);
     /// that solve then ends with the binding among those to widen.
-    widened: IndexSet<Span>,
+    widened: IndexMap<Span, Widening>,
 }
 
 /// What a callee's summary place means to a caller.
@@ -897,12 +1106,13 @@ impl Graph {
     fn assign_pattern(
         &mut self,
         pattern: &AssignPat,
-        src: Option<Place>,
+        source: (Option<Place>, bool),
         names: &mut Names,
         env: &Rc<Scope>,
         owner: Span,
         event: Span,
     ) {
+        let (src, shallow) = source;
         match pattern {
             AssignPat::Target(target) => {
                 if let Some(p) = self.expr(target, names, env, owner) {
@@ -917,12 +1127,16 @@ impl Graph {
                         self.record(EffectSet::Events, event, dynamic.clone());
                         self.record(EffectSet::FunctionNumeric, owner, dynamic);
                     }
-                    self.copy(src, Some(p), owner);
+                    if shallow {
+                        self.copy_members(src, Some(p), owner, ClassCopyKind::Shallow);
+                    } else {
+                        self.copy(src, Some(p), owner);
+                    }
                 }
             }
             AssignPat::Default(inner, default) => {
                 let d = self.expr(default, names, env, owner);
-                self.assign_pattern(inner, src, names, env, owner, event);
+                self.assign_pattern(inner, (src, shallow), names, env, owner, event);
                 if let Some(d) = d {
                     for target in inner.targets() {
                         if let Some(p) = self.expr(target, names, env, owner) {
@@ -946,18 +1160,19 @@ impl Graph {
                         }
                     };
                     let part = step.and_then(|step| src.as_ref().map(|s| s.at(step)));
-                    self.assign_pattern(p, part, names, env, owner, event);
+                    self.assign_pattern(p, (part, false), names, env, owner, event);
                 }
                 if let Some(r) = rest {
-                    self.assign_pattern(r, src.clone(), names, env, owner, event);
+                    self.assign_pattern(r, (src, true), names, env, owner, event);
                 }
             }
             AssignPat::Arr { elems, rest, .. } => {
                 for p in elems.iter().flatten() {
-                    self.assign_pattern(p, src.as_ref().map(|s| s.at(Step::Index)), names, env, owner, event);
+                    let part = src.as_ref().map(|s| s.at(Step::Index));
+                    self.assign_pattern(p, (part, false), names, env, owner, event);
                 }
                 if let Some(r) = rest {
-                    self.assign_pattern(r, src.clone(), names, env, owner, event);
+                    self.assign_pattern(r, (src, true), names, env, owner, event);
                 }
             }
         }
@@ -972,7 +1187,7 @@ impl Graph {
                     self.bind_value(p, src.as_ref().map(|p| p.at(Step::Field(key.clone()))), owner);
                 }
                 if let Some((_, span)) = rest {
-                    self.copy(src, Some(Place::new(*span)), owner);
+                    self.copy_members(src, Some(Place::new(*span)), owner, ClassCopyKind::Shallow);
                 }
             }
             Pat::Arr { elems, rest, .. } => {
@@ -980,7 +1195,7 @@ impl Graph {
                     self.bind_value(p, src.as_ref().map(|p| p.at(Step::Index)), owner);
                 }
                 if let Some((_, span)) = rest {
-                    self.copy(src, Some(Place::new(*span)), owner);
+                    self.copy_members(src, Some(Place::new(*span)), owner, ClassCopyKind::Shallow);
                 }
             }
         }
@@ -1022,6 +1237,13 @@ impl Graph {
         }
     }
 
+    fn copy_members(&mut self, src: Option<Place>, dest: Option<Place>, owner: Span, kind: ClassCopyKind) {
+        if let (Some(src), Some(dest)) = (src, dest) {
+            self.class_copy_kinds.insert((src.clone(), dest.clone(), owner), kind);
+            self.copy(Some(src), Some(dest), owner);
+        }
+    }
+
     fn data_place(&mut self, value: &Value) -> Option<Place> {
         let identity = match value {
             Value::Array(a) => (0, Rc::as_ptr(a) as usize),
@@ -1060,6 +1282,7 @@ impl Graph {
     fn value_place(&mut self, value: &Value) -> Option<Place> {
         match value {
             Value::Class(c) => Some(self.class_place(c)),
+            Value::Prototype(c) => Some(self.class_place(c).at(Step::Field("prototype".into()))),
             Value::Closure(c) => Some(self.function(&c.func, &[], &c.env)),
             Value::Array(_) | Value::Object(_) => self.data_place(value),
             _ => None,
@@ -1101,7 +1324,13 @@ impl Graph {
             }
             return Some(p.clone());
         }
-        self.value_place(&env.lookup(name)?.value)
+        let (binding, scope) = env.lookup_with_scope(name)?;
+        if self.javascript_modules.contains(&env.module)
+            && let Some(cell) = super::module_binding_cell(name, &binding, scope, env.module)
+        {
+            return self.data_place(&cell).map(|p| p.at(Step::Field(name.to_string())));
+        }
+        self.value_place(&binding.value)
     }
 
     fn class_place(&mut self, class: &Rc<ClassValue>) -> Place {
@@ -1111,12 +1340,17 @@ impl Graph {
         }
         self.external.insert(place.binding);
         self.reachable.insert(Span::NONE);
+        self.class_origins
+            .entry(place.binding)
+            .or_default()
+            .insert((vec![], ClassOrigin::Class(place.binding)));
         for (name, value) in &class.statics {
             let data = self.data_place(value);
             self.copy(data, Some(place.at(Step::Field(name.clone()))), Span::NONE);
         }
         if let Some(base) = &class.base {
             let parent = self.class_place(base);
+            self.class_bases.insert(place.binding, parent.binding);
             self.copy(Some(parent), Some(place.clone()), Span::NONE);
         }
         let env = Scope::new(Some(class.env.clone()), class.env.module);
@@ -1187,19 +1421,14 @@ impl Graph {
                 Span::NONE,
             );
         }
+        let fields = place.at(Step::Field(":fields".into()));
         for field in class.class.fields.iter().filter(|f| !f.is_static) {
             if let Some(f) = field.initializer(class.env.module) {
                 self.methods.insert(f.span);
+                self.field_initializers
+                    .insert(f.span, field.name().cloned().map_or(Step::Index, Step::Field));
                 let function = self.function(&f, &[], &env);
-                self.copy(
-                    Some(function),
-                    Some(
-                        place
-                            .at(Step::Field(":fields".into()))
-                            .at(Step::Field(field.name.clone())),
-                    ),
-                    Span::NONE,
-                );
+                self.copy(Some(function), Some(fields.clone()), Span::NONE);
             }
         }
         place
@@ -1348,7 +1577,7 @@ impl Graph {
             // A destructuring assignment writes each leaf target from part of the value.
             ExprKind::AssignPattern(pattern, value) => {
                 let src = self.expr(value, names, env, owner);
-                self.assign_pattern(pattern, src.clone(), names, env, owner, e.span);
+                self.assign_pattern(pattern, (src.clone(), false), names, env, owner, e.span);
                 self.history.entry(owner).or_default().insert(e.span);
                 return src;
             }
@@ -1385,6 +1614,7 @@ impl Graph {
                     self.calls.push(Call {
                         receiver,
                         callee: root.at(Step::Field(":constructor".into())),
+                        construction: None,
                         args: argv,
                         spreads,
                         result: value.clone(),
@@ -1396,44 +1626,31 @@ impl Graph {
                     return Some(value);
                 }
                 if matches!(e.kind, ExprKind::New { .. })
-                    && let ExprKind::Ident(name) = &callee.kind
-                    && let Some(Value::Class(class)) = env.lookup(name).map(|b| b.value)
+                    && let Some(class) = callee_value.as_ref()
                 {
-                    let class_place = self.class_place(&class);
-                    self.copy(
-                        Some(class_place.at(Step::Field(":prototype".into()))),
-                        Some(value.clone()),
-                        owner,
-                    );
+                    let prior = self.history.get(&owner).cloned().unwrap_or_default();
                     self.calls.push(Call {
                         receiver: Some(value.clone()),
-                        callee: class_place.at(Step::Field(":constructor".into())),
+                        callee: class.clone(),
+                        construction: Some(Construction::Constructor),
                         args: argv,
                         spreads,
                         result: Place::new(e.span).at(Step::Result),
                         owner,
                         span: e.span,
-                        prior: self.history.get(&owner).cloned().unwrap_or_default(),
+                        prior: prior.clone(),
                     });
-                    let mut ancestor = Some(class);
-                    while let Some(class) = ancestor {
-                        let root = self.class_place(&class);
-                        for field in class.class.fields.iter().filter(|f| !f.is_static && f.init.is_some()) {
-                            self.calls.push(Call {
-                                receiver: Some(value.clone()),
-                                callee: root
-                                    .at(Step::Field(":fields".into()))
-                                    .at(Step::Field(field.name.clone())),
-                                args: vec![],
-                                spreads: IndexSet::new(),
-                                result: value.at(Step::Field(field.name.clone())),
-                                owner,
-                                span: e.span,
-                                prior: self.history.get(&owner).cloned().unwrap_or_default(),
-                            });
-                        }
-                        ancestor = class.base.clone();
-                    }
+                    self.calls.push(Call {
+                        receiver: Some(value.clone()),
+                        callee: class.clone(),
+                        construction: Some(Construction::Fields),
+                        args: vec![],
+                        spreads: IndexSet::new(),
+                        result: value.clone(),
+                        owner,
+                        span: e.span,
+                        prior,
+                    });
                     self.history.entry(owner).or_default().insert(e.span);
                     return Some(value);
                 }
@@ -1564,6 +1781,7 @@ impl Graph {
                             self.calls.push(Call {
                                 receiver: None,
                                 callee: callback.clone(),
+                                construction: None,
                                 args: vec![Some(result.clone()), element.clone(), None, recv.clone()],
                                 spreads: IndexSet::new(),
                                 result: result.clone(),
@@ -1582,6 +1800,7 @@ impl Graph {
                         self.calls.push(Call {
                             receiver: None,
                             callee: callback.clone(),
+                            construction: None,
                             args,
                             spreads: IndexSet::new(),
                             result: result.clone(),
@@ -1662,6 +1881,27 @@ impl Graph {
                                 Some(value.at(Step::Index)),
                                 owner,
                             ),
+                            ("Object", "getPrototypeOf") => {
+                                for (index, argument) in argv.iter().enumerate() {
+                                    self.copy(
+                                        argument.as_ref().map(|p| p.at(Step::PrototypeOf)),
+                                        Some(value.clone()),
+                                        owner,
+                                    );
+                                    if !spreads.contains(&index) {
+                                        break;
+                                    }
+                                }
+                            }
+                            ("Object", "freeze") if env.lookup(global).is_none() => {
+                                // The first argument remains the same object after freezing.
+                                for (index, argument) in argv.iter().enumerate() {
+                                    self.copy(argument.clone(), Some(value.clone()), owner);
+                                    if !spreads.contains(&index) {
+                                        break;
+                                    }
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -1680,6 +1920,7 @@ impl Graph {
                     self.calls.push(Call {
                         receiver,
                         callee,
+                        construction: None,
                         args: argv,
                         spreads,
                         result: value.clone(),
@@ -1718,7 +1959,7 @@ impl Graph {
                         }
                         Prop::Spread(e) => {
                             let src = self.expr(e, names, env, owner);
-                            self.copy(src, Some(value.clone()), owner);
+                            self.copy_members(src, Some(value.clone()), owner, ClassCopyKind::Shallow);
                         }
                         Prop::NullPrototype => {}
                     }
@@ -2072,7 +2313,7 @@ impl Graph {
         targets
     }
 
-    /// Closes one set under aliases, starting from `pending`. A JavaScript-owned binding whose group
+    /// Closes one set under aliases, starting from `pending`. A binding whose group
     /// in this set grows past `RUNAWAY_ABOVE` here is widened on the spot, so one pass can't run away
     /// before the end-of-pass check sees it. The places it already added stay, and the solve ends
     /// with the binding among those to widen, so the restart computes the result without them.
@@ -2081,7 +2322,7 @@ impl Graph {
         set: &mut IdSet,
         mut pending: Vec<Id>,
         solved: &mut Solved,
-        runaway: &mut IndexSet<Span>,
+        runaway: &mut IndexMap<Span, Widening>,
     ) {
         let mut groups: IndexMap<Span, usize> = IndexMap::new();
         while let Some(place) = pending.pop() {
@@ -2091,13 +2332,18 @@ impl Graph {
                 }
                 pending.push(alias);
                 let p = &self.places[alias as usize];
-                if p.path.len() > 1 && !self.widened.contains(&p.binding) {
+                if p.path.len() > 1 && !self.widened.contains_key(&p.binding) {
                     let size = groups.entry(p.binding).or_default();
                     *size += 1;
-                    if *size > RUNAWAY_ABOVE && self.javascript_owned(p.binding) {
+                    if *size > RUNAWAY_ABOVE {
                         let binding = p.binding;
-                        self.widened.insert(binding);
-                        runaway.insert(binding);
+                        let widening = if self.javascript_owned(binding) {
+                            Widening::Dynamic
+                        } else {
+                            Widening::Typed
+                        };
+                        self.widened.insert(binding, widening);
+                        runaway.insert(binding, widening);
                         // Targets computed before the binding was widened are still exact places.
                         solved.alias_targets.clear();
                     }
@@ -2115,6 +2361,99 @@ impl Graph {
                 .is_some_and(|owner| self.javascript_functions.contains(owner))
     }
 
+    fn constructor_classes<'a>(&'a self, callee: &'a Place) -> impl Iterator<Item = Span> + 'a {
+        self.class_origins
+            .get(&callee.binding)
+            .into_iter()
+            .flatten()
+            .filter_map(|(path, origin)| {
+                let suffix = projected_suffix(&callee.path, path)?;
+                match origin.project(suffix, &self.class_bases)? {
+                    ClassOrigin::Class(class) => Some(class),
+                    _ => None,
+                }
+            })
+    }
+
+    // Keep identities at their copied places. Resolve prototype and constructor paths when
+    // read, so a class and its prototype can refer to each other without generating paths.
+    fn link_class_origins(&mut self) {
+        if self.class_origins.is_empty() {
+            return;
+        }
+        let mut copied = Vec::new();
+        for edge @ (src, dest, owner) in &self.copies {
+            if !self.reachable.contains(owner) {
+                continue;
+            }
+            let copy_kind = self.class_copy_kinds.get(edge).copied();
+            if copy_kind == Some(ClassCopyKind::PrototypeMethods) {
+                continue;
+            }
+            let inherits = src.path.is_empty()
+                && dest.path.is_empty()
+                && self.class_bases.get(&dest.binding) == Some(&src.binding);
+            let shallow = copy_kind == Some(ClassCopyKind::Shallow);
+            for (path, origin) in self.class_origins.get(&src.binding).into_iter().flatten() {
+                if let Some(suffix) = projected_suffix(path, &src.path) {
+                    // Inheritance copies members, with each subclass retaining its own identity.
+                    if suffix.is_empty() && (inherits || shallow) {
+                        continue;
+                    }
+                    let mut target = dest.clone();
+                    target.path.extend_from_slice(suffix);
+                    copied.push((bounded(target, self.max_depth), *origin));
+                } else if !shallow
+                    && let Some(suffix) = projected_suffix(&src.path, path)
+                    && let Some(origin) = origin.project(suffix, &self.class_bases)
+                {
+                    copied.push((dest.clone(), origin));
+                }
+            }
+            if inherits {
+                continue;
+            }
+            // A shared object sees writes to its properties through an alias. A shallow copy
+            // shares its nested objects, while its own properties are independent.
+            let shared_depth = if shallow { 2 } else { 1 };
+            for (path, origin) in self.class_origins.get(&dest.binding).into_iter().flatten() {
+                if let Some(suffix) = projected_suffix(path, &dest.path)
+                    && suffix.len() >= shared_depth
+                {
+                    let mut target = src.clone();
+                    target.path.extend_from_slice(suffix);
+                    copied.push((bounded(target, self.max_depth), *origin));
+                }
+            }
+        }
+        for (place, origin) in copied {
+            self.class_origins
+                .entry(place.binding)
+                .or_default()
+                .insert((place.path, origin));
+        }
+        let mut instances = Vec::new();
+        for call in &self.calls {
+            if call.construction == Some(Construction::Constructor)
+                && self.reachable.contains(&call.owner)
+                && let Some(receiver) = &call.receiver
+            {
+                instances.extend(
+                    self.constructor_classes(&call.callee)
+                        .map(|class| (class, receiver.clone(), call.owner)),
+                );
+            }
+        }
+        for (class, receiver, owner) in instances {
+            self.class_origins
+                .entry(receiver.binding)
+                .or_default()
+                .insert((receiver.path.clone(), ClassOrigin::Instance(class)));
+            let methods = Place::new(class).at(Step::Field(":prototype".into()));
+            self.copy_members(Some(methods), Some(receiver), owner, ClassCopyKind::PrototypeMethods);
+        }
+    }
+
     /// Every (call, callee) pair: a call in reachable code and a function value at its callee.
     fn call_edges(&self) -> Vec<(usize, Span)> {
         let mut values: IndexMap<Span, Vec<&(Place, Span)>> = IndexMap::new();
@@ -2127,10 +2466,19 @@ impl Graph {
             if !self.reachable.contains(&call.owner) {
                 continue;
             }
-            for (value, function) in values.get(&call.callee.binding).into_iter().flatten() {
-                if callable_at(value, &call.callee) && linked.insert((index, *function)) {
-                    edges.push((index, *function));
+            let mut collect = |callee: &Place| {
+                for (value, function) in values.get(&callee.binding).into_iter().flatten() {
+                    if callable_at(value, callee) && linked.insert((index, *function)) {
+                        edges.push((index, *function));
+                    }
                 }
+            };
+            if let Some(construction) = call.construction {
+                for class in self.constructor_classes(&call.callee) {
+                    collect(&Place::new(class).at(construction.member()));
+                }
+            } else {
+                collect(&call.callee);
             }
         }
         edges
@@ -2247,13 +2595,14 @@ impl Graph {
         }
     }
 
-    fn sizes(&self) -> [usize; 13] {
+    fn sizes(&self) -> [usize; 14] {
         let total = |sets: &IndexMap<Span, IdSet>| sets.values().map(IdSet::len).sum::<usize>();
         [
             self.reachable.len(),
             self.incoming.len(),
             self.incoming_writes.len(),
             self.values.len(),
+            self.class_origins.values().map(IndexSet::len).sum(),
             self.slice_methods.len(),
             self.copies.len(),
             self.numeric.len(),
@@ -2269,15 +2618,15 @@ impl Graph {
     /// JavaScript-owned bindings, not yet widened, whose group in some effect set is larger
     /// than `WIDEN_ABOVE`. Sets only grow within a solve, so each group is counted once per
     /// place, from where the previous pass stopped.
-    fn widening_candidates(&self, solved: &mut Solved) -> IndexSet<Span> {
-        let mut over = IndexSet::new();
+    fn widening_candidates(&self, solved: &mut Solved) -> IndexMap<Span, Widening> {
+        let mut over = IndexMap::new();
         let mut count = |groups: &mut Groups, places: &mut dyn Iterator<Item = &Place>| {
             for p in places {
-                if p.path.len() > 1 {
+                if p.path.len() > 1 && !self.widened.contains_key(&p.binding) && self.javascript_owned(p.binding) {
                     let size = groups.sizes.entry(p.binding).or_default();
                     *size += 1;
-                    if *size > WIDEN_ABOVE && !self.widened.contains(&p.binding) && self.javascript_owned(p.binding) {
-                        over.insert(p.binding);
+                    if *size > WIDEN_ABOVE {
+                        over.insert(p.binding, Widening::Dynamic);
                     }
                 }
             }
@@ -2320,7 +2669,7 @@ impl Graph {
     /// sets are insertion-ordered, and `Solved` records how much of each set a rule has read.
     /// See docs/decisions/2026-11-08-effects-solver-scale.md.
     /// Solves with `self.widened` fixed, or returns the bindings that must be widened as well.
-    fn solve(mut self) -> std::result::Result<Effects, IndexSet<Span>> {
+    fn solve(mut self) -> std::result::Result<Effects, IndexMap<Span, Widening>> {
         self.max_depth = self
             .copies
             .iter()
@@ -2371,6 +2720,7 @@ impl Graph {
         let mut solved = Solved::default();
         loop {
             let before = self.sizes();
+            self.link_class_origins();
             let mut linked = Vec::new();
             for (index, function) in self.call_edges() {
                 if !solved.linked.insert((index, function)) {
@@ -2391,7 +2741,11 @@ impl Graph {
                         linked.push((argument.clone(), arguments.at(Step::Index), call.owner));
                     }
                 }
-                linked.push((Place::new(function).at(Step::Result), call.result.clone(), call.owner));
+                let result = self
+                    .field_initializers
+                    .get(&function)
+                    .map_or_else(|| call.result.clone(), |field| call.result.at(field.clone()));
+                linked.push((Place::new(function).at(Step::Result), result, call.owner));
                 self.reachable.insert(function);
             }
             self.copies.extend(linked);
@@ -2564,7 +2918,7 @@ impl Graph {
             if !aliased.is_empty() {
                 solved.alias_targets.clear();
             }
-            let mut runaway = IndexSet::new();
+            let mut runaway = IndexMap::new();
             for set in [
                 EffectSet::FunctionNumeric,
                 EffectSet::FunctionWrites,
@@ -2614,17 +2968,21 @@ impl Graph {
                 break;
             }
         }
+        drop(solved);
         let mut entry_history: IndexMap<Span, IndexSet<Span>> = IndexMap::new();
+        // Call targets are fixed now. Both history passes use the same ordered targets.
+        let mut callees: IndexMap<usize, Vec<Span>> = IndexMap::new();
+        for (call, function) in self.call_edges() {
+            callees.entry(call).or_default().push(function);
+        }
         loop {
             let before = entry_history.values().map(IndexSet::len).sum::<usize>();
-            for call in &self.calls {
-                if !self.reachable.contains(&call.owner) {
-                    continue;
-                }
+            for (&index, targets) in &callees {
+                let call = &self.calls[index];
                 let mut prior = entry_history.get(&call.owner).cloned().unwrap_or_default();
                 prior.extend(&call.prior);
-                for (_, function) in self.values.iter().filter(|(value, _)| callable_at(value, &call.callee)) {
-                    entry_history.entry(*function).or_default().extend(&prior);
+                for &function in targets {
+                    entry_history.entry(function).or_default().extend(&prior);
                 }
             }
             if before == entry_history.values().map(IndexSet::len).sum::<usize>() {
@@ -2646,14 +3004,12 @@ impl Graph {
         loop {
             let mut next: IndexMap<Span, IndexSet<Span>> =
                 self.roots.iter().map(|root| (*root, IndexSet::new())).collect();
-            for call in &self.calls {
-                if !self.reachable.contains(&call.owner) {
-                    continue;
-                }
+            for (&index, targets) in &callees {
+                let call = &self.calls[index];
                 let mut prior = creation_entries.get(&call.owner).cloned().unwrap_or_default();
                 prior.extend(call.prior.difference(&repeating));
-                for (_, function) in self.values.iter().filter(|(value, _)| callable_at(value, &call.callee)) {
-                    next.entry(*function)
+                for &function in targets {
+                    next.entry(function)
                         .and_modify(|events| events.retain(|event| prior.contains(event)))
                         .or_insert_with(|| prior.clone());
                 }
@@ -2667,18 +3023,14 @@ impl Graph {
         // membership bitset reused (and cleared) across every result set.
         let mut seen = IdSet::default();
         let mut union = |start: &[Id], events: &mut dyn Iterator<Item = &Span>| -> Vec<Id> {
-            let mut out = Vec::new();
             let sets = events.filter_map(|event| self.write_events.get(event));
             for &id in start.iter().chain(sets.flat_map(|set| &set.order)) {
-                if seen.insert(id) {
-                    out.push(id);
-                }
+                seen.insert(id);
             }
-            for id in &out {
+            for id in &seen.order {
                 seen.bits[*id as usize / 64] = 0;
             }
-            seen.order.clear();
-            out
+            std::mem::take(&mut seen.order)
         };
         let mut capture_writes: IndexMap<Span, Vec<Id>> = self
             .function_writes
@@ -2755,7 +3107,7 @@ impl Graph {
 /// result program by program. `SP_DEBUG_EFFECTS_WORK=<file>` appends one
 /// `projections=<n> facts=<n>` line per solve instead. Release builds never read either.
 #[cfg(debug_assertions)]
-fn debug_dump(effects: &Effects, projections: u64, widened: &IndexSet<Span>) {
+fn debug_dump(effects: &Effects, projections: u64, widened: &IndexMap<Span, Widening>) {
     use std::collections::BTreeSet;
     use std::io::Write as _;
     let append = |path: &std::ffi::OsStr| {
@@ -2785,7 +3137,7 @@ fn debug_dump(effects: &Effects, projections: u64, widened: &IndexSet<Span>) {
     let span = |s: &Span| format!("{}:{}-{}", s.file, s.start, s.end);
     let place = |p: &Place| format!("{}{:?}", span(&p.binding), p.path);
     let mut lines = BTreeSet::new();
-    for s in widened {
+    for s in widened.keys() {
         lines.insert(format!("widened {}", span(s)));
     }
     for s in &effects.reassigned {
@@ -2891,6 +3243,110 @@ mod tests {
         assert_eq!(sibling.read_view_type(binding, &view, &literal), literal);
         let other = numeric(binding, vec![field("z"), Step::DynamicDescendants]);
         assert_eq!(other.read_view_type(binding, &view, &literal), literal);
+    }
+
+    #[test]
+    fn a_write_summary_can_replace_a_value_below_the_cut() {
+        let binding = Span {
+            file: 0,
+            start: 1,
+            end: 2,
+        };
+        let write = Place::new(binding).at(field("a")).at(Step::TypedDescendants(None));
+        let narrowed = Ty::Obj(IndexMap::from([("name".into(), (Ty::Str, false))]));
+        let declared = Ty::union([narrowed.clone(), Ty::Null, Ty::BoolLit(false)]);
+        for (view, expected) in [
+            (vec![field("a"), field("b")], &declared),
+            (vec![field("a")], &narrowed),
+            (vec![field("z"), field("b")], &narrowed),
+        ] {
+            assert_eq!(
+                &invalidate_paths(std::iter::once(&write), binding, &view, &narrowed, &declared),
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn a_named_write_summary_invalidates_reads_below_the_replaced_field() {
+        let binding = Span {
+            file: 0,
+            start: 1,
+            end: 2,
+        };
+        let summary = Step::TypedDescendants(Some("item".into()));
+        let write = Place::new(binding).at(field("a")).at(summary);
+        let narrowed = Ty::StrLit("open".into());
+        let declared = Ty::Str;
+        for (view, expected) in [
+            (vec![field("a"), field("item"), field("status")], &declared),
+            (vec![field("a"), field("status")], &narrowed),
+        ] {
+            assert_eq!(
+                &invalidate_paths(std::iter::once(&write), binding, &view, &narrowed, &declared),
+                expected,
+            );
+        }
+        let receiver = Ty::Obj(IndexMap::from([("item".into(), (Ty::Str, false))]));
+        let guarded = Ty::union([receiver.clone(), Ty::Null, Ty::BoolLit(false)]);
+        assert_eq!(
+            invalidate_paths(std::iter::once(&write), binding, &[field("a")], &receiver, &guarded),
+            receiver,
+        );
+        let items = Ty::Array(Box::new(Ty::Obj(IndexMap::from([("item".into(), (narrowed, false))]))));
+        let expected = Ty::Array(Box::new(receiver));
+        let guarded = Ty::union([expected.clone(), Ty::BoolLit(false)]);
+        assert_eq!(
+            invalidate_paths(std::iter::once(&write), binding, &[field("a")], &items, &guarded),
+            expected,
+        );
+    }
+
+    #[test]
+    fn a_numeric_summary_widens_literals_inside_nonempty_arrays() {
+        let binding = Span {
+            file: 0,
+            start: 1,
+            end: 2,
+        };
+        let summary = numeric(binding, vec![field("a"), Step::TypedDescendants(None)]);
+        let literal = Ty::NonEmptyArray(Box::new(Ty::Obj(IndexMap::from([(
+            "count".into(),
+            (Ty::NumLit(1.0), false),
+        )]))));
+        let number = Ty::NonEmptyArray(Box::new(Ty::Obj(IndexMap::from([("count".into(), (Ty::Num, false))]))));
+        for view in [vec![field("a")], vec![field("a"), field("items")]] {
+            assert_eq!(summary.read_view_type(binding, &view, &literal), number);
+        }
+    }
+
+    #[test]
+    fn a_write_summary_discards_nested_array_bounds_and_positions() {
+        let binding = Span {
+            file: 0,
+            start: 1,
+            end: 2,
+        };
+        let write = Place::new(binding).at(field("a")).at(Step::TypedDescendants(None));
+        let items = Ty::Array(Box::new(Ty::union([Ty::Str, Ty::Num])));
+        let expected = Ty::Obj(IndexMap::from([("items".into(), (items, false))]));
+        for items in [
+            Ty::Tuple(vec![Ty::Str, Ty::Num]),
+            Ty::ArrayLiteral(vec![Ty::Str, Ty::Num]),
+        ] {
+            let ty = Ty::Obj(IndexMap::from([("items".into(), (items, false))]));
+            let view = [field("a")];
+            assert_eq!(
+                invalidate_paths(std::iter::once(&write), binding, &view, &ty, &ty),
+                expected,
+            );
+        }
+        let ty = Ty::NonEmptyArray(Box::new(Ty::Num));
+        let view = [field("a"), field("items")];
+        assert_eq!(
+            invalidate_paths(std::iter::once(&write), binding, &view, &ty, &ty),
+            Ty::Array(Box::new(Ty::Num)),
+        );
     }
 
     #[test]

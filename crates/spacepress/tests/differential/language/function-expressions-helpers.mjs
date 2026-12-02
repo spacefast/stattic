@@ -21,6 +21,23 @@ export function hoistedVar() {
   return [fn(true), fn(false)];
 }
 
+export function bindMethods() {
+  const set = new Set(["member"]);
+  const has = Set.prototype.has;
+  const bound = has.bind(set);
+  const bind = has.bind;
+  const partial = bind.call(has, set, "member");
+  const other = new Set(["missing"]);
+  let unboundError = "";
+  try { has("member"); } catch (error) { unboundError = error.name; }
+  return {
+    methodIdentity: has === set.has,
+    membership: [bound("missing"), bound("member"), partial("missing")],
+    receiver: [bound.call(other, "member"), bound.apply(other, ["member"])],
+    unboundError,
+  };
+}
+
 // A const arrow or function expression that names its own binding: the closure is the whole
 // initializer, so it can only run after the binding holds it.
 export function selfBound() {

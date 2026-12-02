@@ -903,22 +903,19 @@ export interface CommentFilter {
 export type CommentOrder = Partial<Record<"id" | "postId" | "name" | "body" | "approved" | "notifiedAt" | "createdAt" | "author" | "updatedAt" | "deletedAt" | "deletedBy", "asc" | "desc">> | string;
 export interface Member {
 	id: Id<"members">;
-	email: string;
-	name: string;
 	plan: "free" | "pro";
+	email: string;
 	role: "guest" | "subscriber" | "author" | "editor" | "admin";
 }
 export interface MemberInsert {
-	email: string;
-	name: string;
 	plan?: "free" | "pro";
+	email: string;
 	role?: "guest" | "subscriber" | "author" | "editor" | "admin";
 	password?: string;
 }
 export interface MemberPatch {
-	email?: string;
-	name?: string;
 	plan?: "free" | "pro";
+	email?: string;
 	role?: "guest" | "subscriber" | "author" | "editor" | "admin";
 	password?: string;
 }
@@ -936,38 +933,6 @@ export interface MemberFilter {
 		isNull?: true;
 		isNotNull?: true;
 	};
-	email?: string | null | {
-		eq?: string | null;
-		ne?: string | null;
-		gt?: string;
-		gte?: string;
-		lt?: string;
-		lte?: string;
-		in?: string[];
-		notIn?: string[];
-		like?: string;
-		ilike?: string;
-		notLike?: string;
-		notIlike?: string;
-		isNull?: true;
-		isNotNull?: true;
-	};
-	name?: string | null | {
-		eq?: string | null;
-		ne?: string | null;
-		gt?: string;
-		gte?: string;
-		lt?: string;
-		lte?: string;
-		in?: string[];
-		notIn?: string[];
-		like?: string;
-		ilike?: string;
-		notLike?: string;
-		notIlike?: string;
-		isNull?: true;
-		isNotNull?: true;
-	};
 	plan?: "free" | "pro" | null | {
 		eq?: "free" | "pro" | null;
 		ne?: "free" | "pro" | null;
@@ -977,6 +942,22 @@ export interface MemberFilter {
 		lte?: "free" | "pro";
 		in?: ("free" | "pro")[];
 		notIn?: ("free" | "pro")[];
+		like?: string;
+		ilike?: string;
+		notLike?: string;
+		notIlike?: string;
+		isNull?: true;
+		isNotNull?: true;
+	};
+	email?: string | null | {
+		eq?: string | null;
+		ne?: string | null;
+		gt?: string;
+		gte?: string;
+		lt?: string;
+		lte?: string;
+		in?: string[];
+		notIn?: string[];
 		like?: string;
 		ilike?: string;
 		notLike?: string;
@@ -1004,7 +985,7 @@ export interface MemberFilter {
 	OR?: MemberFilter[];
 	NOT?: MemberFilter;
 }
-export type MemberOrder = Partial<Record<"id" | "email" | "name" | "plan" | "role", "asc" | "desc">> | string;
+export type MemberOrder = Partial<Record<"id" | "plan" | "email" | "role", "asc" | "desc">> | string;
 export interface Settings {
 	siteTitle: string;
 	tagline: string | null;

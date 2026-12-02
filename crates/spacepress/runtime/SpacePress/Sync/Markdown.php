@@ -102,7 +102,10 @@ final class Markdown {
 			// Component blocks are tags; the Markdown around and inside them is written as usual,
 			// each run of other blocks through this same gate.
 			$markdown = \SpacePress\Content\Blocks::fromBlocks( $parsed, static fn ( string $run ): string => self::fromBlocks( $run ) );
-			$lost     = self::first_loss( self::key( self::toBlocks( $markdown ) ), self::key( self::normalize_toolkit_markup( $blocks ) ) );
+			// Compared with the blocks as written back: a required field a block saved before it was
+			// required lacks is filled with its empty value, which is no loss.
+			$expected = Blocks::serialize( \SpacePress\Content\Blocks::completed( $parsed ) );
+			$lost     = self::first_loss( self::key( self::toBlocks( $markdown ) ), self::key( self::normalize_toolkit_markup( $expected ) ) );
 			if ( null !== $lost ) {
 				throw new HttpError( 422, 'not_representable', "$lost can't be written as Markdown; use *.html" );
 			}

@@ -1068,6 +1068,9 @@ function _stattic_spacepress_try_serve_asset(array $context, string $root, array
         _stattic_method_not_allowed('GET, HEAD');
     }
     $relative = substr($path, strlen($prefix));
+    if (str_contains($relative, "\0") || str_contains($relative, '\\') || preg_match('~(?:^|/)\.\.(?:/|$)~', $relative) === 1) {
+        _stattic_problem_response(404, 'not_found', 'No such SpacePress asset.');
+    }
     $extension = strtolower(pathinfo($relative, PATHINFO_EXTENSION));
     $types = [
         'js' => 'text/javascript',
@@ -1078,16 +1081,52 @@ function _stattic_spacepress_try_serve_asset(array $context, string $root, array
         'jpg' => 'image/jpeg',
         'jpeg' => 'image/jpeg',
         'webp' => 'image/webp',
+        'avif' => 'image/avif',
+        'gif' => 'image/gif',
+        'ico' => 'image/x-icon',
         'woff' => 'font/woff',
         'woff2' => 'font/woff2',
+        'ttf' => 'font/ttf',
+        'otf' => 'font/otf',
+        'eot' => 'application/vnd.ms-fontobject',
     ];
-    // Imported documents are public build assets. Other documents bundled
+    // Imported app assets (`sp/app/assets/<stem>-<hash>.<ext>`) and SpacePress
+    // app `public/` files are public build assets. Other documents bundled
     // inside the runtime or a plugin are not part of the app's asset surface.
-    if (preg_match('~^app/[a-f0-9]{64}/plugins/[^/]+/(?:sp|tp)/app/assets/[A-Za-z0-9_-]+-[a-f0-9]{16}\.(?:pdf|csv)$~D', $relative) === 1) {
-        $types['pdf'] = 'application/pdf';
-        $types['csv'] = 'text/csv';
+    $isAppAsset = preg_match(
+        '~^app/[a-f0-9]{64}/plugins/[^/]+/(?:(?:sp|tp)/app/assets/[A-Za-z0-9_.-]+-[a-f0-9]{12,16}\.[A-Za-z0-9]+|public/.+)$~D',
+        $relative
+    ) === 1;
+    if ($isAppAsset) {
+        $types += [
+            'bmp' => 'image/bmp',
+            'tif' => 'image/tiff',
+            'tiff' => 'image/tiff',
+            'apng' => 'image/apng',
+            'mp4' => 'video/mp4',
+            'webm' => 'video/webm',
+            'ogv' => 'video/ogg',
+            'ogg' => 'audio/ogg',
+            'mp3' => 'audio/mpeg',
+            'wav' => 'audio/wav',
+            'flac' => 'audio/flac',
+            'aac' => 'audio/aac',
+            'm4a' => 'audio/mp4',
+            'opus' => 'audio/opus',
+            'mov' => 'video/quicktime',
+            'pdf' => 'application/pdf',
+            'wasm' => 'application/wasm',
+            'txt' => 'text/plain',
+            'csv' => 'text/csv',
+            'xml' => 'application/xml',
+            'webmanifest' => 'application/manifest+json',
+            'glb' => 'model/gltf-binary',
+            'gltf' => 'model/gltf+json',
+            'zip' => 'application/zip',
+            'vtt' => 'text/vtt',
+        ];
     }
-    if (!isset($types[$extension]) || str_contains($relative, "\0")) {
+    if (!isset($types[$extension])) {
         _stattic_problem_response(404, 'not_found', 'No such SpacePress asset.');
     }
 
@@ -1135,11 +1174,15 @@ function _stattic_spacepress_try_serve_asset(array $context, string $root, array
             _stattic_render_content_type_blocked($policy);
         }
     }
+    $headers = ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'];
+    if ($extension === 'svg' || $extension === 'xml') {
+        $headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
+    }
     _stattic_response_send(
         200,
         (string) file_get_contents($resolved),
         $types[$extension],
-        ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']
+        $headers
     );
 }
 

@@ -212,15 +212,12 @@ impl Lowerer {
                 });
             }
             a::Statement::ExportAllDeclaration(d) => {
-                if d.exported.is_some() {
-                    return self.unsupported(
-                        d.span,
-                        "`export * as name`",
-                        "import the module and re-export the names you need",
-                    );
+                if d.export_kind == a::ImportOrExportKind::Type {
+                    return Ok(());
                 }
                 out.push(Stmt::ExportAll {
                     from: self.utf8(d.source.value.as_str(), d.source.span)?,
+                    exported: d.exported.as_ref().map(|name| self.export_name(name)).transpose()?,
                     span: self.sp(d.span),
                 });
             }
@@ -747,6 +744,21 @@ impl Lowerer {
                     a::ClassElement::TSIndexSignature(_) if self.erase_types => {}
                     a::ClassElement::PropertyDefinition(p) => {
                         let Some(name) = self.class_member_name(&p.key) else {
+                            if p.key.is_computed()
+                                && !p.r#static
+                                && p.decorators.is_empty()
+                                && !p.declare
+                                && let Some(key) = p.key.as_expression()
+                            {
+                                fields.push(ClassField {
+                                    key: ClassFieldKey::Symbol(self.expr(key)?),
+                                    is_static: false,
+                                    ann: self.annotation(p.type_annotation.as_ref())?,
+                                    init: p.value.as_ref().map(|e| self.expr(e)).transpose()?,
+                                    span: self.sp(p.span),
+                                });
+                                continue;
+                            }
                             return self.unsupported(p.span, "computed class fields", "use named fields");
                         };
                         let name = name?;
@@ -757,7 +769,7 @@ impl Lowerer {
                                 "rename the member",
                             );
                         }
-                        if p.computed
+                        if p.key.is_computed()
                             || !p.decorators.is_empty()
                             || p.declare
                             || type_only(p.accessibility.is_some_and(|a| a != a::TSAccessibility::Public))
@@ -783,14 +795,16 @@ impl Lowerer {
                             );
                         }
                         fields.push(ClassField {
-                            name: name.to_string(),
+                            key: ClassFieldKey::Named(name),
                             is_static: p.r#static,
                             ann: self.annotation(p.type_annotation.as_ref())?,
                             init: p.value.as_ref().map(|e| self.expr(e)).transpose()?,
                             span: self.sp(p.span),
                         });
                     }
-                    a::ClassElement::MethodDefinition(m) if m.computed && self.class_member_name(&m.key).is_none() => {
+                    a::ClassElement::MethodDefinition(m)
+                        if m.key.is_computed() && self.class_member_name(&m.key).is_none() =>
+                    {
                         // `[key](...) {}`: the evaluator requires the key to be a symbol.
                         if m.kind != a::MethodDefinitionKind::Method
                             || !m.decorators.is_empty()
@@ -802,12 +816,8 @@ impl Lowerer {
                                 "use a symbol-keyed method or a named accessor",
                             );
                         }
-                        if type_only(m.value.type_parameters.is_some()) || m.value.params.rest.is_some() {
-                            return self.unsupported(
-                                m.span,
-                                "generic or rest class methods",
-                                "use explicitly typed ordinary parameters",
-                            );
+                        if type_only(m.value.type_parameters.is_some()) {
+                            return self.unsupported(m.span, "generic class methods", "use concrete parameter types");
                         }
                         if m.value
                             .params
@@ -862,7 +872,7 @@ impl Lowerer {
                                 "rename the member",
                             );
                         }
-                        if m.computed
+                        if m.key.is_computed()
                             || !m.decorators.is_empty()
                             || type_only(m.accessibility.is_some_and(|a| a != a::TSAccessibility::Public))
                         {
@@ -873,12 +883,8 @@ impl Lowerer {
                             );
                         }
                         let accessor = matches!(m.kind, a::MethodDefinitionKind::Get | a::MethodDefinitionKind::Set);
-                        if type_only(m.value.type_parameters.is_some()) || m.value.params.rest.is_some() {
-                            return self.unsupported(
-                                m.span,
-                                "generic or rest class methods",
-                                "use explicitly typed ordinary parameters",
-                            );
+                        if type_only(m.value.type_parameters.is_some()) {
+                            return self.unsupported(m.span, "generic class methods", "use concrete parameter types");
                         }
                         self.super_call
                             .set(m.kind == a::MethodDefinitionKind::Constructor && base.is_some());
@@ -923,7 +929,7 @@ impl Lowerer {
                                     );
                                 }
                                 fields.push(ClassField {
-                                    name: i.name.to_string(),
+                                    key: ClassFieldKey::Named(i.name.to_string()),
                                     is_static: false,
                                     ann: self.annotation(p.type_annotation.as_ref())?,
                                     init: None,
@@ -1176,6 +1182,9 @@ impl Lowerer {
             });
         }
         if let Some(r) = &p.rest {
+            if !r.decorators.is_empty() {
+                return self.unsupported(r.span, "decorated rest parameters", "remove the parameter decorator");
+            }
             out.push(Param {
                 pat: self.pattern(&r.rest.argument)?,
                 ann: self.annotation(r.type_annotation.as_ref())?,
@@ -1579,7 +1588,7 @@ impl Lowerer {
                                     "use a plain property or a function",
                                 );
                             }
-                            if !p.computed && p.key.is_specific_static_name("__proto__") {
+                            if !p.key.is_computed() && p.key.is_specific_static_name("__proto__") {
                                 // `__proto__: null` makes a null-prototype object. Any other
                                 // value would install a prototype, which SpacePress doesn't model;
                                 // shorthand and methods define an own property only in name.
@@ -1591,7 +1600,7 @@ impl Lowerer {
                                     return self.unsupported(p.span, "prototype setter syntax", "only `__proto__: null` is supported; use a computed ['__proto__'] key for an own data property; custom prototypes aren't supported");
                                 }
                             }
-                            let key = if p.computed {
+                            let key = if p.key.is_computed() {
                                 PropKey::Computed(self.expr(p.key.to_expression())?)
                             } else {
                                 match self.static_name(&p.key) {
@@ -2100,7 +2109,7 @@ impl Lowerer {
                             props.push((PropKey::Static(id.binding.name.to_string()), pattern));
                         }
                         a::AssignmentTargetProperty::AssignmentTargetPropertyProperty(pp) => {
-                            let key = if pp.computed {
+                            let key = if pp.name.is_computed() {
                                 PropKey::Computed(self.expr(pp.name.to_expression())?)
                             } else {
                                 match self.static_name(&pp.name) {
@@ -2160,7 +2169,7 @@ impl Lowerer {
         Ok(match t {
             T::TSNumberKeyword(_) => TyAnn::Num,
             T::TSBigIntKeyword(_) => TyAnn::BigInt,
-            T::TSStringKeyword(_) => TyAnn::Str,
+            T::TSStringKeyword(_) | T::TSTemplateLiteralType(_) => TyAnn::Str,
             T::TSBooleanKeyword(_) => TyAnn::Bool,
             T::TSNullKeyword(_) => TyAnn::Null,
             T::TSUndefinedKeyword(_) => TyAnn::Undefined,
@@ -2330,7 +2339,10 @@ impl Lowerer {
         for m in members {
             match m {
                 a::TSSignature::TSPropertySignature(p) => {
-                    if matches!(p.key, a::PropertyKey::NumericLiteral(_)) {
+                    if matches!(
+                        p.key,
+                        a::PropertyKey::NumericLiteral(_) | a::PropertyKey::StaticNumericLiteral(_)
+                    ) {
                         return self.unsupported(
                             p.span,
                             "numeric property names in types",
@@ -2371,7 +2383,10 @@ impl Lowerer {
                     return Ok(TyAnn::Map(Box::new(self.ty(&i.type_annotation.type_annotation)?)));
                 }
                 a::TSSignature::TSMethodSignature(ms) => {
-                    if matches!(ms.key, a::PropertyKey::NumericLiteral(_)) {
+                    if matches!(
+                        ms.key,
+                        a::PropertyKey::NumericLiteral(_) | a::PropertyKey::StaticNumericLiteral(_)
+                    ) {
                         return self.unsupported(
                             ms.span,
                             "numeric property names in types",

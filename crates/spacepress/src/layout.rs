@@ -66,11 +66,13 @@ impl Layout {
     /// unset or if the file does not exist).
     pub fn from_project(project: &Path) -> Result<Self> {
         let entry = project.join(CONFIG);
-        match std::fs::read_to_string(&entry) {
-            Ok(source) => Self::from_config_source(&entry, &source),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(Diag::new(Span::NONE, format!("can't read {}: {e}", entry.display())).code(Code::Import)),
-        }
+        let disk = crate::loader::Disk;
+        let root = match crate::project_root::ProjectRoot::new(&disk, project) {
+            Ok(root) => root,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(Diag::new(Span::NONE, e.to_string()).code(Code::Import)),
+        };
+        Self::from_fs(&root.scoped(&disk), &entry)
     }
 
     /// Reads `defineConfig({ dir })` from a `spacepress.config.ts` source string through the given
@@ -115,7 +117,7 @@ impl Layout {
             };
             let is_dir = match &prop.key {
                 PropertyKey::StaticIdentifier(id) => id.name == "dir",
-                PropertyKey::StringLiteral(s) => s.value == "dir",
+                PropertyKey::StaticStringLiteral(s) | PropertyKey::StringLiteral(s) => s.value == "dir",
                 _ => false,
             };
             if !is_dir {
@@ -224,6 +226,11 @@ impl Layout {
 
     pub fn theme_tokens(&self) -> String {
         self.rel("_generated/theme.css")
+    }
+
+    /// `defineConfig({ style })`'s host token sheet (`crate::theme::host_css`).
+    pub fn theme_host_tokens(&self) -> String {
+        self.rel("_generated/theme-tokens.css")
     }
 
     pub fn frontend_styles(&self) -> String {

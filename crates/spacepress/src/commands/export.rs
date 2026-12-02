@@ -1,4 +1,4 @@
-//! `spacepress export [dir] [--out dir] [--site url] [--base /path] [--site-url https://…]`: the app's
+//! `spacepress export [dir] [--out dir] [--site url] [--base /path] [--site-url https://…] [--subset-fonts]`: the app's
 //! `sp/app/` pages as a static site that needs no WordPress to serve it
 //! (docs/decisions/2026-11-13-static-output.md).
 //!
@@ -19,6 +19,8 @@
 //! request, the sign-in or comment form, the REST API) is refused, with the page and the fix: the
 //! link would 404 on the static host. With `--site`, sign-in, comment and action URLs stay on the
 //! hosted site and keep working there.
+
+mod fonts;
 
 use crate::sync::client::{Client, Credential};
 use serde_json::Value;
@@ -56,7 +58,7 @@ static CSS_REFERENCE: LazyLock<regex::Regex> =
 static NOINDEX: LazyLock<regex::Regex> =
     LazyLock::new(|| pattern(r#"(?i)<meta name=['"]robots['"] content=['"][^'"]*noindex"#));
 
-const USAGE: &str = "usage: spacepress export [dir] [--out dir] [--site url] [--base /path] [--site-url https://example.com]   (--site: as an editor)";
+const USAGE: &str = "usage: spacepress export [dir] [--out dir] [--site url] [--base /path] [--site-url https://example.com] [--subset-fonts]   (--site: as an editor)";
 
 /// WordPress endpoints a page may link or post to that stay on the hosted site with `--site`.
 const HOSTED: &[&str] = &["/wp-login.php", "/wp-comments-post.php", "/wp-admin", "/identity"];
@@ -67,6 +69,7 @@ struct Flags {
     site: Option<String>,
     base: String,
     site_url: Option<String>,
+    subset_fonts: bool,
 }
 
 fn parse(args: &[String]) -> Result<Flags, String> {
@@ -76,12 +79,14 @@ fn parse(args: &[String]) -> Result<Flags, String> {
         site: None,
         base: String::new(),
         site_url: None,
+        subset_fonts: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value\n{USAGE}"));
         match a.as_str() {
             "--out" => flags.out = Some(PathBuf::from(value("--out")?)),
+            "--subset-fonts" => flags.subset_fonts = true,
             "--site" => flags.site = Some(value("--site")?),
             "--base" => {
                 let base = value("--base")?;
@@ -303,9 +308,14 @@ impl Drop for Local {
 /// A response: status, lowercase header names to values, and the body.
 type Fetched = (u16, BTreeMap<String, String>, Vec<u8>);
 
+fn has_style_policy(headers: &BTreeMap<String, String>) -> bool {
+    headers.contains_key("content-security-policy") || headers.contains_key("content-security-policy-report-only")
+}
+
 struct Page {
     path: String,
     html: String,
+    has_style_policy: bool,
     markdown: Option<String>,
 }
 
@@ -440,6 +450,7 @@ impl<'a> Export<'a> {
             pages.push(Page {
                 path,
                 html: String::from_utf8_lossy(&body).into_owned(),
+                has_style_policy: has_style_policy(&headers),
                 markdown,
             });
         }
@@ -450,7 +461,7 @@ impl<'a> Export<'a> {
         let pages = self.pages()?;
         let exported: BTreeSet<String> = pages.iter().map(|p| p.path.clone()).collect();
         let nf = &self.listing["notFound"];
-        let (status, _, not_found) =
+        let (status, not_found_headers, not_found) =
             self.get(nf["path"].as_str().unwrap_or("/__sp-not-found"), nf["token"].as_str())?;
         if status != 404 {
             return Err(format!(
@@ -545,6 +556,17 @@ impl<'a> Export<'a> {
                     "{path}: different asset queries return different content; use distinct paths for static export"
                 ));
             }
+        }
+        if self.flags.subset_fonts {
+            let mut documents = pages
+                .iter()
+                .filter(|page| !page.has_style_policy)
+                .map(|page| Ok((page.path.clone(), file_of(&page.path, "html")?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            if !has_style_policy(&not_found_headers) {
+                documents.push(("/404".into(), "404.html".into()));
+            }
+            files += fonts::optimize(stage.path(), &self.flags.base, &written, &documents)?;
         }
         // Redirects: a `_redirects` file, and a refresh page at each old URL for hosts without rules.
         let mut rules = String::new();

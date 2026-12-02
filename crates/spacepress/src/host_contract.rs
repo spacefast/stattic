@@ -1,4 +1,4 @@
-//! What a host (Spacefast, or any platform that compiles and mounts SpacePress apps itself) relies on,
+//! What a host (any platform that compiles and mounts SpacePress apps itself) relies on,
 //! stated once. The hosted manifest carries it (`bundle::compile_tree`), and `www/content/docs/reference/host-contract.md`
 //! is generated from it (`tests/host_contract.rs` fails when the doc is stale).
 //!
@@ -26,7 +26,7 @@ pub const RESERVED_PATHS: &[(&str, &str)] = &[
     ("/wp-json/spacepress-identity/v1/*", "SpacePress Identity's REST API"),
     (
         "/wp-admin/new/*",
-        "SpacePress Admin, unless the app sets `admin: false`: served by wp-admin's `admin.php?page=spacepress-admin`. Apache applies the plugin's `.htaccess` rule; any other server must send a path that is not a file to WordPress's `index.php`, which redirects it to `admin.php?page=spacepress-admin&p=<route>`",
+        "SpacePress Admin, unless the app sets `admin: false`: served by wp-admin's `admin.php?page=spacepress-admin`. Apache applies the plugin's `.htaccess` rule; any other server must send a path that is not a file to WordPress's `index.php`, which redirects it to `admin.php?page=spacepress-admin&p=<route>`. `?embed=1` renders any route without the admin's sidebar for a page that frames it, `&theme=light|dark` sets its theme, and the framing page changes it with `postMessage({type: 'spacepress:theme', theme: 'light'|'dark'})`; the admin answers `{type: 'spacepress:ready', route}` and then `{type: 'spacepress:route', route}` on each navigation. The Users route is `/wp-admin/new/users` (tabs `/users/list/app` and `/users/list/members` once a member exists)",
     ),
 ];
 
@@ -79,7 +79,32 @@ pub const HOOKS: &[(&str, &str, &str)] = &[
     (
         "sp_identity_providers",
         "filter",
-        "OpenID Connect sign-in providers SpacePress Identity offers",
+        "OpenID Connect sign-in providers SpacePress Identity offers, after the app's own (`SP_IDENTITY_GOOGLE_*`, `SP_IDENTITY_OIDC_*` variables): add an entry keyed by provider name, keep the others",
+    ),
+    (
+        "sp_identity_provider_account",
+        "filter",
+        "the WordPress user an external identity signs in to the first time, with `($userId, $issuer, $subject, $provider)`: return a user the host already keeps for that person (a Space member), or `0` to let SpacePress Identity create an app user; never matched by email",
+    ),
+    (
+        "sp_member_role",
+        "filter",
+        "a Space member's role as the host names it, with `($role, $userId)`, shown read-only on the Users screen; members are the `wp_users` rows with `_spacefast_principal_kind` user meta (`_spacefast_principal_avatar_url` is their avatar)",
+    ),
+    (
+        "sp_host_label",
+        "filter",
+        "optional: the host's name as the Users screen and its refusals show it (\"Managed by %s\", \"Space members are managed in %s.\"), as plain text; defaults to the `SP_HOST_LABEL` constant, and without either the screen says \"the host\" and `sp_account.managed_by` is `null`",
+    ),
+    (
+        "sp_members_url",
+        "filter",
+        "where the host manages the Space's members, with `($url, $userId)`, linked from a member's row",
+    ),
+    (
+        "sp_admin_frame_ancestors",
+        "filter",
+        "the `frame-ancestors` sources SpacePress Admin sends (default `'self'`; none on a managed build, where the host's own policy applies); the admin never sends `X-Frame-Options`",
     ),
     (
         "sp_identity_rest_cookie_auth",
@@ -115,6 +140,11 @@ pub const HOOKS: &[(&str, &str, &str)] = &[
         "sp_api_namespace",
         "filter",
         "overrides the app REST API namespace under `/wp-json/` (default `spacepress/v1`, or `SP_API_NAMESPACE` constant)",
+    ),
+    (
+        "sp_inline_stylesheet_limit",
+        "filter",
+        "maximum stylesheet size in bytes to inline on a route. Defaults to 4096. Return the integer 0 to serve every imported stylesheet as a separately cacheable file",
     ),
     (
         "sp_identity_api_namespace",
@@ -159,7 +189,7 @@ pub const SEALED: &str = "When the app sets `sealed: true`, the hosted manifest 
 pub const PREBUILT: &str = "A build with prebuilt pages writes their HTML and Markdown below `wp-content/cache/spacepress-prebuilt/` (moved by the `sp_prebuilt_dir` filter), and PHP serves them: `SpacePress\\Render\\Prebuilt::serve()` answers at `plugins_loaded` when the request, its cookies, the site's visibility and the file's age allow it, and lets WordPress render otherwise. A host must not serve these files directly, from its web server or any cache of its own, and must not expose the folder over HTTP: deny requests to it as it does for other private paths. Whether a file may be served is decided per request, and only `serve()` decides it. A host's page cache stores and purges these answers as it does any other page. The rebuild runs as the `sp_prebuild` Action Scheduler action, on the host's jobs worker like any other.";
 
 /// The table-prefix rule.
-pub const TABLE_PREFIX: &str = "SpacePress puts every table under WordPress's `$wpdb->prefix` and never changes it. App tables are `{prefix}sp_<table>`, system tables `{prefix}sp__<name>`, identity tables `{prefix}sp_identity_<name>`. The host owns the prefix: a host that binds several apps to one database gives each its own prefix before WordPress loads. An app's `existingTable` must be under that prefix, and not WordPress's, SpacePress's, Action Scheduler's, identity's or WooCommerce's own table, nor under another site's longer prefix, which need not end in `_`.";
+pub const TABLE_PREFIX: &str = "SpacePress puts every table under WordPress's `$wpdb->prefix` and never changes it. App tables are `{prefix}sp_<table>`, system tables `{prefix}sp__<name>`, identity tables `{prefix}sp_identity_<name>`. The host owns the prefix and sets it before WordPress loads. An app's `existingTable` must be under that prefix, and not WordPress's, SpacePress's, Action Scheduler's, identity's or WooCommerce's own table, nor under another site's longer prefix, which need not end in `_`.";
 
 /// The longest system name SpacePress adds after the prefix: `sp_identity_recovery_codes` (29). An app table adds `sp_` to a name the app chose, so a
 /// longer table name is the app's choice and is refused at deploy by MySQL's 64-character limit.

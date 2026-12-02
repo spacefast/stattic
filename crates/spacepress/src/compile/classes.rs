@@ -72,6 +72,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
     fn class_parameter(&mut self, p: &Param, module: usize) -> Result<Ty> {
         let ty = match &p.ann {
             Some(a) => self.resolve_runtime_ann(a, module)?,
+            None if self.javascript_module(module) && p.rest => Ty::Array(Box::new(Ty::Dynamic)),
             None if self.javascript_module(module) => Ty::Dynamic,
             None => match p.default.as_ref().map(|e| &e.kind) {
                 Some(ExprKind::Num(_)) => Ty::Num,
@@ -86,6 +87,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             },
         };
+        if p.rest
+            && !matches!(
+                ty,
+                Ty::Array(_) | Ty::NonEmptyArray(_) | Ty::Tuple(_) | Ty::ArrayLiteral(_)
+            )
+        {
+            return err(p.span, "rest class parameters need an array or tuple type");
+        }
         Ok(parameter_input_type(p, ty))
     }
 
@@ -207,11 +216,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
         );
         let mut privates = HashMap::new();
         for field in &c.fields {
-            if parent.is_some_and(|p| {
-                self.classes[&p]
-                    .methods
-                    .contains_key(&(field.is_static, field.name.clone()))
-            }) {
+            let Some(name) = field.name() else { continue };
+            if parent.is_some_and(|p| self.classes[&p].methods.contains_key(&(field.is_static, name.clone()))) {
                 return err(field.span, "fields cannot shadow inherited methods");
             }
             let ty = match &field.ann {
@@ -230,7 +236,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     // Static initializers already ran exactly once during module evaluation.
                     // Instance initializers must never run effects merely to infer a type.
                     let value = if field.is_static {
-                        class.statics[&field.name].clone()
+                        class.statics[name].clone()
                     } else {
                         if !data_initializer(init) {
                             return Err(inference_error());
@@ -251,24 +257,24 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 ty
             };
             if field.is_static {
-                let value = &class.statics[&field.name];
+                let value = &class.statics[name];
                 validate_captured_data(value, field.span, &mut HashSet::new())?;
                 if !assignable(&ty_of_data(value), &ty) {
                     return err(field.span, "static field initializer does not match its declared type");
                 }
             }
-            if field.name.starts_with('#') {
-                privates.insert((field.is_static, field.name.clone()), ty);
+            if name.starts_with('#') {
+                privates.insert((field.is_static, name.clone()), ty);
                 continue;
             }
             let target = if field.is_static { &mut statics } else { &mut fields };
-            if let Some((previous, _)) = target.get(&field.name)
+            if let Some((previous, _)) = target.get(name)
                 && !javascript
                 && (!assignable(&ty, previous) || !assignable(previous, &ty))
             {
                 return err(field.span, "an overridden field must retain its inherited type");
             }
-            target.insert(field.name.clone(), (ty, false));
+            target.insert(name.clone(), (ty, false));
         }
         let instance = Ty::Instance(identity, Box::new(Ty::Obj(fields)));
         let statics = Ty::Obj(statics);
@@ -382,7 +388,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         );
         // Access rules may encounter a class compiled earlier by an action. Validate each use below too.
         let mut field_body = String::new();
-        if c.fields.iter().any(|f| !f.is_static && f.name.starts_with('#'))
+        if c.fields
+            .iter()
+            .any(|f| !f.is_static && f.name().is_some_and(|name| name.starts_with('#')))
             || c.methods
                 .iter()
                 .any(|(name, is_static, _)| !is_static && name.starts_with('#'))
@@ -391,9 +399,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
         let receiver_ty = |instance: &Ty| if javascript { Ty::Dynamic } else { instance.clone() };
         for field in c.fields.iter().filter(|f| !f.is_static) {
+            let name = field.name();
             let value = match &field.init {
                 Some(_) => {
-                    let helper = self.unique_name(&format!("{}_init_{}", c.name, field.name));
+                    let label = name.map_or("symbol", String::as_str);
+                    let helper = self.unique_name(&format!("{}_init_{label}", c.name));
                     let f = field.initializer(class.env.module).expect("initialized field");
                     let closure = Rc::new(Closure::new(f, constructing_env.clone()));
                     let initializing = if javascript {
@@ -405,27 +415,39 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let Ty::Fn(_, result) = &self.helper_types[&closure_key(&closure)] else {
                         unreachable!()
                     };
-                    let want = match self.classes[&id].privates.get(&(false, field.name.clone())) {
-                        Some(ty) => ty.clone(),
-                        None => instance.field(&field.name).expect("class field").0,
-                    };
-                    if !assignable(result, &want) {
-                        return err(
-                            field.span,
-                            "field initializer does not match its inferred type; annotate the field",
-                        );
+                    if let Some(name) = name {
+                        let want = self.classes[&id]
+                            .privates
+                            .get(&(false, name.clone()))
+                            .cloned()
+                            .unwrap_or_else(|| instance.field(name).expect("class field").0);
+                        if !assignable(result, &want) {
+                            return err(
+                                field.span,
+                                "field initializer does not match its inferred type; annotate the field",
+                            );
+                        }
                     }
                     format!("\\SpacePressApp\\{helper}($__sp_this)")
                 }
-                None => "\\SpacePress\\Js::undefined()".into(),
+                None => "\\SpacePress\\JsUndefined::Value".into(),
             };
-            if field.name.starts_with('#') {
-                field_body.push_str(&format!(
-                    "\t$__sp_class->privateDefine($__sp_this, {}, {value});\n",
-                    php_str(&field.name)
-                ));
-            } else {
-                field_body.push_str(&format!("\t$__sp_this->p[{}] = {value};\n", php_str(&field.name)));
+            match name {
+                Some(name) if name.starts_with('#') => {
+                    writeln!(
+                        field_body,
+                        "\t$__sp_class->privateDefine($__sp_this, {}, {value});",
+                        php_str(name)
+                    )
+                    .unwrap();
+                }
+                Some(name) => {
+                    writeln!(field_body, "\t$__sp_this->p[{}] = {value};", php_str(name)).unwrap();
+                }
+                None => {
+                    let key = self.symbol_php(&class.symbol_field_keys[&field.span]);
+                    writeln!(field_body, "\t$__sp_this->define_symbol({key}, {value});").unwrap();
+                }
             }
         }
         writeln!(
@@ -588,7 +610,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             let helper = self.unique_name(&format!("{}_symbol_method", c.name));
             let closure = Rc::new(Closure::new(method.func.clone(), env.clone()));
-            let params = vec![Ty::Dynamic; method.func.params.len()];
+            let params = method
+                .func
+                .params
+                .iter()
+                .map(|param| self.class_parameter(param, method.func.module))
+                .collect::<Result<Vec<_>>>()?;
             self.compile_function(&closure, &helper, Some(params), None, db_mode)?;
             let key = self.symbol_php(key);
             symbol_entries[method.is_static as usize].push(format!(
@@ -622,7 +649,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             (None, Some(builtin)) => format!("\\SpacePress\\JsClass::builtin({})", php_str(builtin)),
             (None, None) => "null".into(),
         };
-        writeln!(self.output, "function {name}(): \\SpacePress\\JsClass {{\n\tstatic $class;\n\treturn $class ??= new \\SpacePress\\JsClass({parent_php}, {ctor}, \\Closure::fromCallable({}), [{}], [{}], {data}, [{}], [{}], {private_statics}, [{instance_accessors}], [{static_accessors}], symbolMethods: [{symbol_methods}], staticSymbolMethods: [{static_symbol_methods}], prototypeSymbols: [{prototype_symbols}]);\n}}\n", php_str(&format!("\\SpacePressApp\\{fields_name}")), own_methods.join(", "), static_methods.join(", "), private_methods.join(", "), static_private_methods.join(", ")).unwrap();
+        let class_name = php_str(&c.name);
+        writeln!(self.output, "function {name}(): \\SpacePress\\JsClass {{\n\tstatic $class;\n\treturn $class ??= new \\SpacePress\\JsClass({parent_php}, {ctor}, \\Closure::fromCallable({}), [{}], [{}], {data}, [{}], [{}], {private_statics}, [{instance_accessors}], [{static_accessors}], symbolMethods: [{symbol_methods}], staticSymbolMethods: [{static_symbol_methods}], prototypeSymbols: [{prototype_symbols}], class_name: {class_name});\n}}\n", php_str(&format!("\\SpacePressApp\\{fields_name}")), own_methods.join(", "), static_methods.join(", "), private_methods.join(", "), static_private_methods.join(", ")).unwrap();
         Ok(id)
     }
 
@@ -648,8 +676,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
     fn checked_class_args(&mut self, signature: &Ty, args: &[ArrEl], span: Span) -> Result<Vec<String>> {
         let Ty::Fn(params, _) = signature else { unreachable!() };
         let argv = self.plain_args(args)?;
+        let minimum_rest = match params.last() {
+            Some(Ty::Rest(container)) => match container.as_ref() {
+                Ty::Tuple(elements) | Ty::ArrayLiteral(elements) => elements.len(),
+                Ty::NonEmptyArray(_) => 1,
+                _ => 0,
+            },
+            _ => 0,
+        };
         if argv.len() > params.len() && !matches!(params.last(), Some(Ty::Rest(_)))
             || params.iter().skip(argv.len()).any(|t| !accepts_omission(t))
+            || minimum_rest > 0 && argv.len() < params.len() - 1 + minimum_rest
         {
             return err(span, "wrong number of class arguments");
         }
@@ -768,7 +805,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(Out::atom(php, (**ret).clone()))
     }
 
-    fn class_access_guard(&self, span: Span) -> Result<()> {
+    pub(super) fn class_access_guard(&self, span: Span) -> Result<()> {
         if self.fx.as_ref().is_some_and(|f| f.db_mode.is_restricted()) {
             // Until method effects participate in access-rule authority, refuse the seam entirely.
             return err_help(
@@ -914,7 +951,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let mut scope = Some(self.fx().env.clone());
         while let Some(current) = scope {
             if let Some(Value::Class(class)) = current.vars.borrow().get(":class").map(|b| b.value.clone()) {
-                let declares = class.class.fields.iter().any(|f| f.name == name)
+                let declares = class
+                    .class
+                    .fields
+                    .iter()
+                    .any(|f| f.name().is_some_and(|field| field == name))
                     || class.class.methods.iter().any(|(m, _, _)| m == name);
                 if declares {
                     let id = self.ensure_class(&class)?;
@@ -952,7 +993,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             let tmp = self.tmp_var();
             return Ok(Out::atom(
                 format!(
-                    "(\\SpacePress\\Js::isNullish({tmp} = {}) ? \\SpacePress\\Js::undefined() : {})",
+                    "(\\SpacePress\\Js::isNullish({tmp} = {}) ? \\SpacePress\\JsUndefined::Value : {})",
                     receiver.php,
                     read(&tmp)
                 ),
@@ -975,7 +1016,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let mut scope = self.fx.as_ref().map(|f| f.env.clone());
         while let Some(current) = scope {
             if let Some(Value::Class(class)) = current.vars.borrow().get(":class").map(|b| b.value.clone()) {
-                if class.class.fields.iter().any(|f| f.name == name) {
+                if class
+                    .class
+                    .fields
+                    .iter()
+                    .any(|f| f.name().is_some_and(|field| field == name))
+                {
                     return false;
                 }
                 if class.class.methods.iter().any(|(m, _, _)| m == name) {
@@ -1023,7 +1069,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             let tmp = self.tmp_var();
             return Ok(Out::atom(
                 format!(
-                    "(\\SpacePress\\Js::isNullish({tmp} = {}) ? \\SpacePress\\Js::undefined() : {})",
+                    "(\\SpacePress\\Js::isNullish({tmp} = {}) ? \\SpacePress\\JsUndefined::Value : {})",
                     receiver.php,
                     call(&tmp)
                 ),
@@ -1074,7 +1120,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let tmp = self.tmp_var();
         Ok(Out::atom(
             format!(
-                "(({tmp} = \\SpacePressApp\\{found}) === \\SpacePress\\JsClass::absent() ? \\SpacePress\\Js::undefined() : {tmp})"
+                "(({tmp} = \\SpacePressApp\\{found}) === \\SpacePress\\JsClass::absent() ? \\SpacePress\\JsUndefined::Value : {tmp})"
             ),
             ty,
         ))

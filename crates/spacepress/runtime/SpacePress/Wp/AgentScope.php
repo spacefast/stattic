@@ -858,11 +858,16 @@ final class AgentScope {
 		document.addEventListener('DOMContentLoaded', function () {
 			wp.hooks.addFilter(<?php echo wp_json_encode( $filter ); ?>, 'sp/scope', function (request) {
 				var abilities = document.getElementById('spacepress-scope-abilities').value.split(/\s+/).filter(Boolean);
-				request[<?php echo wp_json_encode( self::KEY ); ?>] = {
+				var scope = {
 					write: document.getElementById('spacepress-scope-write').checked,
-					personal: document.getElementById('spacepress-scope-personal').checked,
-					abilities: abilities.length ? abilities : null
+					personal: document.getElementById('spacepress-scope-personal').checked
 				};
+				// No limit is no key: the form is sent form-encoded, where a null arrives as an empty
+				// string and REST reads that as an empty list, which is "no abilities at all".
+				if (abilities.length) {
+					scope.abilities = abilities;
+				}
+				request[<?php echo wp_json_encode( self::KEY ); ?>] = scope;
 				return request;
 			});
 		});

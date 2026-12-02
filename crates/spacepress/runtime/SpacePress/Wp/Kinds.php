@@ -490,30 +490,35 @@ final class Kinds {
 	 * @param array<string, array> $locations core's `/wp/v2/menu-locations` answer
 	 * @param callable(int): list<array> $items a menu's items from `/wp/v2/menu-items?menus=<id>`
 	 */
-	public static function menus( array $locations, callable $items ): array {
+	public static function menus( array $locations, callable $items, bool $details = false ): array {
 		$out = array();
 		foreach ( $locations as $location ) {
 			if ( ! is_array( $location ) ) {
 				continue;
 			}
-			$menu  = (int) ( $location['menu'] ?? 0 );
+			$menu    = (int) ( $location['menu'] ?? 0 );
+			$entries = $menu > 0 ? $items( $menu ) : array();
+			usort( $entries, static fn ( array $a, array $b ) => ( $a['menu_order'] ?? 0 ) <=> ( $b['menu_order'] ?? 0 ) );
+			$children = array();
+			foreach ( $entries as $item ) {
+				$children[ (int) ( $item['parent'] ?? 0 ) ][] = $item;
+			}
 			$out[] = array(
 				'location' => (string) ( $location['name'] ?? '' ),
-				'items'    => $menu > 0 ? self::tree( $items( $menu ) ) : array(),
-			);
+				'items'    => self::tree( $children, 0, $details ),
+			) + ( $details ? array(
+				'id'    => $menu,
+				'label' => (string) ( $location['description'] ?? $location['name'] ?? '' ),
+			) : array() );
 		}
 
 		return $out;
 	}
 
-	/** @param list<array> $items core menu items, flat */
-	private static function tree( array $items, int $parent = 0 ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.parentFound -- Preserve the existing PHP parameter name.
+	/** @param array<int, list<array>> $children Core menu items by parent ID, in display order. */
+	private static function tree( array $children, int $parent_id, bool $details ): array {
 		$out = array();
-		usort( $items, static fn ( array $a, array $b ) => ( $a['menu_order'] ?? 0 ) <=> ( $b['menu_order'] ?? 0 ) );
-		foreach ( $items as $item ) {
-			if ( (int) ( $item['parent'] ?? 0 ) !== $parent ) {
-				continue;
-			}
+		foreach ( $children[ $parent_id ] ?? array() as $item ) {
 			$out[] = array(
 				'label'    => self::text( $item['title'] ?? null ),
 				'url'      => $item['url'] ?? null,
@@ -521,8 +526,13 @@ final class Kinds {
 					'kind' => (string) ( $item['object'] ?? '' ),
 					'id'   => (int) $item['object_id'],
 				) : null,
-				'children' => self::tree( $items, (int) ( $item['id'] ?? 0 ) ),
-			);
+				'children' => self::tree( $children, (int) $item['id'], $details ),
+			) + ( $details ? array(
+				'id'         => (int) $item['id'],
+				'target'     => (string) ( $item['target'] ?? '' ),
+				'titleAttr'  => (string) ( $item['attr_title'] ?? '' ),
+				'cssClasses' => trim( implode( ' ', $item['classes'] ?? array() ) ),
+			) : array() );
 		}
 
 		return $out;
@@ -596,6 +606,10 @@ final class Kinds {
 				'destructive' => (bool) ( $a['destructive'] ?? false ),
 				'output'      => $a['output'] ?? null,
 			);
+		}
+
+		if ( ! isset( $kinds['page-fragments'] ) && ! isset( $described['globals']['page-fragments'] ) && has_filter( 'sp_public_page_fragments' ) ) {
+			$described['pageFragments'] = true;
 		}
 
 		return array_diff_key(

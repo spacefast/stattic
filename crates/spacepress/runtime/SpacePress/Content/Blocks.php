@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SpacePress\Content;
 
 use SpacePress\Html;
+use SpacePress\JsArray;
 use SpacePress\JsObject;
 use SpacePress\Seam;
 use SpacePress\Wp\Runtime;
@@ -36,6 +37,12 @@ final class Blocks {
 	/** Set while core's block renderer (the editor's preview) is answering. */
 	private static bool $previewing = false;
 
+	/** Set while it answers client/blocks.js, which edits the preview in place: text props are marked. */
+	private static bool $marking = false;
+
+	/** The four invisible characters a marked prop's path is spelled in, two bits each. */
+	private const DIGITS = array( "\u{200B}", "\u{200C}", "\u{200D}", "\u{2060}" );
+
 	/** @return array<string, array{tag: string, component: string, attributes: array<string, array>}> by block name */
 	public static function all(): array {
 		return Runtime::plugin()?->schema->contentBlocks() ?? array();
@@ -52,34 +59,45 @@ final class Blocks {
 	}
 
 	/**
-	 * init: each component block is a dynamic block, rendered by its component. One without
-	 * `children` is all props: core's `autoRegister` support (WordPress 7.0+) registers it in the
-	 * editor with a server-rendered preview and a sidebar field per prop. One with `children` holds
-	 * inner blocks, which `autoRegister` can't edit, so client/blocks.js registers it.
+	 * init: each component block is a dynamic block, rendered by its component. In the editor,
+	 * client/blocks.js edits it on its own preview: the server renders the component with each text
+	 * prop marked (self::mark), the script turns the marks into `data-sp-edit*` attributes on the
+	 * elements that show them, and a click there edits the prop in place. A block with `children`
+	 * holds inner blocks, edited where the component places them.
 	 */
 	public static function register(): void {
 		$blocks = self::all();
-		if ( array() !== $blocks ) {
-			add_filter(
-				'rest_request_before_callbacks',
-				static function ( mixed $response, array $handler, \WP_REST_Request $request ): mixed {
-					self::$previewing = str_starts_with( $request->get_route(), '/wp/v2/block-renderer/' );
-					return $response;
-				},
-				10,
-				3
-			);
+		if ( array() === $blocks ) {
+			return;
 		}
-		$nested = array_filter( $blocks, static fn ( array $spec ): bool => ! empty( $spec['children'] ) );
-		if ( array() !== $nested ) {
-			add_action(
-				'enqueue_block_editor_assets',
-				static function () use ( $nested ): void {
-					wp_enqueue_script( 'spacepress-content-blocks', plugins_url( 'sp/Content/client/blocks.js', \SpacePress\Wp\Runtime::file() ), array( 'wp-blocks', 'wp-block-editor', 'wp-components', 'wp-element' ), null, true );
-					wp_add_inline_script( 'spacepress-content-blocks', 'window.spContentBlocks = ' . wp_json_encode( $nested ) . ';', 'before' );
+		add_filter(
+			'rest_request_before_callbacks',
+			static function ( mixed $response, array $handler, \WP_REST_Request $request ): mixed {
+				self::$previewing = str_starts_with( $request->get_route(), '/wp/v2/block-renderer/' );
+				self::$marking    = self::$previewing && ! empty( $request->get_param( 'spEdit' ) ) && current_user_can( 'edit_posts' );
+				return $response;
+			},
+			10,
+			3
+		);
+		add_action(
+			'enqueue_block_editor_assets',
+			static function () use ( $blocks ): void {
+				$specs = array();
+				foreach ( $blocks as $name => $spec ) {
+					$specs[ $name ] = array(
+						'tag'        => $spec['tag'],
+						'attributes' => self::attributes( $spec ),
+						'fields'     => $spec['fields'] ?? array(),
+						'required'   => $spec['required'] ?? array(),
+						'children'   => ! empty( $spec['children'] ),
+					);
 				}
-			);
-		}
+				wp_enqueue_script( 'spacepress-inline', plugins_url( 'sp/Content/client/inline.js', \SpacePress\Wp\Runtime::file() ), array(), null, true );
+				wp_enqueue_script( 'spacepress-content-blocks', plugins_url( 'sp/Content/client/blocks.js', \SpacePress\Wp\Runtime::file() ), array( 'spacepress-inline', 'wp-api-fetch', 'wp-blocks', 'wp-block-editor', 'wp-components', 'wp-data', 'wp-element', 'wp-i18n', 'wp-url' ), null, true );
+				wp_add_inline_script( 'spacepress-content-blocks', 'window.spContentBlocks = ' . wp_json_encode( (object) $specs ) . ';', 'before' );
+			}
+		);
 		foreach ( $blocks as $name => $spec ) {
 			if ( \WP_Block_Type_Registry::get_instance()->is_registered( $name ) ) {
 				continue;
@@ -90,7 +108,7 @@ final class Blocks {
 					'title'           => $spec['tag'],
 					'category'        => 'design',
 					'attributes'      => self::attributes( $spec ),
-					'supports'        => array( 'html' => false ) + ( empty( $spec['children'] ) ? array( 'autoRegister' => true ) : array() ),
+					'supports'        => array( 'html' => false ),
 					'render_callback' => static fn ( array $attrs, string $content ): string => self::render( $spec, $attrs, $content ),
 				)
 			);
@@ -103,7 +121,10 @@ final class Blocks {
 	 * first value, so the select shows what is saved. An empty string is an unset prop (self::props).
 	 */
 	private static function attributes( array $spec ): array {
-		$attributes = $spec['attributes'];
+		// `required` inside object schemas is SpacePress's check of a Markdown tag (self::fits) and the
+		// editor's empty values, not WordPress's: core validates registered attributes on every render
+		// and would drop a block stored before a field became required.
+		$attributes = array_map( array( self::class, 'without_required' ), $spec['attributes'] );
 		foreach ( $attributes as $key => $attribute ) {
 			if ( ! isset( $attribute['enum'] ) ) {
 				continue;
@@ -116,6 +137,18 @@ final class Blocks {
 		}
 
 		return $attributes;
+	}
+
+	/** A schema with every `required` list removed, nested ones too. */
+	private static function without_required( array $schema ): array {
+		unset( $schema['required'] );
+		foreach ( array( 'items', 'properties' ) as $key ) {
+			if ( isset( $schema[ $key ] ) && is_array( $schema[ $key ] ) ) {
+				$schema[ $key ] = 'items' === $key ? self::without_required( $schema[ $key ] ) : array_map( array( self::class, 'without_required' ), $schema[ $key ] );
+			}
+		}
+
+		return $schema;
 	}
 
 	/**
@@ -142,6 +175,52 @@ final class Blocks {
 		return $props;
 	}
 
+	/** A stored list or object prop as the component reads it: a JavaScript array or object, by its schema. */
+	private static function js( mixed $value, array $schema ): mixed {
+		if ( ! is_array( $value ) ) {
+			return $value;
+		}
+		if ( 'array' === ( $schema['type'] ?? ( array_is_list( $value ) ? 'array' : 'object' ) ) ) {
+			return new JsArray( array_map( static fn ( mixed $item ): mixed => self::js( $item, $schema['items'] ?? array() ), array_values( $value ) ) );
+		}
+		$object = array();
+		foreach ( $value as $key => $member ) {
+			$object[ (string) $key ] = self::js( $member, $schema['properties'][ $key ] ?? array() );
+		}
+
+		return new JsObject( $object );
+	}
+
+	/**
+	 * The editor's preview: each text, media and link prop carries its path (`title`, `tiers.0.name`)
+	 * in invisible characters, which client/inline.js reads off the rendered HTML to find the element
+	 * that shows it. Text is wrapped (U+2063, the path, U+2062, the text, U+2064), so the script knows
+	 * where it starts and ends; a URL is followed by its mark (U+2063, the path, U+2064), so it still
+	 * starts with its scheme and passes the renderer's URL checks.
+	 */
+	private static function mark( mixed $value, array $field, string $path ): mixed {
+		$kind = $field['kind'] ?? null;
+		if ( is_string( $value ) && '' !== $value && in_array( $kind, array( 'text', 'media', 'url' ), true ) ) {
+			$code = '';
+			foreach ( str_split( $path ) as $byte ) {
+				for ( $shift = 6; $shift >= 0; $shift -= 2 ) {
+					$code .= self::DIGITS[ ( ord( $byte ) >> $shift ) & 3 ];
+				}
+			}
+			return 'text' === $kind ? "\u{2063}{$code}\u{2062}{$value}\u{2064}" : "{$value}\u{2063}{$code}\u{2064}";
+		}
+		if ( ! is_array( $value ) ) {
+			return $value;
+		}
+		$out = array();
+		foreach ( $value as $key => $member ) {
+			$inner       = 'list' === $kind ? ( $field['item'] ?? array() ) : ( $field['fields'][ $key ] ?? array() );
+			$out[ $key ] = self::mark( $member, $inner, "$path.$key" );
+		}
+
+		return $out;
+	}
+
 	/** The component, called with the block's attributes as props and its rendered inner blocks as `children`. */
 	private static function render( array $spec, array $attrs, string $content ): string {
 		$plugin   = Runtime::plugin();
@@ -150,10 +229,28 @@ final class Blocks {
 			return '';
 		}
 		$plugin->app();
-		$props             = self::props( $spec, $attrs );
-		$props['children'] = Html::raw( $content );
-		$fn                = '\\SpacePressApp\\' . $function;
-		$html              = Html::child( Html::component( $fn( ... ), new JsObject( $props ) ) );
+		$fn   = '\\SpacePressApp\\' . $function;
+		$call = static function ( bool $marked ) use ( $spec, $attrs, $content, $fn ): string {
+			$props = array();
+			foreach ( self::props( $spec, $attrs ) as $key => $value ) {
+				$value         = $marked ? self::mark( $value, $spec['fields'][ $key ] ?? array(), (string) $key ) : $value;
+				$props[ $key ] = self::js( $value, $spec['attributes'][ $key ] ?? array() );
+			}
+			// The editor places the block's inner blocks where the component puts its children.
+			$props['children'] = Html::raw( $marked && ! empty( $spec['children'] ) ? '<div data-sp-children=""></div>' : $content );
+
+			return Html::child( Html::component( $fn( ... ), new JsObject( $props ) ) );
+		};
+		try {
+			$html = $call( self::$marking );
+		} catch ( \Throwable $error ) {
+			// A component that uses a prop as a key (`ICONS[name]`) can't read a marked value: the
+			// preview renders unmarked, and its props are edited in the sidebar.
+			if ( ! self::$marking ) {
+				throw $error;
+			}
+			$html = $call( false );
+		}
 
 		// The editor's preview (core's block renderer) puts the block's own box on the output's one
 		// root element. Output with none (nothing, or bare text) or several gets one, so the block
@@ -264,30 +361,114 @@ final class Blocks {
 
 	/**
 	 * A line that opens a component: `<Callout type="warning">` or `<Callout ... />`, alone on its
-	 * line. Attribute values are double-quoted strings, `{true}`/`{false}`, or `{number}`.
+	 * line. Attribute values are double-quoted strings, `{true}`/`{false}`, `{number}`, or a list or
+	 * object as JSON: `tiers={[{"name":"Pro"}]}`.
 	 *
 	 * @return ?\ArrayObject{0: string, 1: array<string, mixed>, 2: bool}
 	 */
 	private static function open_tag( string $line ): ?\ArrayObject {
-		if ( 1 !== preg_match( '/^ {0,3}<([A-Z][A-Za-z0-9]*)((?:\s+[a-z][A-Za-z0-9]*(?:=(?:"[^"]*"|\{[^}]*\}))?)*)\s*(\/?)>\s*$/', $line, $m ) ) {
+		if ( 1 !== preg_match( '/^ {0,3}<([A-Z][A-Za-z0-9]*)/', $line, $m ) ) {
 			return null;
 		}
+		$at    = strlen( $m[0] );
+		$n     = strlen( $line );
 		$attrs = array();
-		preg_match_all( '/([a-z][A-Za-z0-9]*)(?:=("([^"]*)"|\{([^}]*)\}))?/', $m[2], $pairs, PREG_SET_ORDER );
-		foreach ( $pairs as $pair ) {
-			$value = match ( true ) {
-				! isset( $pair[2] ) => true,
-				isset( $pair[4] ) && '' !== $pair[4] => match ( trim( $pair[4] ) ) {
-					'true' => true,
-					'false' => false,
-					default => is_numeric( trim( $pair[4] ) ) ? 0 + trim( $pair[4] ) : throw new \SpacePress\HttpError( 422, 'invalid_input', "{$pair[1]}={{$pair[4]}} isn't a value a block holds: use \"text\", {true}, {false} or a number" ),
-				},
-				default => html_entity_decode( $pair[3], ENT_QUOTES | ENT_HTML5 ),
-			};
-			$attrs[ $pair[1] ] = $value;
+		while ( true ) {
+			$space = strspn( $line, " \t", $at );
+			$at   += $space;
+			if ( 1 === preg_match( '/\G(\/?)>\s*$/', $line, $end, 0, $at ) ) {
+				return new \ArrayObject( array( $m[1], $attrs, '/' === $end[1] ) );
+			}
+			if ( 0 === $space || 1 !== preg_match( '/\G[a-z][A-Za-z0-9]*/', $line, $key, 0, $at ) ) {
+				return null;
+			}
+			$key = $key[0];
+			$at += strlen( $key );
+			if ( '=' !== ( $line[ $at ] ?? '' ) ) {
+				$attrs[ $key ] = true;
+				continue;
+			}
+			++$at;
+			if ( '"' === ( $line[ $at ] ?? '' ) ) {
+				$close = strpos( $line, '"', $at + 1 );
+				if ( false === $close ) {
+					return null;
+				}
+				$attrs[ $key ] = html_entity_decode( substr( $line, $at + 1, $close - $at - 1 ), ENT_QUOTES | ENT_HTML5 );
+				$at            = $close + 1;
+				continue;
+			}
+			if ( '{' !== ( $line[ $at ] ?? '' ) ) {
+				return null;
+			}
+			// The expression runs to its matching `}`: braces inside JSON strings don't count.
+			$depth  = 0;
+			$string = false;
+			for ( $i = $at; $i < $n; $i++ ) {
+				$c = $line[ $i ];
+				if ( $string ) {
+					$i     += '\\' === $c ? 1 : 0;
+					$string = '"' !== $c;
+				} elseif ( '"' === $c ) {
+					$string = true;
+				} elseif ( '{' === $c ) {
+					++$depth;
+				} elseif ( '}' === $c && 0 === --$depth ) {
+					break;
+				}
+			}
+			if ( $i >= $n ) {
+				return null;
+			}
+			$attrs[ $key ] = self::expression( $key, trim( substr( $line, $at + 1, $i - $at - 1 ) ) );
+			$at            = $i + 1;
 		}
+	}
 
-		return new \ArrayObject( array( $m[1], $attrs, '/' === $m[3] ) );
+	/** The value of `key={expression}`: true, false, a number, or JSON for a list or an object. */
+	private static function expression( string $key, string $source ): mixed {
+		if ( 'true' === $source || 'false' === $source ) {
+			return 'true' === $source;
+		}
+		if ( is_numeric( $source ) ) {
+			return 0 + $source;
+		}
+		$value = json_decode( $source, true );
+		if ( ( '[' === ( $source[0] ?? '' ) || '{' === ( $source[0] ?? '' ) ) && is_array( $value ) ) {
+			return $value;
+		}
+		throw new \SpacePress\HttpError( 422, 'invalid_input', "$key={{$source}} isn't a value a block holds: use \"text\", {true}, {false}, a number, or a list or object as JSON" );
+	}
+
+	/** Whether a value fits an attribute's schema (string, number, boolean, array or object, nested). */
+	private static function fits( mixed $value, array $schema ): bool {
+		return match ( $schema['type'] ?? null ) {
+			'string' => is_string( $value ) && ( ! isset( $schema['enum'] ) || in_array( $value, $schema['enum'], true ) ),
+			'boolean' => is_bool( $value ),
+			'number' => is_int( $value ) || is_float( $value ),
+			'array' => is_array( $value ) && array_is_list( $value ) && array_reduce( $value, static fn ( bool $ok, mixed $item ): bool => $ok && self::fits( $item, $schema['items'] ?? array() ), true ),
+			'object' => is_array( $value ) && ( array() === $value || ! array_is_list( $value ) ) && array_reduce(
+				array_keys( $value ),
+				static fn ( bool $ok, int|string $key ): bool => $ok && isset( $schema['properties'][ $key ] ) && ( null === $value[ $key ] || self::fits( $value[ $key ], $schema['properties'][ $key ] ) ),
+				true
+			) && array_reduce(
+				// Every field the component needs is there and set.
+				(array) ( $schema['required'] ?? array() ),
+				static fn ( bool $ok, mixed $key ): bool => $ok && is_string( $key ) && isset( $value[ $key ] ),
+				true
+			),
+			default => false,
+		};
+	}
+
+	/** What a schema takes, for an error: `"note" | "warning"`, `number`, `a list`. */
+	private static function takes( array $schema ): string {
+		return match ( true ) {
+			isset( $schema['enum'] ) => implode( ' | ', array_map( static fn ( $v ) => "\"$v\"", $schema['enum'] ) ),
+			'array' === ( $schema['type'] ?? null ) => 'a list of ' . self::takes( $schema['items'] ?? array() ),
+			'object' === ( $schema['type'] ?? null ) => 'an object with ' . implode( ', ', array_keys( $schema['properties'] ?? array() ) ) . ( array() === ( $schema['required'] ?? array() ) ? '' : ' (' . implode( ', ', (array) $schema['required'] ) . ' required)' ),
+			default => (string) ( $schema['type'] ?? 'nothing' ),
+		};
 	}
 
 	/** One component block: its attributes checked against the component's props, its content inside. */
@@ -298,14 +479,8 @@ final class Blocks {
 			if ( null === $type ) {
 				throw new \SpacePress\HttpError( 422, 'invalid_input', "<$tag> has no prop `$key`; it takes " . implode( ', ', array_keys( $spec['attributes'] ) ) );
 			}
-			$ok = match ( $type ) {
-				'string' => is_string( $value ) && ( ! isset( $spec['attributes'][ $key ]['enum'] ) || in_array( $value, $spec['attributes'][ $key ]['enum'], true ) ),
-				'boolean' => is_bool( $value ),
-				'number' => is_int( $value ) || is_float( $value ),
-				default => false,
-			};
-			if ( ! $ok ) {
-				throw new \SpacePress\HttpError( 422, 'invalid_input', "<$tag $key> takes " . ( isset( $spec['attributes'][ $key ]['enum'] ) ? implode( ' | ', array_map( static fn ( $v ) => "\"$v\"", $spec['attributes'][ $key ]['enum'] ) ) : $type ) );
+			if ( ! self::fits( $value, $spec['attributes'][ $key ] ) ) {
+				throw new \SpacePress\HttpError( 422, 'invalid_input', "<$tag $key> takes " . self::takes( $spec['attributes'][ $key ] ) );
 			}
 		}
 		foreach ( $spec['required'] ?? array() as $key ) {
@@ -313,7 +488,8 @@ final class Blocks {
 				throw new \SpacePress\HttpError( 422, 'invalid_input', "<$tag> needs `$key`" );
 			}
 		}
-		$comment = array() === $attrs ? '' : ' ' . (string) wp_json_encode( $attrs, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+		// serialize_block_attributes escapes `--`, `<`, `>` and `&`, so a value holding `} -->` can't end the comment.
+		$comment = array() === $attrs ? '' : ' ' . serialize_block_attributes( $attrs );
 		return "<!-- wp:$name$comment -->\n" . ( '' === $inner ? '' : rtrim( $inner, "\n" ) . "\n" ) . "<!-- /wp:$name -->\n\n";
 	}
 
@@ -349,10 +525,12 @@ final class Blocks {
 			$spec  = $all[ $name ];
 			$attrs = '';
 			foreach ( self::props( $spec, (array) ( $block['attrs'] ?? array() ) ) as $key => $value ) {
+				$value  = self::complete( $value, $spec['attributes'][ $key ] ?? array() );
 				$attrs .= ' ' . $key . match ( true ) {
 					true === $value => '',
 					is_bool( $value ) => '={false}',
 					is_int( $value ) || is_float( $value ) => '={' . $value . '}',
+					is_array( $value ) => '={' . wp_json_encode( $value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . '}',
 					default => '="' . htmlspecialchars( (string) $value, ENT_QUOTES | ENT_HTML5 ) . '"',
 				};
 			}
@@ -362,6 +540,66 @@ final class Blocks {
 		$flush();
 
 		return array() === $out ? '' : implode( "\n\n", $out ) . "\n";
+	}
+
+	/**
+	 * Parsed blocks with every component block's attributes completed ({@see complete()}), as
+	 * fromBlocks writes them; other blocks unchanged.
+	 *
+	 * @param list<array> $blocks parsed blocks
+	 * @return list<array>
+	 */
+	public static function completed( array $blocks ): array {
+		$all = self::all();
+		foreach ( $blocks as $i => $block ) {
+			$spec = $all[ $block['blockName'] ?? '' ] ?? null;
+			if ( null !== $spec && is_array( $block['attrs'] ?? null ) ) {
+				foreach ( $block['attrs'] as $key => $value ) {
+					$blocks[ $i ]['attrs'][ $key ] = self::complete( $value, $spec['attributes'][ $key ] ?? array() );
+				}
+			}
+			$blocks[ $i ]['innerBlocks'] = self::completed( $block['innerBlocks'] ?? array() );
+		}
+
+		return $blocks;
+	}
+
+	/**
+	 * A stored value with each required field of its objects present: a block saved before a field
+	 * became required (the sidebar used to remove a cleared field) is written back with that field's
+	 * empty value, as the editor now stores it, so the tag is one a Markdown file can hold.
+	 */
+	private static function complete( mixed $value, array $schema ): mixed {
+		if ( ! is_array( $value ) ) {
+			return $value;
+		}
+		if ( 'array' === ( $schema['type'] ?? null ) && array_is_list( $value ) ) {
+			return array_map( static fn ( mixed $item ): mixed => self::complete( $item, $schema['items'] ?? array() ), $value );
+		}
+		if ( 'object' !== ( $schema['type'] ?? null ) ) {
+			return $value;
+		}
+		foreach ( $value as $key => $member ) {
+			$value[ $key ] = self::complete( $member, $schema['properties'][ $key ] ?? array() );
+		}
+		foreach ( (array) ( $schema['required'] ?? array() ) as $key ) {
+			if ( is_string( $key ) && ! isset( $value[ $key ] ) ) {
+				$value[ $key ] = self::blank( $schema['properties'][ $key ] ?? array() );
+			}
+		}
+
+		return $value;
+	}
+
+	/** A schema's empty value, as client/inline.js `empty` makes it. */
+	private static function blank( array $schema ): mixed {
+		return match ( $schema['type'] ?? null ) {
+			'number' => 0,
+			'boolean' => false,
+			'array' => array(),
+			'object' => self::complete( array(), $schema ),
+			default => isset( $schema['enum'] ) ? (string) ( $schema['enum'][0] ?? '' ) : '',
+		};
 	}
 
 	/** Whether stored blocks hold a component block anywhere. */

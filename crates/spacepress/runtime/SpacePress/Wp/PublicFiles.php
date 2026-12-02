@@ -17,13 +17,18 @@ use SpacePress\Validator;
  *   `wp-content/`. `metadata.scripts` appends `?spv=<hash>` from `sp/app/public-files.json`.
  * - PHP answers on `do_parse_request` for what is not linked: `/.well-known/*` (so it works even on
  *   hosts with a read-only document root), a child whose parent directory shadows a literal app
- *   route, and the top-level `index.html` at `/index.html` (never linked, so `/` stays WordPress's
- *   home page under the web server's DirectoryIndex).
+ *   route, the top-level `index.html` at `/index.html` (never linked, so `/` stays WordPress's
+ *   home page under the web server's DirectoryIndex), and shipped files under generated frontend
+ *   asset directories (`spacepress-assets/`, `spacepress-styles/`, `typedpress-styles/`) kept out
+ *   of document-root symlinks so cached HTML or saved links to older root URLs still resolve.
  */
 final class PublicFiles {
 
 	public const MANIFEST        = 'sp/app/public-files.json';
 	public const SYMLINKS_OPTION = 'sp_public_symlinks';
+
+	/** `public/` directories holding generated frontend bundles (served from `wp-content/`, kept out of root symlinks). */
+	private const GENERATED_ASSET_DIRS = array( 'spacepress-assets/', 'spacepress-styles/', 'typedpress-styles/' );
 
 	/** By extension; anything else is `application/octet-stream`. */
 	private const TYPES = array(
@@ -66,8 +71,8 @@ final class PublicFiles {
 	public static function register( Plugin $plugin ): void {
 		if ( is_dir( $plugin->dir . '/public/.well-known' ) || self::manifest( $plugin ) !== array() ) {
 			// After the facade (0) and the app router's handlers (0), before the Markdown twins (1):
-			// serves `/.well-known/*` and any `public/` child whose parent directory would shadow a
-			// literal app route (kept out of the document root so Apache/nginx still routes the page).
+			// serves `/.well-known/*`, `/index.html`, legacy root generated asset URLs, and any
+			// `public/` child whose parent directory would shadow a literal app route.
 			add_filter(
 				'do_parse_request',
 				static function ( bool $parse ) use ( $plugin ): bool {
@@ -80,7 +85,7 @@ final class PublicFiles {
 				0
 			);
 		}
-		// Sync root symlinks whenever the public manifest, source, root, or literal routes change.
+		// Sync root symlinks whenever the public manifest, source, root, literal routes, or policy change.
 		// Only live builds (never unactivated managed candidates or inspect runs) sync on `init`.
 		if ( ! Runtime::inspecting() ) {
 			add_action(
@@ -162,6 +167,52 @@ final class PublicFiles {
 		return $manifest[ $relative ] ?? null;
 	}
 
+	/**
+	 * Direct `wp-content/` URL for a file in `public/` (preserving any query string or
+	 * fragment), or null when `$src` does not name a shipped `public/` file.
+	 */
+	public static function url( Plugin $plugin, string $src ): ?string {
+		if ( ! str_starts_with( $src, '/' ) || str_starts_with( $src, '//' ) ) {
+			return null;
+		}
+		$cut    = strcspn( $src, '?#' );
+		$path   = substr( $src, 0, $cut );
+		$suffix = substr( $src, $cut );
+		$rel    = self::relative_path( $path, $plugin->schema->reserved() );
+		if ( null === $rel || ! isset( self::manifest( $plugin )[ $rel ] ) ) {
+			return null;
+		}
+		$encoded = implode( '/', array_map( 'rawurlencode', explode( '/', $rel ) ) );
+
+		return $plugin->url( 'public/' . $encoded ) . $suffix;
+	}
+
+	/**
+	 * Direct `wp-content/` URL for a JavaScript module in `public/`, with its `?spv=<hash>`
+	 * content version appended before any fragment, or null when `$src` is not in `public/`.
+	 */
+	public static function script_url( Plugin $plugin, string $src ): ?string {
+		if ( ! str_starts_with( $src, '/' ) || str_starts_with( $src, '//' ) ) {
+			return null;
+		}
+		$cut    = strcspn( $src, '?#' );
+		$path   = substr( $src, 0, $cut );
+		$suffix = substr( $src, $cut );
+		$rel    = self::relative_path( $path, $plugin->schema->reserved() );
+		if ( null === $rel || ! isset( self::manifest( $plugin )[ $rel ] ) ) {
+			return null;
+		}
+		$version = self::scriptVersion( $plugin, $rel );
+		if ( null !== $version ) {
+			$parts     = explode( '#', $suffix, 2 );
+			$parts[0] .= ( str_contains( $parts[0], '?' ) ? '&' : '?' ) . 'spv=' . $version;
+			$suffix    = implode( '#', $parts );
+		}
+		$encoded = implode( '/', array_map( 'rawurlencode', explode( '/', $rel ) ) );
+
+		return $plugin->url( 'public/' . $encoded ) . $suffix;
+	}
+
 	/** Whether the app's `public/` folder serves a file at `$path` (below the home URL). */
 	public static function serves( Plugin $plugin, string $path ): bool {
 		$rel = self::relative_path( $path, $plugin->schema->reserved() );
@@ -194,7 +245,7 @@ final class PublicFiles {
 		return $plugin->dir . '/public';
 	}
 
-	/** Sync root symlinks when the manifest, source, root, or literal routes changed (or removals are pending). */
+	/** Sync root symlinks when the manifest, source, root, literal routes, or policy changed (or removals are pending). */
 	private static function maybe_sync_symlinks( Plugin $plugin ): void {
 		// No public files and no option recorded: nothing to link or clean up. The option is always
 		// written autoloaded, so its absence is known from the autoloaded options without a query
@@ -210,17 +261,36 @@ final class PublicFiles {
 		$source     = null !== $public_dir ? ( realpath( $public_dir ) ?: '' ) : ''; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		$hash       = self::manifestHash( $plugin ) ?? '';
 		$routes     = self::routes_fingerprint( $plugin->schema );
+		$policy     = self::symlinks_policy();
 		$stored     = get_option( self::SYMLINKS_OPTION );
 		if ( is_array( $stored ) ) {
 			if ( ( $stored['root'] ?? null ) === $root
 				&& ( $stored['source'] ?? null ) === $source
 				&& ( $stored['hash'] ?? null ) === $hash
 				&& ( $stored['routes'] ?? null ) === $routes
+				&& ( $stored['policy'] ?? null ) === $policy
 				&& empty( $stored['pending'] ) ) {
 				return;
 			}
 		}
 		self::syncSymlinks( $plugin );
+	}
+
+	/** Fingerprint of document-root symlink eligibility rules so runtime-only upgrades resync. */
+	private static function symlinks_policy(): string {
+		return 'v2:' . implode( ',', self::GENERATED_ASSET_DIRS );
+	}
+
+	/** Whether `$rel` lives under a generated frontend asset directory kept out of document-root symlinks. */
+	private static function is_generated_asset_path( string $rel ): bool {
+		$lower = strtolower( $rel );
+		foreach ( self::GENERATED_ASSET_DIRS as $prefix ) {
+			if ( str_starts_with( $lower, $prefix ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/** Fingerprint of reserved paths and literal app routes that affect symlink eligibility. */
@@ -292,6 +362,10 @@ final class PublicFiles {
 				// Never symlink top-level index.html/htm: Apache/nginx DirectoryIndex would serve it for `/`.
 				$lower = strtolower( $rel );
 				if ( 'index.html' === $lower || 'index.htm' === $lower ) {
+					continue;
+				}
+				// Generated frontend asset bundles are served directly from `wp-content/`.
+				if ( self::is_generated_asset_path( $rel ) ) {
 					continue;
 				}
 				if ( self::relative_path( '/' . $rel, $reserved ) !== $rel ) {
@@ -450,6 +524,7 @@ final class PublicFiles {
 					'source'  => $source_top ? $source_top : '',
 					'hash'    => $hash,
 					'routes'  => $routes,
+					'policy'  => self::symlinks_policy(),
 					'links'   => $recorded_links,
 					'dirs'    => $kept_dirs,
 					'stale'   => $stale,
@@ -504,6 +579,7 @@ final class PublicFiles {
 					'source'  => '',
 					'hash'    => '',
 					'routes'  => '',
+					'policy'  => '',
 					'links'   => $remaining_links,
 					'dirs'    => $remaining_dirs,
 					'stale'   => $stale,
@@ -578,7 +654,8 @@ final class PublicFiles {
 
 	/**
 	 * The `public/` file PHP answers this request with (one the document root has no link for:
-	 * `/.well-known/*`, a route-shadowed child, the top-level `index.html`), or null.
+	 * `/.well-known/*`, a route-shadowed child, the top-level `index.html`, or a generated
+	 * frontend asset path), or null.
 	 */
 	public static function fallbackFile( Plugin $plugin ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
@@ -593,7 +670,7 @@ final class PublicFiles {
 		return self::well_known_file( $plugin->dir . '/public', $req_path ) ?? self::unlinked_public_file( $plugin, $req_path );
 	}
 
-	/** Serve `/.well-known/*`, route-shadowed `public/` children and `/index.html` via PHP. */
+	/** Serve `/.well-known/*`, route-shadowed `public/` children, `/index.html`, and legacy root generated asset URLs via PHP. */
 	private static function serve_fallback( Plugin $plugin ): void {
 		$file = self::fallbackFile( $plugin );
 		if ( null === $file ) {
@@ -622,7 +699,8 @@ final class PublicFiles {
 
 	/**
 	 * Resolves a `public/` file the document root has no link for: the top-level `index.html` (or
-	 * `index.htm`), asked for by name, or a file whose parent directory shadows a literal app route.
+	 * `index.htm`), asked for by name, a shipped generated frontend asset path (for cached HTML or
+	 * saved links to older root URLs), or a file whose parent directory shadows a literal app route.
 	 */
 	private static function unlinked_public_file( Plugin $plugin, string $path ): ?string {
 		$rel = self::relative_path( $path, $plugin->schema->reserved() );
@@ -632,7 +710,7 @@ final class PublicFiles {
 		// `/` stays WordPress's home page: relativePath() gives no name for it, so only a request
 		// that names the file (`/index.html`) reaches it.
 		$root_index = in_array( strtolower( $rel ), array( 'index.html', 'index.htm' ), true ) && ! str_ends_with( $path, '/' );
-		if ( ! $root_index && ! self::parent_shadows_literal_page( $plugin->schema, $rel ) ) {
+		if ( ! $root_index && ! self::is_generated_asset_path( $rel ) && ! self::parent_shadows_literal_page( $plugin->schema, $rel ) ) {
 			return null;
 		}
 		$public_dir = self::publicDir( $plugin ) ?? ( $plugin->dir . '/public' );

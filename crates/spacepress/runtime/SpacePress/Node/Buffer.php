@@ -73,6 +73,8 @@ final class Buffer {
 				)
 			),
 			'kMaxLength' => self::MAX_LENGTH,
+			'isUtf8'     => self::is_utf8( ... ),
+			'isAscii'    => self::is_ascii( ... ),
 			'atob'       => static fn ( mixed $value = JsUndefined::Value ): string => JsBinary::atob( $value ),
 			'btoa'       => static fn ( mixed $value = JsUndefined::Value ): string => JsBinary::btoa( $value ),
 		);
@@ -132,6 +134,22 @@ final class Buffer {
 			$value instanceof JsTypedArray, $value instanceof JsDataView => $value->bytes(),
 			$value instanceof JsArrayBuffer => $value->bytes,
 			default => throw JsError::node( 'The "' . $what . '" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received ' . self::received( $value ), 'TypeError', 'ERR_INVALID_ARG_TYPE' ),
+		};
+	}
+
+	public static function is_utf8( mixed $input = JsUndefined::Value ): bool {
+		return mb_check_encoding( self::validation_bytes( $input ), 'UTF-8' );
+	}
+
+	public static function is_ascii( mixed $input = JsUndefined::Value ): bool {
+		return 0 === preg_match( '/[\x80-\xff]/', self::validation_bytes( $input ) );
+	}
+
+	private static function validation_bytes( mixed $input ): string {
+		return match ( true ) {
+			$input instanceof JsTypedArray => $input->bytes(),
+			$input instanceof JsArrayBuffer => $input->bytes,
+			default => throw JsError::node( 'The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received ' . self::received( $input ), 'TypeError', 'ERR_INVALID_ARG_TYPE' ),
 		};
 	}
 

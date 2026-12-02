@@ -16,6 +16,10 @@ pub struct Options {
     pub only: Option<Vec<String>>,
     /// Plan only: write nothing to either side.
     pub check: bool,
+    /// Only record a base where the file and the site already hold the same record; change no file
+    /// and nothing on the site. `spacepress dev` runs this once its site is up, so the records it
+    /// seeded from the files start out agreed on, and a first edit syncs instead of conflicting.
+    pub adopt: bool,
 }
 
 /// A synced collection, as the facade's schema (`GET /wp-json/spacepress/v1`) describes it.
@@ -615,7 +619,7 @@ fn collection(
     // A later pass: exactly these uids, each with the record planned earlier and the digest it expects.
     only: Option<&IndexMap<String, Deferred>>,
 ) -> Result<(), String> {
-    let (files, clean) = read_files(c, report, options.check);
+    let (files, clean) = read_files(c, report, options.check || options.adopt);
     let mut remote = pull(client, c).map_err(|p| report.problem(&c.name, &p))?;
     let base_entries = bases.collection(site, &c.name);
     // A folder tree: the site's records place each other's files. A file's own place counts for a
@@ -670,7 +674,7 @@ fn collection(
             digest: b["digest"].as_str().unwrap_or_default().into(),
         })
     };
-    for uid in &uids {
+    for uid in uids.iter().filter(|_| !options.adopt) {
         let r = remote.get(uid).cloned().unwrap_or(Remote::Gone);
         if let Some(m) = plan::body_merge(files.get(uid).map(|f| &f.item), &r, base_of(uid).as_ref()) {
             merges.push((uid.clone(), m));
@@ -815,6 +819,15 @@ fn perform(
 ) -> Result<(), Stale> {
     let name = &c.name;
     let pending = |report: &mut Report, what: &str| report.pending(format!("{name}/{uid}: {what}"));
+    if options.adopt {
+        // Agreement only: a record that sits where its slug puts it becomes the base; nothing moves.
+        if let Action::Adopt(item) = action
+            && file.is_none_or(|f| f.path == c.dir.join(file_name(c, &item.record, Some(&f.path))))
+        {
+            bases.set(site, name, uid, &item.digest, &item.record);
+        }
+        return Ok(());
+    }
     match action {
         // Both sides agree; a file whose slug changed on both sides alike still moves.
         Action::Nothing => {

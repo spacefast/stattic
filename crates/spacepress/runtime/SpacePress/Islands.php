@@ -309,7 +309,22 @@ final class Islands {
 				$deps[] = self::CLIENT;
 				self::useClient();
 			}
-			wp_register_script_module( $handle, $plugin->url( 'sp/app/client/' . $island['file'] ), $deps, null );
+			$file = $island['file'];
+			if ( isset( $island['entry'] ) ) {
+				$implementation = '@spacepress/islands/' . $file;
+				wp_register_script_module( $implementation, $plugin->url( 'sp/app/client/' . $file ), $deps, null );
+				wp_register_script_module( '@spacepress/defer', plugins_url( 'sp/Render/client/defer.js', Wp\Runtime::file() ), array( '@wordpress/interactivity' ), self::runtimeVersion() );
+				$file = $island['entry'];
+				$deps = array(
+					'@wordpress/interactivity',
+					'@spacepress/defer',
+					array(
+						'id'     => $implementation,
+						'import' => 'dynamic',
+					),
+				);
+			}
+			wp_register_script_module( $handle, $plugin->url( 'sp/app/client/' . $file ), $deps, null );
 			wp_enqueue_script_module( $handle );
 			// A <Link> that swaps the router region onto this page loads the store then
 			// (core marks the tag `data-wp-router-options`), and merges this page's config.

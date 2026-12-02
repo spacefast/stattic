@@ -29,6 +29,9 @@
       "spacepress/content": [
         "../../types/spacepress/content.d.ts"
       ],
+      "spacepress/admin": ["../../types/spacepress/admin.d.ts"],
+      "spacepress/styles": ["../../types/spacepress/styles.d.ts"],
+      "spacepress/commerce": ["../../types/spacepress/commerce.d.ts"],
       "spacepress/server/wp": [
         "../../types/spacepress/server-wp.d.ts"
       ],

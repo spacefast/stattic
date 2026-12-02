@@ -695,6 +695,7 @@ pub(super) fn scripts(source: &str) -> ExtractedScripts {
                 continue;
             }
             SpannedToken::Comment(text) => Token::CommentToken(tendril(&text)),
+            SpannedToken::ProcessingInstruction(pi) => Token::CommentToken(tendril(&pi.data)),
             SpannedToken::Doctype(doctype) => Token::DoctypeToken(Doctype {
                 name: Some(tendril(&doctype.name)),
                 public_id: doctype.public_identifier.map(|s| tendril(&s)),

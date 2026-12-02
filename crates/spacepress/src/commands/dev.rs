@@ -3,9 +3,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 const STUDIO: &str = "wp-studio@2.2.0";
+const NO_SITE: &str = "No dev site is running for this project.";
 const TOOLS: &[(&str, &str)] = &[
     ("frontend.mjs", include_str!("../../scripts/dev/frontend.mjs")),
     ("studio.mjs", include_str!("../../scripts/dev/studio.mjs")),
+    (
+        "studio-download.mjs",
+        include_str!("../../scripts/dev/studio-download.mjs"),
+    ),
     ("setup.php", include_str!("../../scripts/dev/setup.php")),
     ("live.mjs", include_str!("../../scripts/dev/live.mjs")),
     ("live-client.js", include_str!("../../scripts/dev/live-client.js")),
@@ -39,6 +44,27 @@ fn runner() -> Result<PathBuf, String> {
     Ok(dir.join("studio.mjs"))
 }
 
+#[cfg(target_os = "linux")]
+fn require_glibc() -> Result<(), String> {
+    // The distributed compiler itself is linked with musl. The Node runtime on PATH
+    // tells us whether Studio will run on this system.
+    let status = Command::new("node")
+        .args([
+            "-e",
+            "if (!process.report.getReport().header.glibcVersionRuntime) process.exitCode = 42;",
+        ])
+        .status()
+        .map_err(|e| format!("spacepress dev needs Node.js 22+ and npm (npx): {e}"))?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(42) => Err(
+            "WordPress Studio's PHP needs glibc. spacepress dev is unsupported on Alpine/musl. Use a Debian/Ubuntu-based image or macOS."
+                .into(),
+        ),
+        _ => Err("spacepress dev could not check the Linux runtime with Node.js. Check that Node.js 22+ is working.".into()),
+    }
+}
+
 fn command(project: &Path, mode: &str) -> Result<Command, String> {
     let mut command = Command::new(if cfg!(windows) { "npx.cmd" } else { "npx" });
     command.args(["--yes", "--package", STUDIO, "--", "node"]);
@@ -59,13 +85,95 @@ pub(super) fn wp_command(project: &Path) -> Result<Command, String> {
     command(project, "wp")
 }
 
+/// Credentials go out as Basic auth: to a dev site, plain http only on this machine.
+pub(crate) fn secure(url: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(url).map_err(|e| format!("dev site URL {url}: {e}"))?;
+    let local = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if parsed.scheme() == "https" || parsed.scheme() == "http" && local {
+        return Ok(());
+    }
+    Err(format!(
+        "{url} is plain http on another host, so signing in would send an administrator password unencrypted. Serve the dev site over https, or sign in with spacepress login."
+    ))
+}
+
+/// `user:application-password` of the dev site's first administrator, for the commands that speak
+/// HTTP to it (`sync`). Minted with WP-CLI on first use and kept in `.sp/dev/credential.json`, next to
+/// the site, for this URL; `fresh` mints a new one (the kept one was refused).
+pub(crate) fn credential(project: &Path, url: &str, fresh: bool) -> Result<String, String> {
+    secure(url)?;
+    let path = project.join(".sp/dev/credential.json");
+    if !fresh
+        && let Some(kept) = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .filter(|kept| kept["url"] == url)
+            .and_then(|kept| {
+                kept["credential"]
+                    .as_str()
+                    .filter(|c| c.contains(':'))
+                    .map(String::from)
+            })
+    {
+        return Ok(kept);
+    }
+    const MARK: &str = "spacepress-credential:";
+    let php = format!(
+        "$u = get_users(['role' => 'administrator', 'orderby' => 'ID', 'number' => 1])[0] ?? null; \
+         if (!$u) {{ fwrite(STDERR, 'no administrator'); exit(1); }} \
+         $p = WP_Application_Passwords::create_new_application_password($u->ID, ['name' => 'spacepress cli']); \
+         if (is_wp_error($p)) {{ fwrite(STDERR, $p->get_error_message()); exit(1); }} \
+         echo PHP_EOL . '{MARK}' . $u->user_login . ':' . $p[0] . PHP_EOL;"
+    );
+    let output = wp_command(project)?
+        .args(["eval", &php])
+        .output()
+        .map_err(|e| format!("couldn't run WP-CLI on the dev site: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let credential = stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(MARK))
+        .filter(|_| output.status.success())
+        .ok_or_else(|| {
+            format!(
+                "couldn't create an application password on the dev site: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )
+        })?
+        .to_string();
+    let text = serde_json::json!({ "url": url, "credential": credential }).to_string() + "\n";
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or("no .sp/dev")?).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut tmp, text.as_bytes()).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    std::fs::set_permissions(tmp.path(), std::os::unix::fs::PermissionsExt::from_mode(0o600))
+        .map_err(|e| e.to_string())?;
+    tmp.persist(&path).map_err(|e| e.to_string())?;
+    Ok(credential)
+}
+
 /// `spacepress dev` has created this project's site: its marker (scripts/dev/studio.mjs) says Studio
 /// finished creating it.
 pub(crate) fn created(project: &Path) -> bool {
+    owner(project).is_some_and(|owner| owner["created"] == true)
+}
+
+fn owner(project: &Path) -> Option<serde_json::Value> {
     std::fs::read(project.join(".sp/dev/owner.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|owner| owner["created"] == true)
+}
+
+fn untouched(project: &Path) -> bool {
+    use std::io::ErrorKind;
+    let sp = project.join(".sp");
+    match std::fs::symlink_metadata(&sp) {
+        Err(error) => error.kind() == ErrorKind::NotFound,
+        Ok(metadata) if metadata.is_dir() => {
+            std::fs::symlink_metadata(sp.join("dev")).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+        }
+        // Let the runner validate symlinks and other unexpected entries.
+        Ok(_) => false,
+    }
 }
 
 /// Something accepts connections on the site's port. Studio serves the site on localhost.
@@ -77,8 +185,23 @@ fn accepts(port: u16) -> bool {
 }
 
 /// The recorded `spacepress dev` process still exists.
-fn alive(pid: u64, state: &Path) -> bool {
-    if cfg!(unix) {
+fn alive(pid: u64) -> bool {
+    if pid == 0 || pid > i32::MAX as u64 {
+        return false;
+    }
+    if cfg!(windows) {
+        let pid = pid.to_string();
+        Command::new("tasklist.exe")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .is_ok_and(|output| {
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .filter_map(|line| line.strip_prefix('"')?.split('"').nth(2))
+                        .any(|value| value == pid)
+            })
+    } else {
         // The shell's own `kill`: no program has to be on PATH for it.
         Command::new("/bin/sh")
             .args(["-c", "kill -0 \"$1\"", "sh", &pid.to_string()])
@@ -86,17 +209,12 @@ fn alive(pid: u64, state: &Path) -> bool {
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
-    } else {
-        // The lock a running `spacepress dev` holds names its process (scripts/dev/studio.mjs).
-        std::fs::read(state.join("session.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|session| session["pid"] == pid)
     }
 }
 
 /// The project's dev site as data, for `spacepress dev status --json` and `spacepress mcp`'s `dev_status`.
-/// `state` is `none` (never created), `stopped` or `running`; `watching` says whether a `spacepress dev`
+/// `state` is `none` (unregistered), `stopped` or `running`. `failed` marks a start that ended before
+/// registration. `watching` says whether a `spacepress dev`
 /// process is rebuilding it on save, and `pid` is that process. `error` is that process's last build
 /// when it failed (`message`, and the compiler's `diagnostics`), so a running site that does not
 /// serve the current source says so; it is null after a build that succeeded. `project` is canonical.
@@ -127,8 +245,17 @@ pub(super) fn status_with(
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
     };
-    if !created(project) {
-        return Ok(json!({ "state": "none", "start": "spacepress dev" }));
+    let owner = owner(project).unwrap_or_default();
+    let mut no_site = json!({ "state": "none", "start": "spacepress dev" });
+    if owner["created"] != true {
+        if owner["created"] == false
+            && !read("session.json")
+                .and_then(|session| session["pid"].as_u64())
+                .is_some_and(alive)
+        {
+            no_site["failed"] = json!(true);
+        }
+        return Ok(no_site);
     }
     let report =
         |url: &str, port: u16, running: bool, pid: Option<u64>, [log, error]: [Value; 2], versions: [&Value; 2]| {
@@ -150,7 +277,7 @@ pub(super) fn status_with(
         && let (Some(url), Some(port)) = (state["url"].as_str(), state["port"].as_u64())
         && let Ok(port) = u16::try_from(port)
     {
-        let pid = state["pid"].as_u64().filter(|pid| alive(*pid, &dir));
+        let pid = state["pid"].as_u64().filter(|pid| alive(*pid));
         // The log and the build error are the recorded process's: nothing is said of one that is gone.
         let of_process = if pid.is_some() {
             [state["log"].clone(), state["error"].clone()]
@@ -166,8 +293,13 @@ pub(super) fn status_with(
             [&state["wordpress"], &state["php"]],
         ));
     }
-    let out = run(command(project, "status")?)?;
+    let mut command = command(project, "status")?;
+    command.arg("--json");
+    let out = run(command)?;
     let studio: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    if out.status.success() && studio["state"] == "none" {
+        return Ok(no_site);
+    }
     let Some(url) = studio["siteUrl"].as_str().filter(|_| out.status.success()) else {
         let said = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
@@ -226,6 +358,18 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             println!("{}", status(&project)?);
             return Ok(ExitCode::SUCCESS);
         }
+        if matches!(mode, "status" | "stop") && untouched(&project) {
+            if mode == "status" {
+                println!("{NO_SITE} Start it with spacepress dev.");
+            } else {
+                println!("{NO_SITE}");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        #[cfg(target_os = "linux")]
+        if mode == "start" {
+            require_glibc()?;
+        }
         let mut command = command(&project, mode)?;
         if mode == "start" {
             // The watcher is a grandchild (npx, a shell, node) that a signal to this process never
@@ -277,6 +421,15 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::agent_drives;
+
+    #[test]
+    fn dev_credentials_never_go_to_another_host_over_plain_http() {
+        let project = std::env::temp_dir().join("spacepress-dev-credential-guard");
+        for url in ["http://192.168.1.5:8881", "http://example.test"] {
+            let error = super::credential(&project, url, false).unwrap_err();
+            assert!(error.contains("plain http on another host"), "{url}: {error}");
+        }
+    }
 
     #[test]
     fn only_an_agent_without_a_terminal_and_outside_ci_puts_dev_in_the_background() {

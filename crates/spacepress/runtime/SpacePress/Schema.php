@@ -207,6 +207,24 @@ final class Schema {
 		return is_array( $sealed ) ? array_values( array_filter( (array) ( $sealed['plugins'] ?? array() ), 'is_string' ) ) : null;
 	}
 
+	/**
+	 * `meta`: the site's public title, description and images, as the build resolved them.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function meta(): array {
+		return is_array( $this->raw['meta'] ?? null ) ? $this->raw['meta'] : array();
+	}
+
+	/**
+	 * `loginFonts`: the sign-in screen's font stylesheets (WordPress.com's font CDN only) and stacks.
+	 *
+	 * @return array{stylesheets?: list<string>, families?: array<string, string>}
+	 */
+	public function login_fonts(): array {
+		return is_array( $this->raw['loginFonts'] ?? null ) ? $this->raw['loginFonts'] : array();
+	}
+
 	/** `publicAuthors`: core's author archives and user listings stay public (spec §6). */
 	public function publicAuthors(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return ( $this->raw['publicAuthors'] ?? false ) === true;
@@ -259,7 +277,7 @@ final class Schema {
 	/**
 	 * Intrinsic dimensions and format for imported image assets, by filename under `sp/app/assets/`.
 	 *
-	 * @return array<string, array{width: int, height: int, format: string}>
+	 * @return array<string, array{width: int, height: int, format: string, variants?: array<int, string>}>
 	 */
 	public function assetsMeta(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $this->raw['assetsMeta'] ?? array();

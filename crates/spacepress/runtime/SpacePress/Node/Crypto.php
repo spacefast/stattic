@@ -75,17 +75,18 @@ final class Crypto {
 		);
 	}
 
-	private static function one_shot_hash( mixed $algorithm = JsUndefined::Value, mixed $data = JsUndefined::Value, mixed $encoding = JsUndefined::Value ): mixed {
+	public static function one_shot_hash( mixed $algorithm = JsUndefined::Value, mixed $data = JsUndefined::Value, mixed $encoding = JsUndefined::Value ): mixed {
 		if ( JsUndefined::Value === $encoding ) {
 			$encoding = 'hex';
 		}
-		if ( 'buffer' !== $encoding && null === Buffer::encoding( $encoding ) ) {
+		$output = Buffer::encoding( $encoding );
+		if ( 'buffer' !== $encoding && null === $output ) {
 			throw JsError::node( 'Invalid outputEncoding', 'TypeError', 'ERR_INVALID_ARG_VALUE' );
 		}
-		return ( new Hash( self::digest_name( $algorithm ) ) )->update( $data )->digest( $encoding );
+		return Hash::one_shot( self::digest_name( $algorithm ), $data, $output );
 	}
 
-	private static function digest_name( mixed $algorithm, bool $hmac = false ): string {
+	public static function digest_name( mixed $algorithm, bool $hmac = false ): string {
 		if ( ! is_string( $algorithm ) ) {
 			throw self::argument_type( 'algorithm', 'string' );
 		}

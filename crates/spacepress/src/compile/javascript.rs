@@ -107,7 +107,7 @@ impl Compiler<'_, '_> {
         let source = if optional {
             let tmp = self.tmp_var();
             format!(
-                "(\\SpacePress\\Js::isNullish({tmp} = {}) ? \\SpacePress\\Js::undefined() : \\SpacePress\\Js::dynamicGet({tmp}, {}))",
+                "(\\SpacePress\\Js::isNullish({tmp} = {}) ? \\SpacePress\\JsUndefined::Value : \\SpacePress\\Js::dynamicGet({tmp}, {}))",
                 receiver.php, key.php
             )
         } else {
@@ -174,7 +174,7 @@ impl Compiler<'_, '_> {
             match arg {
                 ArrEl::Item(expr) => {
                     let value = if matches!(expr.kind, ExprKind::Undefined) {
-                        Out::atom("\\SpacePress\\Js::undefined()", Ty::Dynamic)
+                        Out::atom("\\SpacePress\\JsUndefined::Value", Ty::Dynamic)
                     } else {
                         self.expr(expr)?
                     };
@@ -246,7 +246,7 @@ impl Compiler<'_, '_> {
                     Ty::Unknown
                 };
                 let php = self.declare_local(name, constraint, true, span);
-                let value = "\\SpacePress\\Js::undefined()";
+                let value = "\\SpacePress\\JsUndefined::Value";
                 let _ = writeln!(source, "{}{php} = {value};", pad(indent));
                 if !dynamic {
                     self.set_local_ty(name, Ty::Undefined);
@@ -306,7 +306,7 @@ impl Compiler<'_, '_> {
                 let v = self.expr(arg)?;
                 self.finish_value(v, arg.span)?.php
             }
-            None => "\\SpacePress\\Js::undefined()".into(),
+            None => "\\SpacePress\\JsUndefined::Value".into(),
         };
         let is_async = self.fx().is_async;
         let php = match (delegate, is_async) {

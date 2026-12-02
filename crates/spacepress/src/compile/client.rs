@@ -141,6 +141,12 @@ impl Compiler<'_, '_> {
                 parts.join(", ")
             ));
             let ctx = self.client.as_ref().expect("client");
+            if ctx.analysis.deferred() {
+                extra.push("'data-wp-init---sp-defer' => 'deferred.schedule'".into());
+                if !ctx.analysis.watch.is_empty() {
+                    extra.push("'data-wp-context---sp-defer' => 'spacepress/defer::{\"ready\":false}'".into());
+                }
+            }
             for (target, event, action) in &ctx.analysis.events {
                 extra.push(format!(
                     "{} => {}",
@@ -148,26 +154,33 @@ impl Compiler<'_, '_> {
                     php_str(&format!("actions.{action}"))
                 ));
             }
+            let watch = if ctx.analysis.deferred() {
+                "deferred.watch"
+            } else {
+                "callbacks"
+            };
             for (name, _) in &ctx.analysis.watch {
                 extra.push(format!(
                     "{} => {}",
                     php_str(&format!("data-wp-watch---{name}")),
-                    php_str(&format!("callbacks.{name}"))
+                    php_str(&format!("{watch}.{name}"))
                 ));
             }
-            for (name, _) in &ctx.analysis.init {
-                extra.push(format!(
-                    "{} => {}",
-                    php_str(&format!("data-wp-init---{name}")),
-                    php_str(&format!("callbacks.{name}"))
-                ));
-            }
-            for (field, ..) in &ctx.analysis.live {
-                extra.push(format!(
-                    "{} => {}",
-                    php_str(&format!("data-wp-init---live-{field}")),
-                    php_str(&format!("callbacks.live_{field}"))
-                ));
+            if !ctx.analysis.deferred() {
+                for (name, _) in &ctx.analysis.init {
+                    extra.push(format!(
+                        "{} => {}",
+                        php_str(&format!("data-wp-init---{name}")),
+                        php_str(&format!("callbacks.{name}"))
+                    ));
+                }
+                for (field, ..) in &ctx.analysis.live {
+                    extra.push(format!(
+                        "{} => {}",
+                        php_str(&format!("data-wp-init---live-{field}")),
+                        php_str(&format!("callbacks.live_{field}"))
+                    ));
+                }
             }
         }
         for attr in &jsx.attrs {
@@ -179,10 +192,15 @@ impl Compiler<'_, '_> {
             if folded.starts_with("on") && folded.len() > 2 {
                 let event = folded[2..].to_string();
                 let action = ctx.analysis.handler(value, &event)?;
+                let group = if ctx.analysis.deferred() {
+                    "deferred.actions"
+                } else {
+                    "actions"
+                };
                 extra.push(format!(
                     "{} => {}",
                     php_str(&format!("data-wp-on--{event}")),
-                    php_str(&format!("actions.{action}"))
+                    php_str(&format!("{group}.{action}"))
                 ));
                 continue;
             }

@@ -7,6 +7,10 @@ function liveQuery(kind, op, args, id) {
 function actionRef(name, kind, ability) {
   return Object.freeze({ __sp: "action", name, kind, ability });
 }
+function queryRef(name, ability) {
+  const fn = (input) => ({ __sp: "actionQuery", name, input: input ?? {} });
+  return Object.freeze(Object.assign(fn, { __sp: "action", name, kind: "query", ability }));
+}
 
 export const api = Object.freeze({
   events: Object.freeze({
@@ -57,27 +61,21 @@ export const api = Object.freeze({
     list: (query) => liveQuery("orders", "list", query),
     get: (id, query) => liveQuery("orders", "get", query, id),
   }),
-  actions: Object.freeze({
-    bookSeats: actionRef("bookSeats", "mutation", "kitchen-sink/book-seats"),
-    contactKitchen: actionRef("contactKitchen", "mutation", "kitchen-sink/contact-kitchen"),
-    cancelSeats: actionRef("cancelSeats", "mutation", "kitchen-sink/cancel-seats"),
-    upcoming: actionRef("upcoming", "query", "kitchen-sink/upcoming"),
-    closeRegistration: actionRef("closeRegistration", "mutation", "kitchen-sink/close-registration"),
-    scheduleAgain: actionRef("scheduleAgain", "mutation", "kitchen-sink/schedule-again"),
-    cancelWorkshop: actionRef("cancelWorkshop", "mutation", "kitchen-sink/cancel-workshop"),
-    restoreWorkshop: actionRef("restoreWorkshop", "mutation", "kitchen-sink/restore-workshop"),
-    purgeWorkshop: actionRef("purgeWorkshop", "mutation", "kitchen-sink/purge-workshop"),
-    workshopHistory: actionRef("workshopHistory", "query", "kitchen-sink/workshop-history"),
-    revertWorkshop: actionRef("revertWorkshop", "mutation", "kitchen-sink/revert-workshop"),
-    postAnnouncement: actionRef("postAnnouncement", "mutation", "kitchen-sink/post-announcement"),
-    draftRecap: actionRef("draftRecap", "mutation", "kitchen-sink/draft-recap"),
-    checkSchedule: actionRef("checkSchedule", "mutation", "kitchen-sink/check-schedule"),
-    scheduleMetrics: actionRef("scheduleMetrics", "query", "kitchen-sink/schedule-metrics"),
-  }),
-  globals: Object.freeze({
-    settings: Object.freeze({ get: () => Object.freeze({ __sp: "global", name: "settings", op: "get" }) }),
-  }),
-  files: Object.freeze({
-    handouts: Object.freeze({ __sp: "bucket", bucket: "handouts" }),
-  }),
+  bookSeats: actionRef("bookSeats", "mutation", "kitchen-sink/book-seats"),
+  contactKitchen: actionRef("contactKitchen", "mutation", "kitchen-sink/contact-kitchen"),
+  cancelSeats: actionRef("cancelSeats", "mutation", "kitchen-sink/cancel-seats"),
+  upcoming: queryRef("upcoming", "kitchen-sink/upcoming"),
+  closeRegistration: actionRef("closeRegistration", "mutation", "kitchen-sink/close-registration"),
+  scheduleAgain: actionRef("scheduleAgain", "mutation", "kitchen-sink/schedule-again"),
+  cancelWorkshop: actionRef("cancelWorkshop", "mutation", "kitchen-sink/cancel-workshop"),
+  restoreWorkshop: actionRef("restoreWorkshop", "mutation", "kitchen-sink/restore-workshop"),
+  purgeWorkshop: actionRef("purgeWorkshop", "mutation", "kitchen-sink/purge-workshop"),
+  workshopHistory: queryRef("workshopHistory", "kitchen-sink/workshop-history"),
+  revertWorkshop: actionRef("revertWorkshop", "mutation", "kitchen-sink/revert-workshop"),
+  postAnnouncement: actionRef("postAnnouncement", "mutation", "kitchen-sink/post-announcement"),
+  draftRecap: actionRef("draftRecap", "mutation", "kitchen-sink/draft-recap"),
+  checkSchedule: actionRef("checkSchedule", "mutation", "kitchen-sink/check-schedule"),
+  scheduleMetrics: queryRef("scheduleMetrics", "kitchen-sink/schedule-metrics"),
+  settings: Object.freeze({ get: () => Object.freeze({ __sp: "global", name: "settings", op: "get" }) }),
+  handouts: Object.freeze({ __sp: "bucket", bucket: "handouts" }),
 });

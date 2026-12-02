@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 use std::time::Duration;
 
+#[derive(Clone)]
 pub enum Credential {
     /// A WordPress application password, `user:password`.
     AppPassword(String),

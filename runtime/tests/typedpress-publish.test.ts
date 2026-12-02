@@ -48,6 +48,8 @@ test("sf capture publishes a TypedPress page and action on an isolated compatibl
       { name: "rows.csv", bytes: Buffer.from("id,name\n1,SpacePress\n"), type: "text/csv" },
     ];
     for (const doc of documents) writeFileSync(path.join(project, "sp", doc.name), doc.bytes);
+    const faviconBytes = Buffer.from([0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0]);
+    writeFileSync(path.join(project, "sp/app/favicon.ico"), faviconBytes);
     writeFileSync(
       path.join(project, "sp/app/page.tsx"),
       'import {Counter} from "../components/Counter"; import guide from "../guide.pdf"; import rows from "../rows.csv"; export default function Home(){return <main><h1>SpacePress hosted page</h1><Counter /><a href={guide}>guide</a><a href={rows}>rows</a></main>;}',
@@ -162,6 +164,14 @@ test("sf capture publishes a TypedPress page and action on an isolated compatibl
         assert.equal(response.headers.get("content-type")?.split(";")[0], doc.type);
         assert.deepEqual(Buffer.from(await response.arrayBuffer()), doc.bytes);
       }
+      const faviconPath = [...body.matchAll(/href="([^"]+\.ico)"/g)]
+        .map((match) => new URL(match[1] ?? "", `http://${host}`).pathname)
+        .find((pathname) => pathname.startsWith("/wp-content/spacepress-assets/"));
+      assert.ok(faviconPath, `Expected auto-discovered favicon asset in HTML: ${body}`);
+      const faviconResponse = await get(rt, host, faviconPath);
+      assert.equal(faviconResponse.status, 200);
+      assert.equal(faviconResponse.headers.get("content-type")?.split(";")[0], "image/x-icon");
+      assert.deepEqual(Buffer.from(await faviconResponse.arrayBuffer()), faviconBytes);
       const rewritten = await get(rt, host, "/welcome");
       const rewrittenBody = await rewritten.text();
       assert.equal(rewritten.status, 200, rewrittenBody + rt.diagnostics());
@@ -288,10 +298,13 @@ test("sf capture publishes a TypedPress page and action on an isolated compatibl
         },
       });
       await styles.transform(new Response(html)).text();
-      assert.ok(stylesheetPaths.includes(stylePath), JSON.stringify(stylesheetPaths));
-      const stylesheet = await get(rt, host, stylePath);
-      assert.equal(stylesheet.status, 200);
-      assert.equal(await stylesheet.text(), css);
+      const linkedStyle = stylesheetPaths.find((href) => href.endsWith(stylePath));
+      assert.ok(linkedStyle, JSON.stringify(stylesheetPaths));
+      for (const href of new Set([linkedStyle, stylePath])) {
+        const stylesheet = await get(rt, host, href);
+        assert.equal(stylesheet.status, 200, href);
+        assert.equal(await stylesheet.text(), css, href);
+      }
     } finally {
       await step.cleanup?.();
     }

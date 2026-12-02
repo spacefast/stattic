@@ -62,7 +62,7 @@ impl Compiler<'_, '_> {
         }
     }
 
-    fn is_global(&mut self, e: &Expr, g: &str) -> bool {
+    pub(super) fn is_global(&mut self, e: &Expr, g: &str) -> bool {
         matches!(&e.kind, ExprKind::Ident(n) if n == g)
             && matches!(self.resolve(g, e.span), Ok(Resolved::Global(x)) if x == g)
     }
@@ -91,7 +91,7 @@ impl Compiler<'_, '_> {
         self.host_use(HostUse::EnvRead(name), span)?;
         Ok(Out::atom(
             format!(
-                "(\\SpacePress\\Env::get({}) ?? \\SpacePress\\Js::undefined())",
+                "(\\SpacePress\\Env::get({}) ?? \\SpacePress\\JsUndefined::Value)",
                 php_str(name)
             ),
             Ty::union([Ty::Str, Ty::Undefined]),
@@ -158,8 +158,7 @@ impl Compiler<'_, '_> {
         Ok(Out::atom(format!("\\SpacePress\\Host::{method}()"), Ty::Str))
     }
 
-    /// Reads: `process.env.NAME`, `process.platform`, `navigator.platform`, and refusals for every
-    /// other host member read.
+    /// Host reads and source diagnostics for unsupported members.
     pub(super) fn host_member(&mut self, obj: &Expr, prop: &str, prop_span: Span) -> Result<Option<Out>> {
         if self.is_process_env(obj) {
             return self.env_read(prop, prop_span).map(Some);
@@ -167,6 +166,9 @@ impl Compiler<'_, '_> {
         if self.is_global(obj, "navigator") {
             return match prop {
                 "platform" => self.platform_read("navigator", prop_span).map(Some),
+                "userAgent" if self.javascript_module(self.fx.as_ref().expect("fn").module) => {
+                    Ok(Some(Out::atom(php_str(crate::eval::NAVIGATOR_USER_AGENT), Ty::Str)))
+                }
                 _ => Err(crate::eval::navigator_member_refusal(prop, prop_span)),
             };
         }
@@ -292,6 +294,9 @@ impl Compiler<'_, '_> {
                 if self.is_global(obj, "crypto") {
                     return self.web_crypto_call(prop, args, *prop_span, span).map(Some);
                 }
+                if self.is_global(obj, "Response") {
+                    return self.response_static_call(prop, args, *prop_span, span).map(Some);
+                }
                 if self.is_global(obj, "Buffer") || self.node_export(obj)? == Some((BuiltinModule::Buffer, "Buffer")) {
                     let argv = self.javascript_args(args)?;
                     let ty = match prop.as_str() {
@@ -309,6 +314,11 @@ impl Compiler<'_, '_> {
                     )));
                 }
                 if self.node_text_result(obj, prop, args)? {
+                    if prop == "digest"
+                        && let Some(hash) = self.single_hash(obj, args)?
+                    {
+                        return Ok(Some(hash));
+                    }
                     let obj = self.expr(obj)?;
                     let argv = self.javascript_args(args)?;
                     return Ok(Some(Out::atom(
@@ -365,9 +375,80 @@ impl Compiler<'_, '_> {
         ))
     }
 
+    /// Fuse only a fresh built-in Hash with exactly one update and a literal digest encoding.
+    /// Streaming, input encodings, spreads and user-defined methods keep their ordinary dispatch.
+    fn single_hash(&mut self, receiver: &Expr, digest_args: &[ArrEl]) -> Result<Option<Out>> {
+        let ExprKind::Call {
+            callee,
+            args: update_args,
+            optional: false,
+            ..
+        } = &receiver.kind
+        else {
+            return Ok(None);
+        };
+        let ExprKind::Member {
+            obj,
+            prop,
+            optional: false,
+            ..
+        } = &callee.kind
+        else {
+            return Ok(None);
+        };
+        let ExprKind::Call {
+            callee: factory,
+            args: create_args,
+            optional: false,
+            ..
+        } = &obj.kind
+        else {
+            return Ok(None);
+        };
+        let ([ArrEl::Item(algorithm)], [ArrEl::Item(data)], [ArrEl::Item(encoding)]) =
+            (create_args.as_slice(), update_args.as_slice(), digest_args)
+        else {
+            return Ok(None);
+        };
+        if prop != "update" || self.node_export(factory)? != Some((BuiltinModule::Crypto, "createHash")) {
+            return Ok(None);
+        }
+        self.host_use(HostUse::Crypto("createHash"), obj.span)?;
+        let algorithm = self.node_arg(algorithm)?;
+        let data = self.node_arg(data)?;
+        let encoding = self.node_arg(encoding)?;
+        // A failing createHash must throw before the update argument evaluates.
+        Ok(Some(Out::atom(
+            format!(
+                "\\SpacePress\\Node\\Hash::one_shot(\\SpacePress\\Node\\Crypto::digest_name({algorithm}), {data}, {encoding})"
+            ),
+            Ty::Str,
+        )))
+    }
+
+    fn node_arg(&mut self, arg: &Expr) -> Result<String> {
+        let value = if matches!(arg.kind, ExprKind::Undefined) {
+            Out::atom("\\SpacePress\\JsUndefined::Value", Ty::Dynamic)
+        } else {
+            self.expr(arg)?
+        };
+        Ok(self.finish_value(value, arg.span)?.php)
+    }
+
     /// A call of a Node built-in export, dispatched by the runtime module. A `createHmac` key
     /// read from `process.env.NAME` keeps the documented rule: trimmed, and refused when blank.
     fn node_call(&mut self, module: BuiltinModule, f: &'static str, args: &[ArrEl], span: Span) -> Result<Out> {
+        if module == BuiltinModule::ServerBytes && args.iter().all(|arg| matches!(arg, ArrEl::Item(_))) {
+            let max = if f == "xxHash32" { 2 } else { 1 };
+            if !(1..=max).contains(&args.len()) {
+                let signature = if max == 2 {
+                    "an input and optional unsigned 32-bit seed"
+                } else {
+                    "one input with default compression settings"
+                };
+                return err(span, format!("bytes.{f} takes {signature}"));
+            }
+        }
         self.host_use(HostUse::Crypto(f), span)?;
         let mut parts = Vec::new();
         for (i, arg) in args.iter().enumerate() {
@@ -381,23 +462,28 @@ impl Compiler<'_, '_> {
                         parts.push(self.finish_value(v, e.span)?.php);
                     }
                 }
-                ArrEl::Item(e) => {
-                    let v = if matches!(e.kind, ExprKind::Undefined) {
-                        Out::atom("\\SpacePress\\Js::undefined()", Ty::Dynamic)
-                    } else {
-                        self.expr(e)?
-                    };
-                    parts.push(self.finish_value(v, e.span)?.php);
-                }
+                ArrEl::Item(e) => parts.push(self.node_arg(e)?),
                 ArrEl::Spread(e) => {
                     let v = self.expr(e)?;
                     parts.push(format!("...(\\SpacePress\\Js::dynamicIterable({}))->a", v.php));
                 }
             }
         }
+        let native = match (module, f) {
+            (BuiltinModule::Crypto, "hash") => Some(("\\SpacePress\\Node\\Crypto::one_shot_hash", Ty::Dynamic)),
+            (BuiltinModule::Buffer, "isUtf8") => Some(("\\SpacePress\\Node\\Buffer::is_utf8", Ty::Bool)),
+            (BuiltinModule::Buffer, "isAscii") => Some(("\\SpacePress\\Node\\Buffer::is_ascii", Ty::Bool)),
+            _ => None,
+        };
+        if let Some((function, ty)) = native
+            && args.iter().all(|arg| matches!(arg, ArrEl::Item(_)))
+        {
+            return Ok(Out::atom(format!("{function}({})", parts.join(", ")), ty));
+        }
         let ty = match (module, f) {
             (BuiltinModule::Crypto, "randomUUID") => Ty::Str,
-            (BuiltinModule::Crypto, "timingSafeEqual") => Ty::Bool,
+            (BuiltinModule::ServerBytes, "xxHash32") => Ty::Num,
+            (BuiltinModule::Crypto, "timingSafeEqual") | (BuiltinModule::Buffer, "isUtf8" | "isAscii") => Ty::Bool,
             _ => Ty::Dynamic,
         };
         Ok(Out::atom(
@@ -445,11 +531,7 @@ impl Compiler<'_, '_> {
                 );
             }
             "Response" => {
-                return err_help(
-                    span,
-                    "`new Response` isn't available in SpacePress code",
-                    "return a value, or `{ status, headers, body }` from a route",
-                );
+                return self.response_new(args, span).map(Some);
             }
             "FormData" | "Blob" => {
                 return err_help(
@@ -490,6 +572,108 @@ impl Compiler<'_, '_> {
             format!("(new \\SpacePress\\{class}({init}))"),
             Ty::Host(ty),
         )))
+    }
+
+    /// `Response.json(data, init?)`: returns a `Response` carrying JSON body + `content-type: application/json`.
+    fn response_static_call(&mut self, prop: &str, args: &[ArrEl], prop_span: Span, span: Span) -> Result<Out> {
+        if prop != "json" {
+            return err_help(
+                prop_span,
+                format!("`Response.{prop}` isn't available in SpacePress code"),
+                "use `Response.json(data, init?)` or `new Response(body?, init?)`",
+            );
+        }
+        if args.is_empty() || args.len() > 2 {
+            return err_help(
+                span,
+                "`Response.json()` takes data and an optional `{ status, headers }`",
+                "write `Response.json({ ok: true })` or `Response.json({ error: \"...\" }, { status: 400 })`",
+            );
+        }
+        let data_expr = self.arg(args, 0, span, "JSON data")?;
+        let data = self.expr(data_expr)?;
+        let data = self.finish_value(data, data_expr.span)?;
+        let init_php = self.response_init(args.get(1), span)?;
+        Ok(Out::atom(
+            format!("\\SpacePress\\FetchResponse::from_json({}, {init_php})", data.php),
+            Ty::Host(HostTy::Response),
+        ))
+    }
+
+    /// `new Response(body?, init?)`: builds a `Response` for route handlers.
+    fn response_new(&mut self, args: &[ArrEl], span: Span) -> Result<Out> {
+        if args.len() > 2 {
+            return err_help(
+                span,
+                "`new Response()` takes at most `(body?, init?)`",
+                "write `new Response(\"ok\", { status: 200, headers: { \"content-type\": \"text/plain\" } })`",
+            );
+        }
+        let body_php = match args.first() {
+            None => "''".to_string(),
+            Some(_) => {
+                let e = self.arg(args, 0, span, "body")?;
+                let v = self.expr(e)?;
+                let v = self.finish_value(v, e.span)?;
+                if !assignable(&v.ty, &Ty::union([Ty::Str, Ty::Null, Ty::Undefined])) {
+                    return err_help(
+                        e.span,
+                        format!(
+                            "`new Response()` body must be a string or null, not {}",
+                            v.ty.describe()
+                        ),
+                        "pass a string (or use `Response.json(data, init?)` for JSON)",
+                    );
+                }
+                format!("({} ?? '')", v.wrapped())
+            }
+        };
+        let init_php = self.response_init(args.get(1), span)?;
+        Ok(Out::atom(
+            format!("\\SpacePress\\FetchResponse::from({body_php}, {init_php})"),
+            Ty::Host(HostTy::Response),
+        ))
+    }
+
+    fn response_init(&mut self, arg: Option<&ArrEl>, span: Span) -> Result<String> {
+        let Some(arg) = arg else {
+            return Ok("null".to_string());
+        };
+        let ArrEl::Item(e) = arg else {
+            return err(span, "spread arguments aren't supported here");
+        };
+        let v = self.expr(e)?;
+        let v = self.finish_value(v, e.span)?;
+        let want = Ty::Obj(
+            [
+                ("status".to_string(), (Ty::Num, true)),
+                ("statusText".to_string(), (Ty::Str, true)),
+                (
+                    "headers".to_string(),
+                    (
+                        Ty::union([
+                            Ty::Map(Box::new(Ty::Str)),
+                            Ty::Host(HostTy::Headers),
+                            Ty::Array(Box::new(Ty::Tuple(vec![Ty::Str, Ty::Str]))),
+                        ]),
+                        true,
+                    ),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        if !assignable(&v.ty, &Ty::union([want, Ty::Null, Ty::Undefined])) {
+            return err_help(
+                e.span,
+                format!(
+                    "`Response` init must be `{{ status?, headers? }}`, not {}",
+                    v.ty.describe()
+                ),
+                "write `{ status: 201, headers: { \"cache-control\": \"no-store\" } }`",
+            );
+        }
+        Ok(v.php)
     }
 
     /// `fetch(url, init?)`, the standard signature, → `Promise<Response>`.

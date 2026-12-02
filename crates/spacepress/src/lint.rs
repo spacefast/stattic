@@ -162,7 +162,7 @@ impl<'a> Visit<'a> for CapitalPDangitVisitor<'_> {
     }
 
     fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
-        if it.computed {
+        if it.key.is_computed() {
             self.visit_property_key(&it.key);
         }
         self.visit_expression(&it.value);

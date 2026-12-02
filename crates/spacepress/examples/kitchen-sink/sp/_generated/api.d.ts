@@ -11,6 +11,20 @@ export interface LiveQueryRef<T = unknown> {
   readonly __type?: T;
 }
 
+export interface LiveActionQueryRef<T = unknown> {
+  readonly __sp: "actionQuery";
+  readonly name: string;
+  readonly input: Record<string, unknown>;
+  readonly __type?: T;
+}
+
+export interface LiveGlobalRef<T = unknown> {
+  readonly __sp: "global";
+  readonly name: string;
+  readonly op: "get";
+  readonly __type?: T;
+}
+
 export interface ActionRef<Input = void, Output = unknown, Kind extends "query" | "mutation" = "mutation"> {
   readonly __sp: "action";
   readonly name: string;
@@ -18,6 +32,15 @@ export interface ActionRef<Input = void, Output = unknown, Kind extends "query" 
   readonly ability?: string;
   readonly __input?: Input;
   readonly __output?: Output;
+}
+
+export interface QueryRef<Input = void, Output = unknown> extends ActionRef<Input, Output, "query"> {
+  (input: Input): LiveActionQueryRef<Output>;
+}
+
+export interface BucketRef<Name extends string = string> {
+  readonly __sp: "bucket";
+  readonly bucket: Name;
 }
 
 export type LiveListQuery<C extends { row: unknown; filter: unknown; order: unknown; with: unknown }> = {
@@ -85,29 +108,23 @@ export declare const api: {
     readonly list: (query?: LiveListQuery<Collections["orders"]>) => LiveQueryRef<Collections["orders"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["orders"]>) => LiveQueryRef<Collections["orders"]["row"]>;
   };
-  readonly actions: {
-    readonly bookSeats: ActionRef<Actions["bookSeats"]["input"], Actions["bookSeats"]["output"], "mutation">;
-    readonly contactKitchen: ActionRef<Actions["contactKitchen"]["input"], Actions["contactKitchen"]["output"], "mutation">;
-    readonly cancelSeats: ActionRef<Actions["cancelSeats"]["input"], Actions["cancelSeats"]["output"], "mutation">;
-    readonly upcoming: ActionRef<Actions["upcoming"]["input"], Actions["upcoming"]["output"], "query">;
-    readonly closeRegistration: ActionRef<Actions["closeRegistration"]["input"], Actions["closeRegistration"]["output"], "mutation">;
-    readonly scheduleAgain: ActionRef<Actions["scheduleAgain"]["input"], Actions["scheduleAgain"]["output"], "mutation">;
-    readonly cancelWorkshop: ActionRef<Actions["cancelWorkshop"]["input"], Actions["cancelWorkshop"]["output"], "mutation">;
-    readonly restoreWorkshop: ActionRef<Actions["restoreWorkshop"]["input"], Actions["restoreWorkshop"]["output"], "mutation">;
-    readonly purgeWorkshop: ActionRef<Actions["purgeWorkshop"]["input"], Actions["purgeWorkshop"]["output"], "mutation">;
-    readonly workshopHistory: ActionRef<Actions["workshopHistory"]["input"], Actions["workshopHistory"]["output"], "query">;
-    readonly revertWorkshop: ActionRef<Actions["revertWorkshop"]["input"], Actions["revertWorkshop"]["output"], "mutation">;
-    readonly postAnnouncement: ActionRef<Actions["postAnnouncement"]["input"], Actions["postAnnouncement"]["output"], "mutation">;
-    readonly draftRecap: ActionRef<Actions["draftRecap"]["input"], Actions["draftRecap"]["output"], "mutation">;
-    readonly checkSchedule: ActionRef<Actions["checkSchedule"]["input"], Actions["checkSchedule"]["output"], "mutation">;
-    readonly scheduleMetrics: ActionRef<Actions["scheduleMetrics"]["input"], Actions["scheduleMetrics"]["output"], "query">;
+  readonly bookSeats: ActionRef<Actions["bookSeats"]["input"], Actions["bookSeats"]["output"], "mutation">;
+  readonly contactKitchen: ActionRef<Actions["contactKitchen"]["input"], Actions["contactKitchen"]["output"], "mutation">;
+  readonly cancelSeats: ActionRef<Actions["cancelSeats"]["input"], Actions["cancelSeats"]["output"], "mutation">;
+  readonly upcoming: QueryRef<Actions["upcoming"]["input"], Actions["upcoming"]["output"]>;
+  readonly closeRegistration: ActionRef<Actions["closeRegistration"]["input"], Actions["closeRegistration"]["output"], "mutation">;
+  readonly scheduleAgain: ActionRef<Actions["scheduleAgain"]["input"], Actions["scheduleAgain"]["output"], "mutation">;
+  readonly cancelWorkshop: ActionRef<Actions["cancelWorkshop"]["input"], Actions["cancelWorkshop"]["output"], "mutation">;
+  readonly restoreWorkshop: ActionRef<Actions["restoreWorkshop"]["input"], Actions["restoreWorkshop"]["output"], "mutation">;
+  readonly purgeWorkshop: ActionRef<Actions["purgeWorkshop"]["input"], Actions["purgeWorkshop"]["output"], "mutation">;
+  readonly workshopHistory: QueryRef<Actions["workshopHistory"]["input"], Actions["workshopHistory"]["output"]>;
+  readonly revertWorkshop: ActionRef<Actions["revertWorkshop"]["input"], Actions["revertWorkshop"]["output"], "mutation">;
+  readonly postAnnouncement: ActionRef<Actions["postAnnouncement"]["input"], Actions["postAnnouncement"]["output"], "mutation">;
+  readonly draftRecap: ActionRef<Actions["draftRecap"]["input"], Actions["draftRecap"]["output"], "mutation">;
+  readonly checkSchedule: ActionRef<Actions["checkSchedule"]["input"], Actions["checkSchedule"]["output"], "mutation">;
+  readonly scheduleMetrics: QueryRef<Actions["scheduleMetrics"]["input"], Actions["scheduleMetrics"]["output"]>;
+  readonly settings: {
+    readonly get: () => LiveGlobalRef<Globals["settings"]["row"]>;
   };
-  readonly globals: {
-    readonly settings: {
-      readonly get: () => { readonly __sp: "global"; readonly name: "settings"; readonly op: "get"; readonly __type?: Globals["settings"]["row"] };
-    };
-  };
-  readonly files: {
-    readonly handouts: { readonly __sp: "bucket"; readonly bucket: "handouts" };
-  };
+  readonly handouts: BucketRef<"handouts">;
 };

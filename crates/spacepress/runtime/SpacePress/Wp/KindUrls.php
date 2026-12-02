@@ -653,9 +653,10 @@ final class KindUrls {
 		if ( ! is_singular() || ! $post instanceof \WP_Post || $post->post_type !== $this->kinds[ $kind ]['type'] ) {
 			return;
 		}
-		$want = $this->path( $kind, $post );
-		$have = '/' . trim( (string) wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH ), '/' );
-		$home = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+		$want     = $this->path( $kind, $post );
+		$raw_path = strtok( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '?' );
+		$have     = '/' . trim( is_string( $raw_path ) ? $raw_path : '/', '/' );
+		$home     = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
 		if ( '' !== $home && str_starts_with( $have, $home ) ) {
 			$have = substr( $have, strlen( $home ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		}

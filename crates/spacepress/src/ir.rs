@@ -131,8 +131,14 @@ pub struct ClassAccessor {
 }
 
 #[derive(Debug)]
+pub enum ClassFieldKey {
+    Named(String),
+    Symbol(Expr),
+}
+
+#[derive(Debug)]
 pub struct ClassField {
-    pub name: String,
+    pub key: ClassFieldKey,
     pub is_static: bool,
     pub ann: Option<TyAnn>,
     pub init: Option<Expr>,
@@ -140,6 +146,13 @@ pub struct ClassField {
 }
 
 impl ClassField {
+    pub fn name(&self) -> Option<&String> {
+        match &self.key {
+            ClassFieldKey::Named(name) => Some(name),
+            ClassFieldKey::Symbol(_) => None,
+        }
+    }
+
     pub fn initializer(&self, module: usize) -> Option<Rc<Func>> {
         Some(Rc::new(Func {
             name: None,
@@ -320,9 +333,10 @@ pub enum Stmt {
         from: Option<String>,
         span: Span,
     },
-    /// `export * from "x"`
+    /// `export * from "x"` / `export * as name from "x"`.
     ExportAll {
         from: String,
+        exported: Option<String>,
         span: Span,
     },
     ExportDefault(Expr),

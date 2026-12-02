@@ -143,7 +143,7 @@ add_action('rest_api_init', static function () {
       mkdirSync(path.join(project, "sp/app"), { recursive: true });
       writeFileSync(
         path.join(project, "spacepress.config.ts"),
-        'import {defineConfig, userProjection, text, email} from "spacepress"; export const members = userProjection({ email: email().unique().max(191), name: text().max(80) }, { access: { read: "self", update: "self", create: "anyone", delete: "admin" } }); export const users = { members }; export default defineConfig({name:"roles",admin:false});',
+        'import {defineConfig, extend, f} from "spacepress"; export const members = extend("users", { fields: { name: f.text().max(80) }, access: { read: "self", update: "self", create: "anyone", delete: "admin" } }); export default defineConfig({name:"roles",admin:false});',
       );
       writeFileSync(
         path.join(project, "sp/app/page.tsx"),
@@ -151,7 +151,7 @@ add_action('rest_api_init', static function () {
       );
       writeFileSync(
         path.join(project, "sp/actions.ts"),
-        'import {mutation} from "spacepress"; export const whoami = mutation({access:"anyone"}, async (_input: {}, ctx) => ({role: ctx.user === null ? null : ctx.user.role}));',
+        'import {mutation} from "spacepress"; export const whoami = mutation({access:"anyone"}, async (ctx) => ({role: ctx.user === null ? null : ctx.user.role}));',
       );
       const step = await prepareZeroV2SourcePublish(project);
       assert.ok(step);

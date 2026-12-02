@@ -24,23 +24,32 @@ pub(super) fn build_site(project: &Path, frozen: bool) -> Result<Built, Diag> {
 }
 
 fn build_with(project: &Path, frozen: bool, site: bool) -> Result<Built, Diag> {
-    let entry = project.join("spacepress.config.ts");
-    if !entry.is_file() {
-        return Err(Diag::new(
-            Span::NONE,
-            format!("no spacepress.config.ts in {}", project.display()),
-        ));
-    }
-    let program = loader::load(&entry)?;
+    let (program, generated) = load(project).map_err(first)?;
     if site {
         crate::assets::require_frontend_styles(&program, |file| project.join("public").join(file).is_file())?;
     }
-    build_program(project, &program, frozen)
+    build_program(project, &program, &generated, frozen)
+}
+
+/// The project's program: its `spacepress.config.ts`, or the site SpacePress writes for a folder of
+/// Markdown files with none (`crate::markdown_site`), with the paths it wrote.
+fn load(project: &Path) -> Result<(loader::Program, std::collections::BTreeSet<PathBuf>), Vec<Diag>> {
+    crate::markdown_site::load(std::rc::Rc::new(loader::Disk), project)
+}
+
+fn first(diagnostics: Vec<Diag>) -> Diag {
+    diagnostics.into_iter().next().expect("failed load has diagnostics")
 }
 
 /// The in-memory pipeline over this project's last snapshot, migration numbering and plugin lock.
-fn build_program(project: &Path, program: &loader::Program, frozen: bool) -> Result<Built, Diag> {
-    let built = pipeline::build(
+/// `generated` files are SpacePress's own, never on disk: no lint warning (or `--fix`) names them.
+fn build_program(
+    project: &Path,
+    program: &loader::Program,
+    generated: &std::collections::BTreeSet<PathBuf>,
+    frozen: bool,
+) -> Result<Built, Diag> {
+    let mut built = pipeline::build(
         project,
         program,
         || {
@@ -50,6 +59,7 @@ fn build_program(project: &Path, program: &loader::Program, frozen: bool) -> Res
         },
         runtime_file,
     )?;
+    built.lint_warnings.retain(|w| !generated.contains(&w.path));
     Ok(built)
 }
 
@@ -73,19 +83,25 @@ fn read_previous(project: &Path, layout: &layout::Layout) -> Result<pipeline::Pr
     if project.join(layout.old_ledger()).exists() {
         return Err(pipeline::moved_ledger_for(layout));
     }
-    read_migrations_dir_with_label(&migrations_dir(project, layout), &layout.migrations())
+    let root = crate::project_root::ProjectRoot::new(&loader::Disk, project)
+        .map_err(|e| Diag::new(Span::NONE, format!("can't read the project: {e}")))?;
+    read_migrations_dir_with_label(&root, &migrations_dir(project, layout), &layout.migrations())
 }
 
-pub(crate) fn read_migrations_dir_with_label(dir: &Path, ledger: &str) -> Result<pipeline::Previous, Diag> {
-    let entries_iter = match std::fs::read_dir(dir) {
+/// The ledger at `dir`, read inside `root`: a migration folder linked from elsewhere is refused.
+pub(crate) fn read_migrations_dir_with_label(
+    root: &crate::project_root::ProjectRoot,
+    dir: &Path,
+    ledger: &str,
+) -> Result<pipeline::Previous, Diag> {
+    let entries = match root.read_dir(&loader::Disk, dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(pipeline::Previous::none()),
         Err(e) => return Err(Diag::new(Span::NONE, format!("can't read {ledger}/: {e}"))),
     };
     let mut ops_entries = Vec::new();
-    for entry in entries_iter {
-        let entry = entry.map_err(|e| Diag::new(Span::NONE, format!("can't read {ledger}/: {e}")))?;
-        let raw_name = entry.file_name();
+    for path in entries {
+        let raw_name = path.file_name().unwrap_or_default();
         let Some(name) = raw_name.to_str() else {
             return Err(Diag::new(
                 Span::NONE,
@@ -95,7 +111,6 @@ pub(crate) fn read_migrations_dir_with_label(dir: &Path, ledger: &str) -> Result
                 ),
             ));
         };
-        let path = entry.path();
         if path.is_dir() && matches!(name, "wp" | "sqlite") {
             return Err(Diag::new(
                 Span::NONE,
@@ -124,7 +139,8 @@ pub(crate) fn read_migrations_dir_with_label(dir: &Path, ledger: &str) -> Result
             ));
         }
         let ops_path = path.join("ops.json");
-        let text = std::fs::read_to_string(&ops_path)
+        let text = root
+            .read_to_string(&loader::Disk, &ops_path)
             .map_err(|e| Diag::new(Span::NONE, format!("can't read {ledger}/{name}/ops.json: {e}")))?;
         let ops: serde_json::Value = serde_json::from_str(&text)
             .map_err(|e| Diag::new(Span::NONE, format!("{ledger}/{name}/ops.json is not valid JSON: {e}")))?;
@@ -228,6 +244,17 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
     }
     write(&project.join(layout.openapi()), crate::openapi::render(&built.openapi))?;
     write(&project.join(layout.theme_tokens()), &built.theme_css)?;
+    match &built.schema.style {
+        Some(style) => {
+            write(
+                &project.join(layout.theme_host_tokens()),
+                crate::theme::host_css(style, &built.light_palette()),
+            )?;
+        }
+        None => {
+            let _ = std::fs::remove_file(project.join(layout.theme_host_tokens()));
+        }
+    }
     let client_dir = project.join(layout.client());
     for (name, content) in &built.client_files {
         write(&client_dir.join(name), content)?;
@@ -236,8 +263,6 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
 }
 
 fn zip_plugin(directory: &Path) -> std::io::Result<()> {
-    use std::io::Write;
-    let root = directory.parent().unwrap();
     let name = directory.file_name().unwrap().to_string_lossy();
     let mut files = Vec::new();
     listing(directory, directory, &mut files)?;
@@ -257,7 +282,7 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
                 zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
             )
             .map_err(std::io::Error::other)?;
-        writer.write_all(&std::fs::read(root.join(&*name).join(&rel))?)?;
+        std::io::copy(&mut std::fs::File::open(directory.join(&rel))?, &mut writer)?;
     }
     writer.finish().map_err(std::io::Error::other)?;
     Ok(())
@@ -393,6 +418,14 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     let mut manifest = serde_json::json!({"spacepress":env!("CARGO_PKG_VERSION"),"runtime":platform::SERIES,"runtimeRevision":revision,"app":built.schema.name,"plugins":versions,"requires":requires,"dependencies":prepared.dependencies().collect::<Vec<_>>(),"locales":built.schema.locales});
     if built.schema.store.is_some() {
         manifest["maxTablePrefix"] = serde_json::json!(20);
+    }
+    // The Space's look and public identity for a host's own UI and sign-in screen: no key without one.
+    if let Some(style) = &built.schema.style {
+        let sheet = format!("spacepress-app-{}/{}", built.schema.name, crate::theme::HOST_SHIPPED);
+        manifest["style"] = crate::theme::summary(style, &built.light_palette(), &sheet);
+    }
+    if let Some(meta) = &built.schema.meta {
+        manifest["meta"] = meta.json();
     }
     // Sealed mode (docs/sealed.md): the plugin slugs this site runs, for a host to enforce. No key
     // when the app isn't sealed.
@@ -581,9 +614,9 @@ fn remove_empty_dirs(dir: &Path) -> std::io::Result<bool> {
 /// What `spacepress check --json` answers: the `spacepress-diagnostics` envelope, and the build when it has
 /// no diagnostics. Compiles in memory and writes nothing.
 pub(crate) fn check(project: &Path, frozen: bool) -> (serde_json::Value, Option<Built>) {
-    let built = match loader::load_all(&project.join("spacepress.config.ts")) {
+    let built = match load(project) {
         Err(diagnostics) => Err(diagnostics),
-        Ok(program) => build_program(project, &program, frozen)
+        Ok((program, generated)) => build_program(project, &program, &generated, frozen)
             .and_then(|built| check_seed(project, &built).map(|()| built))
             .map_err(|d| vec![d]),
     };
@@ -786,7 +819,13 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     let out = match emit_wp_content(&project, &root, &built) {
         Ok(directory) => directory,
         Err(error) => {
-            eprintln!("error: couldn't write wp-content: {error}");
+            // Some I/O errors display as an empty string; their debug form still names the cause.
+            let message = error.to_string();
+            if message.is_empty() {
+                eprintln!("error: couldn't write wp-content: {error:?}");
+            } else {
+                eprintln!("error: couldn't write wp-content: {message}");
+            }
             return ExitCode::from(1);
         }
     };

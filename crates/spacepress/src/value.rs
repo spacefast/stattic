@@ -143,6 +143,8 @@ pub enum Value {
     Widget(Rc<ActionVal>),
     /// `adminDashboard({ ... })`: a SpacePress Admin custom dashboard, registered by its export.
     Dashboard(Rc<ActionVal>),
+    /// `wp.action(...)` / `wp.filter(...)` from `"spacepress/server/wp"`, registered by its export.
+    WpHook(Rc<WpHookVal>),
     FileBucket(Rc<FileBucketVal>),
     Env(Rc<str>),
     /// An imported file's URL (`import logo from "./compass.svg"`): its name below the app
@@ -218,6 +220,8 @@ pub struct ClassValue {
     pub statics: IndexMap<String, Value>,
     /// The evaluated key of each `class.symbol_methods` entry, in the same order.
     pub symbol_keys: Vec<Rc<SymbolVal>>,
+    /// Computed instance field keys, evaluated when the class is defined.
+    pub symbol_field_keys: HashMap<Span, Rc<SymbolVal>>,
     /// `Object.defineProperty(C.prototype, symbol, { value })` run while the module was
     /// evaluated: (key, value, enumerable, writable, configurable), last definition wins.
     pub prototype_symbols: std::cell::RefCell<Vec<PrototypeSymbol>>,
@@ -281,6 +285,8 @@ pub enum Builtin {
     Store,
     DefineRelations,
     DefineConfig,
+    /// `defineStyle(style)` from `"spacepress/styles"`: the style, as given.
+    DefineStyle,
     DefinePlugin,
     /// `destructiveMigrations(options?)` from `"spacepress/danger"`.
     DestructiveMigrations,
@@ -303,6 +309,9 @@ pub enum Builtin {
     Files,
     Env,
     Once,
+    ParseCsv,
+    ParseMinorUnits,
+    FormatMinorUnits,
     /// A Node built-in module (`None`) or one of its exports: a runtime value of
     /// `SpacePress\Node\Module`, never evaluated at build time.
     NodeModule(crate::builtins::BuiltinModule, Option<&'static str>),
@@ -317,14 +326,16 @@ pub enum Builtin {
     /// Runtime-only values: usable in compiled code, an error at build time.
     Db,
     HttpError,
-    /// `ref(kind)` from "spacepress".
+    /// `ref(kind)` (from `f.ref`).
     Ref,
-    /// `terms(taxonomy)` from "spacepress": an item's terms of one taxonomy.
+    /// `terms(taxonomy)` (from `f.terms`): an item's terms of one taxonomy.
     Terms,
-    /// `wp` from "spacepress": WordPress's own kinds.
-    Wp,
-    /// `wp.posts`: core's posts, whose `.extend()` and `.clone()` make kinds.
-    WpPosts,
+    /// `f` from `"spacepress"`: field builder namespace (`f.text()`, `f.integer()`, `f.ref()`, ...).
+    FieldNamespace,
+    /// `extend("posts" | "users" | "pages", options)` from `"spacepress"`.
+    Extend,
+    /// `wp` from `"spacepress/server/wp"`: WordPress hook registration (`wp.action`, `wp.filter`).
+    WpServer,
     // JavaScript globals
     Global(&'static str),
     /// A static function on a global, e.g. `Math.max`.
@@ -497,17 +508,27 @@ pub struct CollectionVal {
     pub hooks: RefCell<Vec<(Value, Span)>>,
     /// `.index(fields, { unique? })` calls: compound indexes the author declared (spec §2.9).
     pub indexes: std::cell::RefCell<Vec<(Vec<String>, bool, Span)>>,
-    /// Made by `wp.posts.extend()` (WordPress's own posts) or `wp.posts.clone()` (a kind like them).
+    /// Made by `extend("posts" | "pages", ...)` (WordPress's built-in post/page types).
     pub post: Option<PostKind>,
 }
 
-/// A kind with WordPress posts' fields: title, slug, content and excerpt.
+/// Built-in WordPress post types extended via `extend("posts" | "pages", ...)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostKind {
-    /// `wp.posts.extend(fields, options)`: core's `post` type, with the fields as post meta.
+    /// `extend("posts", ...)`: core's `post` type, with custom fields as post meta.
     Native,
-    /// `wp.posts.clone(fields, options)`: its own post type, `sp_<name>`, shaped like posts.
-    Clone,
+    /// `extend("pages", ...)`: core's `page` type (hierarchical), with custom fields as post meta.
+    NativePage,
+}
+
+/// A WordPress hook declared via `wp.action(hook, [opts,] handler)` or `wp.filter(hook, [opts,] handler)`.
+#[derive(Debug)]
+pub struct WpHookVal {
+    pub hook: String,
+    pub filter: bool,
+    pub priority: i64,
+    pub handler: Value,
+    pub span: Span,
 }
 
 impl CollectionVal {
@@ -586,6 +607,8 @@ impl ActionVal {
 pub struct Scope {
     pub exported: RefCell<HashSet<String>>,
     pub vars: RefCell<HashMap<String, Binding>>,
+    /// Seeds for request-local module bindings, shared by the emitter and effect analysis.
+    pub(crate) module_binding_cells: RefCell<HashMap<String, Option<Value>>>,
     pub parent: Option<Rc<Scope>>,
     pub module: usize,
 }
@@ -606,6 +629,7 @@ impl Scope {
         Rc::new(Scope {
             exported: RefCell::new(HashSet::new()),
             vars: RefCell::new(HashMap::new()),
+            module_binding_cells: RefCell::default(),
             parent,
             module,
         })
@@ -615,16 +639,21 @@ impl Scope {
         Rc::new(Self {
             exported: RefCell::new(self.exported.borrow().clone()),
             vars: RefCell::new(self.vars.borrow().clone()),
+            module_binding_cells: RefCell::default(),
             parent: self.parent.clone(),
             module: self.module,
         })
     }
 
     pub fn lookup(&self, name: &str) -> Option<Binding> {
+        self.lookup_with_scope(name).map(|(binding, _)| binding)
+    }
+
+    pub(crate) fn lookup_with_scope(&self, name: &str) -> Option<(Binding, &Self)> {
         if let Some(b) = self.vars.borrow().get(name) {
-            return Some(b.clone());
+            return Some((b.clone(), self));
         }
-        self.parent.as_ref().and_then(|p| p.lookup(name))
+        self.parent.as_ref().and_then(|p| p.lookup_with_scope(name))
     }
 
     pub fn is_module_scope(&self) -> bool {
@@ -710,6 +739,7 @@ impl Value {
             Value::Screen(_) => "an admin screen".into(),
             Value::Widget(_) => "an admin widget".into(),
             Value::Dashboard(_) => "an admin dashboard".into(),
+            Value::WpHook(_) => "a WordPress hook".into(),
             Value::FileBucket(_) => "a file bucket".into(),
             Value::Env(n) => format!("env({n:?})"),
             Value::Asset(file) => format!("the URL of {file}"),

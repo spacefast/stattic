@@ -240,6 +240,7 @@ final class Plugin {
 		AppRouter::register( $this );
 		BlockTemplates::register( $this );
 		ThemeStyles::register( $this );
+		SiteMeta::register( $this );
 		\SpacePress\Render\Prebuilt::boot( $this );
 		PublicFiles::register( $this );
 		Comments::register( $this );
@@ -1081,14 +1082,14 @@ final class Plugin {
 	public function promoted( mixed $post ): void {
 		$id = (int) ( $post instanceof \WP_Post ? $post->ID : $post );
 		if ( isset( $this->promoting[ $id ] ) && ( $collection = $this->collection_of( $id ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
-			// Promotion runs no write hooks but `afterPublish`; watchers still need to see the row appear.
+			// Promotion runs no write hooks but `onPublish`; watchers still need to see the row appear.
 			$db = $this->app()->db;
 			$db->current( static fn () => \SpacePress\Realtime\Module::promoted( $collection, array( $id ) ) );
 			try {
 				$db->transaction( static fn () => $db->current( static fn () => $db->afterPromotion( $collection, $id ) ) );
 			} catch ( \Throwable $e ) {
 				// A scheduled publish has no request to refuse: core has published the post already.
-				error_log( '[spacepress] afterPublish failed for ' . $collection . ' #' . $id . ': ' . $e->getMessage() );
+				error_log( '[spacepress] onPublish failed for ' . $collection . ' #' . $id . ': ' . $e->getMessage() );
 			}
 		}
 		unset( $this->promoting[ $id ] );

@@ -69,6 +69,18 @@ fn tokenize(source: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 pub(crate) fn format(source: &str) -> String {
+    let out = multiline_arrays(&format_tokens(source));
+    align_assignments(&out)
+}
+
+#[derive(Clone, Copy)]
+enum Bracket {
+    Unchanged,
+    Array,
+    SpacedIndex,
+}
+
+fn format_tokens(source: &str) -> String {
     let tokens = tokenize(source);
     let value = |n: usize| &source[tokens[n].clone()];
     let mut cast = vec![false; tokens.len()];
@@ -86,9 +98,9 @@ pub(crate) fn format(source: &str) -> String {
     }
     // A literal starts where an expression may begin. A bracket following a value,
     // variable, property, call, or another closing bracket is an index instead.
-    let mut arrays = vec![false; tokens.len()];
-    let mut brackets = Vec::new();
-    for (n, is_array) in arrays.iter_mut().enumerate() {
+    let mut brackets = vec![Bracket::Unchanged; tokens.len()];
+    let mut openings = Vec::new();
+    for n in 0..tokens.len() {
         match value(n) {
             "[" => {
                 let literal = n == 0
@@ -121,20 +133,17 @@ pub(crate) fn format(source: &str) -> String {
                                 | "!="
                                 | "!=="
                         );
-                *is_array = literal;
-                brackets.push(literal);
+                if literal {
+                    brackets[n] = Bracket::Array;
+                }
+                openings.push(n);
             }
-            "]" => *is_array = brackets.pop().unwrap_or(false),
-            _ => {}
-        }
-    }
-    let mut indexes = vec![false; tokens.len()];
-    let mut openings = Vec::new();
-    for n in 0..tokens.len() {
-        match value(n) {
-            "[" => openings.push(n),
             "]" => {
                 let open = openings.pop().expect("emitted brackets match");
+                if matches!(brackets[open], Bracket::Array) {
+                    brackets[n] = Bracket::Array;
+                    continue;
+                }
                 let first = if matches!(value(open + 1), "+" | "-") {
                     open + 2
                 } else {
@@ -143,17 +152,17 @@ pub(crate) fn format(source: &str) -> String {
                 let simple = n == open + 1
                     || (n == first + 1
                         && (constant_string(value(first)) || value(first).bytes().all(|b| b.is_ascii_digit())));
-                if !arrays[open] && !simple && (open == 0 || value(open - 1) != "#") {
-                    indexes[open] = true;
-                    indexes[n] = true;
+                if !simple && (open == 0 || value(open - 1) != "#") {
+                    brackets[open] = Bracket::SpacedIndex;
+                    brackets[n] = Bracket::SpacedIndex;
                 }
             }
             _ => {}
         }
     }
-    let layout_token = |n: usize| match (value(n), arrays[n]) {
-        ("[", true) => "(",
-        ("]", true) => ")",
+    let layout_token = |n: usize| match (value(n), brackets[n]) {
+        ("[", Bracket::Array) => "(",
+        ("]", Bracket::Array) => ")",
         _ => value(n),
     };
     let mut out = String::with_capacity(source.len());
@@ -167,8 +176,8 @@ pub(crate) fn format(source: &str) -> String {
                 // Empty argument/parameter lists stay empty.
             } else if (left == "(" && !cast[n - 1])
                 || (right == ")" && !cast[n])
-                || (left == "[" && indexes[n - 1])
-                || (right == "]" && indexes[n])
+                || (left == "[" && matches!(brackets[n - 1], Bracket::SpacedIndex))
+                || (right == "]" && matches!(brackets[n], Bracket::SpacedIndex))
                 || left == "!"
                 || right == "!"
             {
@@ -179,9 +188,9 @@ pub(crate) fn format(source: &str) -> String {
         } else {
             out.push_str(gap);
         }
-        match (value(n), arrays[n]) {
-            ("[", true) => out.push_str("array("),
-            ("]", true) => out.push(')'),
+        match (value(n), brackets[n]) {
+            ("[", Bracket::Array) => out.push_str("array("),
+            ("]", Bracket::Array) => out.push(')'),
             _ => out.push_str(&source[token.clone()]),
         }
         end = token.end;
@@ -190,8 +199,7 @@ pub(crate) fn format(source: &str) -> String {
     while out.ends_with("\n\n") {
         out.pop();
     }
-    let out = multiline_arrays(&out);
-    align_assignments(&out)
+    out
 }
 
 fn constant_string(value: &str) -> bool {

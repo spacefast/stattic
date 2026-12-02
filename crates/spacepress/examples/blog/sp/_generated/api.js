@@ -7,6 +7,10 @@ function liveQuery(kind, op, args, id) {
 function actionRef(name, kind, ability) {
   return Object.freeze({ __sp: "action", name, kind, ability });
 }
+function queryRef(name, ability) {
+  const fn = (input) => ({ __sp: "actionQuery", name, input: input ?? {} });
+  return Object.freeze(Object.assign(fn, { __sp: "action", name, kind: "query", ability }));
+}
 
 export const api = Object.freeze({
   authors: Object.freeze({
@@ -25,14 +29,8 @@ export const api = Object.freeze({
     list: (query) => liveQuery("members", "list", query),
     get: (id, query) => liveQuery("members", "get", query, id),
   }),
-  actions: Object.freeze({
-    approveComment: actionRef("approveComment", "mutation", "blog/approve-comment"),
-    publishedCount: actionRef("publishedCount", "query", "blog/published-count"),
-  }),
-  globals: Object.freeze({
-    settings: Object.freeze({ get: () => Object.freeze({ __sp: "global", name: "settings", op: "get" }) }),
-  }),
-  files: Object.freeze({
-    decks: Object.freeze({ __sp: "bucket", bucket: "decks" }),
-  }),
+  approveComment: actionRef("approveComment", "mutation", "blog/approve-comment"),
+  publishedCount: queryRef("publishedCount", "blog/published-count"),
+  settings: Object.freeze({ get: () => Object.freeze({ __sp: "global", name: "settings", op: "get" }) }),
+  decks: Object.freeze({ __sp: "bucket", bucket: "decks" }),
 });

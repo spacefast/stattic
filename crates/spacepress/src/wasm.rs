@@ -452,6 +452,7 @@ pub fn operation(operation: &str, request: &str) -> String {
                 "check" => {
                     let root = fs.canonicalize(&project).map_err(|e| e.to_string())?;
                     let built = loader::load_from(fs.clone(), &root.join("spacepress.config.ts")).and_then(|program| {
+                        let scoped = program.project.scoped(&*fs);
                         pipeline::build(
                             &root,
                             &program,
@@ -462,14 +463,14 @@ pub fn operation(operation: &str, request: &str) -> String {
                                 let dir = root.join(program.layout.migrations());
                                 let mut entries = Vec::new();
                                 if fs.is_dir(&dir) {
-                                    for path in fs
+                                    for path in scoped
                                         .read_dir(&dir)
                                         .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?
                                     {
                                         if fs.is_dir(&path) {
                                             let id =
                                                 path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                                            let text = fs
+                                            let text = scoped
                                                 .read_to_string(&path.join("ops.json"))
                                                 .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?;
                                             let ops: serde_json::Value = serde_json::from_str(&text)

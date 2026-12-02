@@ -261,9 +261,14 @@ final class Facade {
 		if ( 'settings' === $name && count( $segments ) === 1 && ! isset( $kinds['settings'] ) ) {
 			return self::settings( $method, $body );
 		}
+		if ( 'page-fragments' === $name && count( $segments ) === 1 && ! isset( $kinds[ $name ] ) && has_filter( 'sp_public_page_fragments' ) ) {
+			return self::page_fragments( $method, $query );
+		}
 		$kind = $kinds[ $name ] ?? throw HttpError::notFound( "Unknown kind '$name'" );
 		if ( 'menus' === $kind['type'] ) {
-			return self::menus( $method, $segments );
+			$details = $query['details'] ?? '';
+
+			return self::menus( $method, $segments, '1' === $details );
 		}
 		$base = $kind['route'];
 		if ( count( $segments ) === 1 ) {
@@ -456,6 +461,40 @@ final class Facade {
 		return self::json( 200, array( 'data' => self::rev( $kind, Kinds::row( $kind, $row ) ) ) );
 	}
 
+	/** Public markup supplied by plugins for an external frontend. The context comes from the caller. */
+	private static function page_fragments( string $method, array $query ): array {
+		\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
+		if ( is_user_logged_in() ) {
+			throw new HttpError( 403, 'forbidden', 'Request public page fragments anonymously' );
+		}
+		$context = array_intersect_key( $query, array_flip( array( 'path', 'kind', 'pageType', 'collection', 'id', 'slug' ) ) );
+		foreach ( $context as $field => $value ) {
+			if ( ! is_string( $value ) || strlen( $value ) > ( 'path' === $field ? 2048 : 255 ) || preg_match( '/[\x00-\x1f\x7f]/', $value ) ) {
+				throw HttpError::invalidQuery( 'Invalid page context', '/' . $field );
+			}
+		}
+		$path = $context['path'] ?? '/';
+		if ( ! str_starts_with( $path, '/' ) || str_starts_with( $path, '//' ) || false !== strpbrk( $path, '?#\\' ) ) {
+			throw HttpError::invalidQuery( 'Expected a root-relative URL path', '/path' );
+		}
+		$context['path'] = $path;
+		$slots           = array(
+			'head'      => '',
+			'bodyStart' => '',
+			'bodyEnd'   => '',
+		);
+		// Trusted callbacks must escape any caller-supplied context they include in their public HTML.
+		$fragments = apply_filters( 'sp_public_page_fragments', $slots, $context );
+		foreach ( $slots as $name => $_empty ) {
+			if ( ! is_array( $fragments ) || ! is_string( $fragments[ $name ] ?? null ) ) {
+				throw new HttpError( 500, 'invalid_fragments', 'Page fragments must contain HTML strings for each placement' );
+			}
+			$slots[ $name ] = $fragments[ $name ];
+		}
+
+		return self::json( 200, array( 'data' => $slots ) );
+	}
+
 	/**
 	 * A list request's page: `limit` (default 50, at most 100), then `offset` or the opaque `cursor` a
 	 * previous page of this API returned. @return array{int, int} [limit, offset]
@@ -531,6 +570,7 @@ final class Facade {
 					array(
 						'data'   => $rows,
 						'cursor' => self::cursor( $offset + $limit, $total ),
+						'total'  => $total,
 					)
 				);
 			}
@@ -558,7 +598,8 @@ final class Facade {
 		}
 		$response = self::run( self::request( 'GET', $kind['route'], $params ) );
 		$rows     = self::unwrap( $response );
-		$cursor   = self::cursor( $offset + $limit, (int) ( $response->get_headers()['X-WP-Total'] ?? 0 ) );
+		$total    = $response->get_headers()['X-WP-Total'] ?? null;
+		$cursor   = self::cursor( $offset + $limit, (int) $total );
 
 		$rows = array_values( array_filter( Kinds::rows( $kind, $rows ), static fn ( $r ) => null !== $r ) );
 		// Post and SQL table kinds with revisions carry their live `_rev` ({@see Rev}), read for the whole page at once.
@@ -570,6 +611,8 @@ final class Facade {
 				'data'   => $rows,
 				'cursor' => $cursor,
 			)
+			// The SpacePress users read rule may hide rows after WordPress counted them.
+			+ ( null !== $total && 'users' !== $kind['type'] ? array( 'total' => (int) $total ) : array() )
 		);
 	}
 
@@ -1284,7 +1327,7 @@ final class Facade {
 	 * menu routes with read access opened for exactly these dispatches: a menu assigned to a theme
 	 * location is shown on the site to everyone, so its items are public (build plan §2).
 	 */
-	private static function menus( string $method, array $segments ): array {
+	private static function menus( string $method, array $segments, bool $details ): array {
 		\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
 		if ( count( $segments ) > 2 ) {
 			throw HttpError::notFound( 'No such menus route' );
@@ -1301,17 +1344,29 @@ final class Facade {
 			$menus = Kinds::menus(
 				$locations,
 				static function ( int $menu ): array {
-					$items = self::dispatch(
-						'GET',
-						'/wp/v2/menu-items',
-						array(
-							'menus'    => $menu,
-							'per_page' => 100,
-						)
-					);
+					$items = array();
+					$page  = 1;
+					do {
+						$response = self::run(
+							self::request(
+								'GET',
+								'/wp/v2/menu-items',
+								array(
+									'menus'    => $menu,
+									'per_page' => self::MAX_LIMIT,
+									'page'     => $page,
+									'orderby'  => 'id',
+									'order'    => 'asc',
+								)
+							)
+						);
+						array_push( $items, ...self::unwrap( $response ) );
+						++$page;
+					} while ( $page <= (int) ( $response->get_headers()['X-WP-TotalPages'] ?? 1 ) );
 
-					return is_array( $items ) ? $items : array();
-				}
+					return $items;
+				},
+				$details
 			);
 		} finally {
 			remove_filter( 'rest_menu_read_access', $open, 10 );

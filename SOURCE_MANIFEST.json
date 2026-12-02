@@ -1,7 +1,7 @@
 {
-  "revision": "badf430188ede36128c1caa98f74167aeff057ce",
+  "revision": "63e21cc9c8c7ca22b09d6598ab5a3064b0d347ad",
   "sourceHash": "b1452557f926897e431d85aeed50144501b5bcd0651930882906ac0cbf84254a",
-  "manifestSha256": "58d937b548ec51cf010944c13a0c104e8423061fa8c977375e3cacc48ba454f8",
+  "manifestSha256": "28abc3e35198d3d9dacb894c61eddef850d3ae13ad1782445cc9d864bf2a51e2",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "abe1422fd3fbe59f2b8ce090736aad25e8236628ba6340949cff7a75fec8202c"
+      "sha256": "76577f085540ad3f0bc045d9555877c96ac18df9376f83a16d83c409b91c6c7f"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "61822701ca50ffb5dea347302f4fc51671e833002f8e0e7a3e5c1542057c3714"
+      "sha256": "4776b105d0a1e759151fab3af496f07c0c233c24f9cc1c53545fddd7ae8c702c"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",

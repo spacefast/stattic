@@ -88,6 +88,9 @@ const REMOVED_FUNCTIONS_KEY: &str = "functions";
 /// three more ways would be three more things to keep in sync.
 const ROUTING_CONFIG_KEYS: &[&str] = &["proxies", "proxy", "routes"];
 
+/// A version's own Tag Manager entries; see `parse_config`.
+const FILE_TAGS_KEY: &str = "tags";
+
 pub fn parse_config(
     raw: &str,
     path: &str,
@@ -132,6 +135,20 @@ pub fn parse_config(
     keys.sort();
     for key in keys {
         if KNOWN_CONFIG_KEYS.contains(&key.as_str()) {
+            continue;
+        }
+        // Tag Manager entries for this version (design 3.4) are passed through
+        // for the control plane, which validates and freezes them at finalize.
+        // They keep the unknown-key warning an older build wrote, word for
+        // word, so a version's diagnostics are the same on every engine; the
+        // control plane drops it once it serves the entries (FILE_TAGS_KEY).
+        if key == FILE_TAGS_KEY {
+            diagnostics.push(diagnostic(
+                DiagnosticSeverity::Warning,
+                "config_invalid",
+                format!("Unknown {path} key \"{key}\" was ignored."),
+                Some(key.clone()),
+            ));
             continue;
         }
         let (severity, code, message) = if key == REMOVED_FUNCTIONS_KEY {
@@ -977,7 +994,8 @@ fn validate_superpowers_config(
     superpowers.retain(|key, _| {
         matches!(
             key.as_str(),
-            "enabled"
+            "injection"
+                | "enabled"
                 | "disable_all_injection"
                 | "googleAnalytics"
                 | "googleTagManager"
@@ -985,6 +1003,15 @@ fn validate_superpowers_config(
                 | "tags"
         )
     });
+    // The control plane reads the switch from the frozen file. A value other
+    // than "on" or "off" is dropped silently, exactly as the key was before it
+    // existed, so no existing file's diagnostics change.
+    if superpowers
+        .get("injection")
+        .is_some_and(|value| !matches!(value.as_str(), Some("on" | "off")))
+    {
+        superpowers.remove("injection");
+    }
     for key in ["enabled", "disable_all_injection"] {
         validate_optional_bool(superpowers, key, &format!("superpowers.{key}"), diagnostics);
     }
@@ -1453,6 +1480,7 @@ pub fn public_json_schema() -> Value {
         }))
     };
     let superpowers = closed_object(json!({
+        "injection": { "type": "string", "enum": ["on", "off"] },
         "enabled": { "type": "boolean" },
         "disable_all_injection": { "type": "boolean" },
         "googleAnalytics": integration("measurementId"),
@@ -1727,6 +1755,7 @@ export type SpaceConfig = {
   spaceBar?: boolean | "off" | "previews" | "everywhere";
   meta?: { title?: string; description?: string; image?: string; favicon?: string };
   superpowers?: {
+    injection?: "on" | "off";
     enabled?: boolean;
     disable_all_injection?: boolean;
     googleAnalytics?: { enabled?: boolean; measurementId?: string };
@@ -1928,6 +1957,55 @@ mod tests {
         assert_eq!(
             schema.pointer("/properties/runtime/oneOf/1/required"),
             Some(&json!(["kind"]))
+        );
+    }
+
+    #[test]
+    fn superpowers_injection_is_kept_and_other_values_are_dropped_silently() {
+        let mut diagnostics = Vec::new();
+        let config = parse_config(
+            r#"{ "superpowers": { "injection": "off" } }"#,
+            "sf.jsonc",
+            &mut diagnostics,
+        );
+        assert_eq!(diagnostics, Vec::new());
+        assert_eq!(
+            config,
+            Some(json!({ "superpowers": { "injection": "off" } }))
+        );
+
+        let mut diagnostics = Vec::new();
+        let config = parse_config(
+            r#"{ "superpowers": { "injection": false } }"#,
+            "sf.jsonc",
+            &mut diagnostics,
+        );
+        assert_eq!(diagnostics, Vec::new());
+        assert_eq!(config, Some(json!({ "superpowers": {} })));
+    }
+
+    #[test]
+    fn top_level_tags_pass_through_for_the_control_plane() {
+        let mut diagnostics = Vec::new();
+        let config = parse_config(
+            r#"{ "tags": [{ "template": "google-analytics", "measurementId": "G-EXAMPLE001" }] }"#,
+            "sf.jsonc",
+            &mut diagnostics,
+        );
+        // The warning an older build wrote for the key, word for word.
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, DiagnosticSeverity::Warning);
+        assert_eq!(diagnostics[0].code, "config_invalid");
+        assert_eq!(
+            diagnostics[0].message,
+            "Unknown sf.jsonc key \"tags\" was ignored."
+        );
+        assert_eq!(diagnostics[0].path.as_deref(), Some("tags"));
+        assert_eq!(
+            config,
+            Some(
+                json!({ "tags": [{ "template": "google-analytics", "measurementId": "G-EXAMPLE001" }] })
+            )
         );
     }
 

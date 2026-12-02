@@ -518,10 +518,10 @@ function _stattic_functions_spacepress_serve(
     // runs on its own preview database, as on its own link, never on the site's.
     require_once __DIR__ . '/../shared/spacepress-preview.php';
     $selectServing = $serving;
-    if (_stattic_spacepress_production_version($privateRoot, $spaceId) !== $versionId) {
-        $selectServing['immutable'] = true;
-    }
     try {
+        if (_stattic_spacepress_serving_lane($privateRoot, $spaceId, $versionId) === 'preview') {
+            $selectServing['immutable'] = true;
+        }
         $selected = _stattic_spacepress_select($privateRoot, $spaceId, $versionId, $selectServing);
     } catch (RuntimeException $error) {
         _stattic_problem_refused(503, 'spacepress_unavailable', $error->getMessage());

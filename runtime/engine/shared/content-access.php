@@ -55,6 +55,7 @@ function _stattic_content_access_target(string $privateRoot, string $requestHost
     switch ($resolved['kind']) {
         case 'unavailable':
         case 'schema_mismatch':
+        case 'pending':
             return ['kind' => 'unavailable'];
         case 'undeployed':
             return ['kind' => 'absent', 'hold' => null];

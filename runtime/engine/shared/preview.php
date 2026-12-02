@@ -12,7 +12,9 @@ declare(strict_types=1);
 // - Side effects. A preview never charges a live card, delivers a webhook or
 //   mails a customer (`_stattic_preview_guard_side_effects`).
 //
-// Live is decided by the route pointer alone, never by the request host.
+// Hostless lanes follow the published Space overlay.
+
+require_once __DIR__ . '/spacepress-lifecycle-machine.php';
 
 const STATTIC_PREVIEW_ROOT = 'previews';
 // Runtime variables an app sets to exercise one side effect from its previews
@@ -37,20 +39,49 @@ const STATTIC_PREVIEW_WEBHOOK_SIGNATURES = ['typedpress-signature', 'spacepress-
 function _stattic_runtime_live_version_id(string $privateRoot, string $spaceId): ?string
 {
     require_once __DIR__ . '/storage.php';
-    $pointer = _stattic_runtime_read_json(_stattic_route_pointer_path($privateRoot, $spaceId, 'production'));
-    if ($pointer === false) {
-        // An unreadable pointer is no evidence either way: a wrong "preview"
-        // hides live data, a wrong "live" hands a preview the live tables.
-        throw new RuntimeException('The live route pointer could not be read.');
+    require_once __DIR__ . '/artifacts.php';
+    $overlay = _stattic_runtime_current_space_overlay($privateRoot, $spaceId);
+    if ($overlay !== null) {
+        $versions = $overlay['versions'];
+        if (!array_key_exists('production', $versions)) return null;
+        $version = $versions['production'];
+        if (!is_string($version) || !_stattic_id_valid($version)) {
+            throw new StatticRuntimePrivateStorageUnavailable('The published production version is invalid.');
+        }
+        return $version;
     }
-    $versionId = is_array($pointer) ? ($pointer['version_id'] ?? null) : null;
-    return is_string($versionId) && _stattic_id_valid($versionId) ? $versionId : null;
+    // Older layouts have only the source pointer. Never bind a version with
+    // unfinished or ambiguous finalize artifacts to live tables by that alone.
+    $pointer = _sf_pointer_read('production-route:' . $spaceId, _stattic_route_pointer_path($privateRoot, $spaceId, 'production'));
+    if ($pointer['kind'] === 'absent') return null;
+    $versionId = $pointer['value']['version_id'] ?? null;
+    if (!is_string($versionId) || !_stattic_id_valid($versionId)) {
+        throw new StatticRuntimePrivateStorageUnavailable('The live route pointer could not be read.');
+    }
+    $state = _stattic_runtime_version_admission_state(_stattic_version_root($privateRoot, $spaceId, $versionId));
+    if (in_array($state, ['pending', 'dispatch_unknown'], true)) {
+        throw new StatticRuntimePrivateStorageUnavailable('The legacy production route cannot confirm its serving version.');
+    }
+    return $versionId;
+}
+
+/**
+ * The one answer to "does this request serve live or a preview": `live` or
+ * `preview` (spacepress-lifecycle-machine.php). A production host serves live
+ * whatever version it resolved. Any other host, and a request with no host
+ * (a Worker, a relay, a cron run), serves live only for the version the
+ * production route names. Throws when that route can't be read.
+ */
+function _stattic_spacepress_serving_lane(string $privateRoot, string $spaceId, string $versionId, ?array $serving = null): string
+{
+    if ($serving !== null && _sf_sp_production_host($serving)) return 'live';
+    return _sf_sp_serving_lane(false, _stattic_runtime_live_version_id($privateRoot, $spaceId), $versionId);
 }
 
 /** Whether `$versionId` is a preview: anything the Space's production route does not serve. */
 function _stattic_runtime_version_is_preview(string $privateRoot, string $spaceId, string $versionId): bool
 {
-    return _stattic_runtime_live_version_id($privateRoot, $spaceId) !== $versionId;
+    return _stattic_spacepress_serving_lane($privateRoot, $spaceId, $versionId) === 'preview';
 }
 
 /** One preview's private directory, shared with the preview database binding. */

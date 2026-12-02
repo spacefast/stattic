@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -26,9 +27,12 @@ import {
   blobsHaveMissing,
   createDeclaredSession,
   type DeployFiles,
+  deploy,
   errorCode,
   finalize,
+  get,
   getBlob,
+  healthServing,
   holdAdmissionSlots,
   journalRecords,
   managementToken,
@@ -36,6 +40,8 @@ import {
   RUNTIME_HOST,
   manifestFor,
   putBlob,
+  putRoute,
+  publicAccessConfig,
   readBlob,
   RUNTIME_HTTP_API_BASE,
   RUNTIME_UPLOAD_API_BASE,
@@ -1691,4 +1697,153 @@ test("finalize retains the upload session when a post-finalize artifact write fa
     "tok_post_finalize_retry",
   );
   expect((await getUploadSession()).status).toBe(404);
+});
+
+test("released finalize repairs missing Functions routes without overwriting the version's Zero settings", async () => {
+  const spaceId = "spc_legacy_finalize_routes";
+  const versionId = "ver_incomplete";
+  const liveHost = "legacy-finalize-live.test";
+  const previewHost = "legacy-finalize-preview.test";
+  const config = publicAccessConfig({}, "live_and_all_versions");
+  const route = (target: string, status = 200) =>
+    putRoute(
+      rt,
+      spaceId,
+      "production",
+      {
+        version_id: target,
+        production_hostnames: [liveHost],
+        version_hostnames: [{ hostname: previewHost, version_id: versionId }],
+        config,
+      },
+      status,
+    );
+
+  await deploy(rt, { spaceId, versionId: "ver_live", files: { "index.html": "Original live" } });
+  // A reserved hostname for a version which does not exist has no published
+  // mapping. A later index rebuild must not expose it mid-finalize.
+  await route("ver_live");
+  await deploy(rt, {
+    spaceId,
+    versionId,
+    files: { "index.html": "Recovered version", "worker.html": "Static fallback" },
+    serving: {
+      zero_endpoints: [
+        {
+          execution_mode: "write",
+          method: "GET",
+          path: "/api/probe",
+          source: "globalThis.__statticZeroResult = '{}';",
+        },
+      ],
+    },
+    zero: { variableValues: { FLAVOR: "Original Zero value" } },
+    functions: {
+      artifact: {
+        mainModule: "index.js",
+        compatibilityDate: "2026-07-01",
+        routes: [{ method: "PUT", path: "/worker" }],
+      },
+      host: { hostname: "worker.invalid", bundleUrl: "https://bundle.invalid/bundle.json" },
+    },
+  });
+  const root = versionRoot(rt, spaceId, versionId);
+  const zeroConfig = path.join(root, "zero/config.json");
+  const functionsRoutes = path.join(root, "functions/routes.php");
+  const savedZeroConfig = readFileSync(zeroConfig);
+  expect(JSON.parse(savedZeroConfig.toString()).variableValues).toEqual({
+    FLAVOR: "Original Zero value",
+  });
+  renameSync(path.join(root, "post-finalize.json"), path.join(root, "saved-progress.json"));
+  renameSync(functionsRoutes, path.join(root, "saved-functions-routes.php"));
+
+  await putRoute(rt, spaceId, "production", { version_id: "ver_live", config });
+  expect((await get(rt, previewHost, "/worker")).status).toBe(404);
+  const refusedIntent = await api(
+    rt,
+    "PUT",
+    `${RUNTIME_HTTP_API_BASE}/spaces/${spaceId}/hostname-intent`,
+    "update_hostname_intent",
+    { space_id: spaceId },
+    {
+      production_hostnames: [liveHost],
+      version_hostnames: [{ hostname: previewHost, version_id: versionId }],
+    },
+  );
+  expect(refusedIntent.status).toBe(503);
+  expect(await errorCode(refusedIntent)).toBe("private_storage_unavailable");
+  expect(await errorCode(await route("ver_live", 503))).toBe("private_storage_unavailable");
+  expect(await errorCode(await route(versionId, 503))).toBe("private_storage_unavailable");
+  expect(await (await get(rt, liveHost, "/")).text()).toBe("Original live");
+  expect((await finalize(rt, spaceId, versionId, {})).status).toBe(200);
+  expect(readFileSync(zeroConfig).equals(savedZeroConfig)).toBe(true);
+  await route(versionId);
+  expect(await (await get(rt, liveHost, "/")).text()).toBe("Recovered version");
+  const worker = await get(rt, previewHost, "/worker", { method: "POST" });
+  expect(worker.status).toBe(405);
+  expect(worker.headers.get("allow")).toBe("GET, HEAD, PUT");
+});
+
+test("route and hostname writes cannot expose a pending version through a retained version map", async () => {
+  const spaceId = "spc_pending_version_hostname";
+  const liveHost = "pending-version-live.test";
+  const readyHost = "pending-version-ready.test";
+  const pendingHost = "pending-version-candidate.test";
+  const config = publicAccessConfig({}, "live_and_all_versions");
+  const intent = {
+    production_hostnames: [liveHost],
+    version_hostnames: [
+      { hostname: readyHost, version_id: "ver_ready" },
+      { hostname: pendingHost, version_id: "ver_pending" },
+    ],
+  };
+
+  await deploy(rt, {
+    spaceId,
+    versionId: "ver_pending",
+    files: { "index.html": "Pending version" },
+  });
+  await deploy(rt, {
+    spaceId,
+    versionId: "ver_ready",
+    files: { "index.html": "Ready version" },
+    activate: { ...intent, route_name: "production", config },
+  });
+  expect(await (await get(rt, pendingHost, "/")).text()).toBe("Pending version");
+  const progressPath = path.join(versionRoot(rt, spaceId, "ver_pending"), "post-finalize.json");
+  const complete = JSON.parse(readFileSync(progressPath, "utf8"));
+  writeFileSync(progressPath, JSON.stringify({ ...complete, state: "pending", body: {} }));
+
+  expect((await get(rt, pendingHost, "/")).status).toBe(503);
+  expect(await healthServing(rt, pendingHost, "ver_pending")).toMatchObject({
+    state: "pending",
+    version_match: false,
+  });
+  const refused = await putRoute(
+    rt,
+    spaceId,
+    "production",
+    {
+      ...intent,
+      version_id: "ver_ready",
+      config,
+    },
+    503,
+  );
+  expect(await errorCode(refused)).toBe("private_storage_unavailable");
+  const refusedIntent = await api(
+    rt,
+    "PUT",
+    `${RUNTIME_HTTP_API_BASE}/spaces/${spaceId}/hostname-intent`,
+    "update_hostname_intent",
+    { space_id: spaceId },
+    intent,
+  );
+  expect(refusedIntent.status).toBe(503);
+  expect(await errorCode(refusedIntent)).toBe("private_storage_unavailable");
+  for (const host of [liveHost, readyHost]) {
+    expect(await (await get(rt, host, "/")).text()).toBe("Ready version");
+  }
+  expect((await finalize(rt, spaceId, "ver_pending", {})).status).toBe(200);
+  expect(await (await get(rt, pendingHost, "/")).text()).toBe("Pending version");
 });

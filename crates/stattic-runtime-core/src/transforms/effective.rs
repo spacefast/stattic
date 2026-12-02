@@ -497,6 +497,9 @@ pub fn resolve_effective_config(input: ResolveEffectiveInput) -> ResolveEffectiv
     }
 }
 
+/// The ceiling on a version's own entries script: 32 entries of a few KB each.
+const VERSION_PART_MAX_BYTES: usize = 128 * 1024;
+
 pub fn build_runtime_payload(input: RuntimePayloadInput) -> Value {
     let serving = input.serving.as_object().cloned().unwrap_or_default();
     let user_inject = serving.get("inject").and_then(Value::as_object);
@@ -542,8 +545,8 @@ pub fn build_runtime_payload(input: RuntimePayloadInput) -> Value {
     if !inject.is_empty() {
         payload.insert("inject".into(), Value::Object(inject));
     }
-    if input.options.get("platformMeta").and_then(Value::as_bool) == Some(true) {
-        payload.insert("platform_meta".into(), Value::Bool(true));
+    if let Some(generate) = input.options.get("platformMeta").and_then(Value::as_bool) {
+        payload.insert("platform_meta".into(), Value::Bool(generate));
     }
     if input
         .options
@@ -552,6 +555,26 @@ pub fn build_runtime_payload(input: RuntimePayloadInput) -> Value {
         == Some(false)
     {
         payload.insert("platform_injection".into(), Value::Bool(false));
+    }
+    if input
+        .options
+        .get("runtimeSdkLoader")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        payload.insert("sdk_loader_runtime".into(), Value::Bool(true));
+    }
+    // The version's own Tag Manager entries (its `sf.jsonc` `tags`), compiled
+    // at finalize into one script that hands them to the tag runtime as data
+    // (runtime.sdk.version-part.v1). Stored in the version's root, so it lives
+    // and is collected with the version.
+    if let Some(part) = input
+        .options
+        .get("versionPart")
+        .and_then(Value::as_str)
+        .filter(|part| !part.is_empty() && part.len() <= VERSION_PART_MAX_BYTES)
+    {
+        payload.insert("entries".into(), Value::String(part.into()));
     }
     if let Some(sdk) = input.options.get("spacefastSdk").and_then(Value::as_object) {
         let mut lowered = Map::new();
@@ -918,6 +941,22 @@ mod tests {
             options: Map::from_iter([("pagePointers".into(), page_pointers.clone())]),
         });
         assert_eq!(output["pages"], page_pointers);
+    }
+
+    #[test]
+    fn the_version_part_reaches_the_payload_within_its_ceiling() {
+        let payload = |part: &str| {
+            build_runtime_payload(RuntimePayloadInput {
+                serving: json!({ "index": "index.html", "fallback": null, "cleanUrls": true,
+                    "listing": false, "viewer": false, "meta": null }),
+                options: Map::from_iter([("versionPart".into(), json!(part))]),
+            })
+        };
+        assert_eq!(payload("x=1;")["entries"], json!("x=1;"));
+        assert!(payload("").get("entries").is_none());
+        assert!(payload(&"x".repeat(VERSION_PART_MAX_BYTES + 1))
+            .get("entries")
+            .is_none());
     }
 
     /// Traffic rules are overlay-writable config like the rest: the dashboard

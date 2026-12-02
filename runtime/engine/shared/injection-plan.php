@@ -20,6 +20,8 @@ declare(strict_types=1);
 // off. Essential items (security and identity headers, Spacefast's own pages,
 // the output of compiling the author's source) are always on.
 
+const STATTIC_INJECTION_PLAN_VERSIONS = [1, 2];
+
 const STATTIC_INJECTION_ITEMS = [
     'access-client' => 'essential',
     'platform-pages' => 'essential',
@@ -50,7 +52,7 @@ const STATTIC_INJECTION_ITEMS = [
  * Every item's on/off for `$versionId` on the surface this request arrived on
  * (`version` on an immutable version host, else `live`), and the plan's mode.
  *
- * With `sdk.plan` (v1), the entry is `versions[$versionId] ?? default`. An
+ * With `sdk.plan` (v1 or v2), the entry is `versions[$versionId] ?? default`. An
  * item the entry leaves out is off, except an essential one, so an item the
  * control plane does not know yet is never added. A plan the engine cannot
  * read (another `v`, no `default`) is ignored like a missing one: the control
@@ -64,15 +66,15 @@ function _stattic_injection_plan(array $serving, ?string $versionId): array
     $surface = empty($serving['immutable']) ? 'live' : 'version';
     $plan = is_array($sdk) && is_array($sdk['plan'] ?? null) ? $sdk['plan'] : null;
     $entry = null;
-    if ($plan !== null && ($plan['v'] ?? null) === 1 && _stattic_injection_plan_entry_valid($plan['default'] ?? null)) {
+    if ($plan !== null && in_array($plan['v'] ?? null, STATTIC_INJECTION_PLAN_VERSIONS, true) && _stattic_injection_plan_entry_valid($plan['default'] ?? null)) {
         $versions = is_array($plan['versions'] ?? null) ? $plan['versions'] : [];
-        $own = $versionId !== null && array_key_exists($versionId, $versions) ? $versions[$versionId] : null;
-        // A version the plan names decides for itself. An entry the engine
-        // cannot read means off, never the default: falling back could turn
-        // on what that version's own file turned off.
-        $entry = $own === null
-            ? $plan['default']
-            : (_stattic_injection_plan_entry_valid($own) ? $own : ['mode' => 'off', 'items' => []]);
+        $own = $plan['default'];
+        if ($versionId !== null && array_key_exists($versionId, $versions)) {
+            $own = $versions[$versionId];
+        } elseif (($serving['inject']['platform'] ?? null) === false && array_key_exists('fileOff', $plan)) {
+            $own = $plan['fileOff'];
+        }
+        $entry = _stattic_injection_plan_entry_valid($own) ? $own : ['mode' => 'off', 'items' => []];
     }
     if ($entry === null) {
         return _stattic_injection_legacy_plan($serving, $sdk);
@@ -90,7 +92,9 @@ function _stattic_injection_plan(array $serving, ?string $versionId): array
 
 function _stattic_injection_plan_entry_valid(mixed $entry): bool
 {
-    return is_array($entry) && is_array($entry['items'] ?? null);
+    return is_array($entry)
+        && in_array($entry['mode'] ?? null, ['on', 'off', 'locked'], true)
+        && is_array($entry['items'] ?? null);
 }
 
 /**
@@ -138,13 +142,13 @@ function _stattic_injection_on(array $serving, string $item): bool
 
 /**
  * `sdk.plan` as the route sends it, reduced to what the reader uses, or null
- * when it is not a v1 plan. management.php and generate.php keep it through
+ * when its format is unknown. management.php and generate.php keep it through
  * the SDK section they rebuild; anything else in it is dropped, so a malformed
  * plan never reaches the overlay every request includes.
  */
 function _stattic_injection_plan_section(mixed $plan): ?array
 {
-    if (!is_array($plan) || ($plan['v'] ?? null) !== 1) {
+    if (!is_array($plan) || !in_array($plan['v'] ?? null, STATTIC_INJECTION_PLAN_VERSIONS, true)) {
         return null;
     }
     $entry = static function (mixed $entry): ?array {
@@ -176,9 +180,19 @@ function _stattic_injection_plan_section(mixed $plan): ?array
     // version the default (_stattic_injection_plan).
     $versions = [];
     foreach (is_array($plan['versions'] ?? null) ? $plan['versions'] : [] as $versionId => $value) {
-        if (is_string($versionId) && $value !== null) {
+        if (is_string($versionId)) {
             $versions[$versionId] = $entry($value) ?? ['mode' => 'off', 'items' => []];
         }
     }
-    return ['v' => 1, 'default' => $default, 'versions' => $versions];
+    $section = ['v' => $plan['v'], 'default' => $default, 'versions' => $versions];
+    if (array_key_exists('fileOff', $plan)) {
+        $section['fileOff'] = $entry($plan['fileOff']) ?? ['mode' => 'off', 'items' => []];
+    }
+    if (array_key_exists('bakedTagDigests', $plan)) {
+        $digests = is_array($plan['bakedTagDigests']) ? $plan['bakedTagDigests'] : [];
+        $section['bakedTagDigests'] = array_values(array_filter($digests, static fn ($digest): bool =>
+            is_string($digest) && preg_match('/^[0-9a-f]{64}$/D', $digest) === 1
+        ));
+    }
+    return $section;
 }

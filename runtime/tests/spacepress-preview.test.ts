@@ -3,7 +3,7 @@
 import { Database } from "bun:sqlite";
 import { test } from "bun:test";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -11,6 +11,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -23,15 +24,23 @@ import {
   RUNTIME_HTTP_API_BASE,
   RUNTIME_INSTANCE_ID,
   apiJson,
+  createDeclaredSession,
   deploy,
+  errorCode,
+  finalize,
   initializeSpacePress,
   get,
   putRoute,
   publicAccessConfig,
+  selfSignedCertificate,
   signToken,
+  spacePointer,
+  spaceRoot,
   startRuntime,
+  uploadSessionBlobs,
 } from "./harness.ts";
 import { startMysqlContainer } from "./mysql-container.ts";
+import { runtimeBinaryPath } from "./runtime-native-binary.ts";
 import { downloadPinnedPlugin, installWordpress } from "./zero-wordpress.ts";
 
 const SPACE = "spc_sp_preview";
@@ -42,6 +51,7 @@ test("a SpacePress preview seeds its own SQLite database and promote initializes
   const work = mkdtempSync(path.join(os.tmpdir(), "sf-spacepress-preview-"));
   let db: Awaited<ReturnType<typeof startMysqlContainer>> | undefined;
   let rt: Awaited<ReturnType<typeof startRuntime>> | undefined;
+  let edge: ReturnType<typeof Bun.serve> | undefined;
   const holders: Bun.Subprocess[] = [];
   try {
     db = await startMysqlContainer({
@@ -50,8 +60,48 @@ test("a SpacePress preview seeds its own SQLite database and promote initializes
       rootPassword: "disposable-zero-v2-proof",
       flavor: "mariadb",
     });
+    const directVersion = "ver_direct_receipt";
+    const previewVersion = "ver_worker_recovery";
+    const blockedArtifact = path.join(work, "block-finalize-artifact");
+    const native = path.join(work, "finalize-storage-fault");
+    writeFileSync(
+      native,
+      `#!${process.execPath}
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+const args = process.argv.slice(2);
+const result = spawnSync(${JSON.stringify(runtimeBinaryPath())}, args, { stdio: "inherit" });
+if (result.status === 0 && args[0] === "finalize" && existsSync(${JSON.stringify(blockedArtifact)})) {
+  const input = JSON.parse(readFileSync(args[args.indexOf("--input") + 1], "utf8"));
+  const fault = JSON.parse(readFileSync(${JSON.stringify(blockedArtifact)}, "utf8"));
+  if (input.versionId === fault.version) {
+    mkdirSync(path.join(input.versionRoot, "spaces", input.spaceId, "versions", input.versionId, fault.path), { recursive: true });
+  }
+}
+process.exit(result.status ?? 1);`,
+      { mode: 0o755 },
+    );
+    const tls = selfSignedCertificate(work, "worker-recovery");
+    edge = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      tls: { cert: Bun.file(tls.certificate), key: Bun.file(tls.key) },
+      fetch(request) {
+        return new URL(request.url).pathname === "/worker" && request.method === "GET"
+          ? new Response("Executed recovered worker")
+          : new Response("Unexpected Worker request", { status: 404 });
+      },
+    });
+    const workerHost = `127.0.0.1:${edge.port}`;
     rt = await startRuntime({
-      env: { SPACEFAST_ZERO_DATABASE_URL: db.url, PHP_CLI_SERVER_WORKERS: "4" },
+      phpIni: { "curl.cainfo": tls.certificate },
+      env: {
+        SPACEFAST_FUNCTIONS_DISPATCH_TOKEN: "disposable-preview-dispatch",
+        SPACEFAST_RUNTIME_BIN: native,
+        SPACEFAST_ZERO_DATABASE_URL: db.url,
+        PHP_CLI_SERVER_WORKERS: "4",
+      },
     });
     const wp = await installWordpress(rt, work, db, LIVE, { coreCron: true });
     // Installed and inactive, as box plugin repair leaves SpacePress boxes.
@@ -89,6 +139,11 @@ add_action('rest_api_init', static function (): void {
             'database' => get_class($GLOBALS['wpdb']),
             'guarded' => isset($GLOBALS['SPACEFAST_PREVIEW_GUARD']),
         ],
+    ]);
+    register_rest_route('spacepress/v1', '/test-upload', [
+        'methods' => 'POST',
+        'permission_callback' => '__return_true',
+        'callback' => static fn (): array => wp_upload_bits('post-seed.txt', null, 'preview user upload'),
     ]);
     register_rest_route('spacepress/v1', '/test-action-scheduler', [
         'methods' => 'POST',
@@ -318,6 +373,31 @@ add_action('sf_preview_test_job', static function () {
     assert.ok(!existsSync(path.join(compiled("ver_next"), "ready.json")));
     assert.ok(!existsSync(previewDir("ver_next")), "an unvisited preview costs nothing");
     assert.doesNotMatch(mysqlTitles(), /Preview note/);
+
+    const publishedPointer = spacePointer(rt, SPACE);
+    assert.ok(publishedPointer);
+    const publishedOverlay = path.join(spaceRoot(rt, SPACE), publishedPointer.overlay);
+    renameSync(publishedOverlay, publishedOverlay + ".held");
+    try {
+      const unavailable = await apiJson<{ code: string }>(
+        rt,
+        "POST",
+        `${RUNTIME_HTTP_API_BASE}/spaces/${SPACE}/versions/ver_next/spacepress/initialize/v2`,
+        "initialize_spacepress_version",
+        { space_id: SPACE, version_id: "ver_next" },
+        { expected_live_version_id: null },
+        503,
+      );
+      assert.equal(unavailable.code, "private_storage_unavailable");
+      assert.equal(existsSync(path.join(compiled("ver_next"), "ready.json")), false);
+      assert.doesNotMatch(mysqlTitles(), /Preview note/);
+    } finally {
+      renameSync(publishedOverlay + ".held", publishedOverlay);
+    }
+    assert.equal(
+      (await initializeSpacePress(rt, SPACE, "ver_next", null, 409)).code,
+      "spacepress_promote_live_changed",
+    );
     // A link to the live version serves the live site, from MySQL.
     assert.deepEqual(await titles(versionHost("ver_live")), ["Live note"]);
     assert.ok(!existsSync(previewDir("ver_live")));
@@ -434,18 +514,28 @@ add_action('sf_preview_test_job', static function () {
     assert.equal(await relayDatabase("ver_next"), "Spacefast_Preview_SQLite_DB");
     assert.equal(await relayDatabase("ver_live"), "Test_Site_DB");
     assert.equal(readFileSync(siteDropIn, "utf8"), siteDropInSource);
-    // A request bound to its preview database stays a preview, holding its
-    // side effects, though a promote moved the route pointer after it bound.
+    // An interrupted activation can write the source pointer before publishing
+    // the overlay. Both versions keep their published database bindings.
     const pointer = path.join(rt.storageRoot, "spaces", SPACE, "routes", "production.json");
     const livePointer = readFileSync(pointer, "utf8");
     writeFileSync(pointer, JSON.stringify({ ...JSON.parse(livePointer), version_id: "ver_next" }));
     try {
+      assert.equal(await relayDatabase("ver_live"), "Test_Site_DB");
       assert.deepEqual(await relayProbe("ver_next"), {
         database: "Spacefast_Preview_SQLite_DB",
         guarded: true,
       });
     } finally {
       writeFileSync(pointer, livePointer);
+    }
+    // A published version cannot use either database while its production
+    // ready marker is missing.
+    const liveReady = path.join(compiled("ver_live"), "ready.json");
+    renameSync(liveReady, `${liveReady}.fixture`);
+    try {
+      await relayProbe("ver_live", 503);
+    } finally {
+      renameSync(`${liveReady}.fixture`, liveReady);
     }
     // A site whose own SQLite setup names DB_PATH keeps it, and a preview
     // there refuses rather than open that database.
@@ -462,10 +552,7 @@ add_action('sf_preview_test_job', static function () {
     } finally {
       writeFileSync(siteDropIn, siteDropInSource);
     }
-    // A preview seeded before builds were pinned has a ready marker but no
-    // manifest.json. While its version serves the build the marker names, it
-    // keeps its database, rows the seed never wrote included; after a
-    // recompile it seeds again.
+    // The database and upload were both changed after the seed completed.
     const previewRow = (write: boolean): boolean => {
       const db = new Database(path.join(previewDir("ver_next"), "database.sqlite"));
       try {
@@ -488,31 +575,86 @@ add_action('sf_preview_test_job', static function () {
         db.close();
       }
     };
-    const unpinned = async (): Promise<void> => {
-      rmSync(path.join(previewDir("ver_next"), "manifest.json"));
-      const response = await get(rt!, versionHost("ver_next"), "/");
-      const body = await response.text();
-      assert.equal(response.status, 200, body + rt!.diagnostics());
-      assert.ok(existsSync(path.join(previewDir("ver_next"), "manifest.json")));
-      assert.deepEqual(await titles(versionHost("ver_next")), ["Preview note"]);
-    };
     assert.equal(previewRow(true), true);
-    const scope = readFileSync(path.join(previewDir("ver_next"), "scope"), "utf8");
-    await unpinned();
-    assert.equal(readFileSync(path.join(previewDir("ver_next"), "scope"), "utf8"), scope);
-    assert.equal(previewRow(false), true, "the pinned preview keeps its database");
-    const readyPath = path.join(previewDir("ver_next"), "ready.json");
-    writeFileSync(
-      readyPath,
-      JSON.stringify({ ...JSON.parse(readFileSync(readyPath, "utf8")), build: "recompiled-away" }),
-    );
-    await unpinned();
-    assert.notEqual(readFileSync(path.join(previewDir("ver_next"), "scope"), "utf8"), scope);
-    assert.equal(previewRow(false), false, "a preview of a replaced build seeds again");
+    const nextPreview = previewDir("ver_next");
+    const nextDatabase = path.join(nextPreview, "database.sqlite");
+    const databaseInode = statSync(nextDatabase).ino;
+    const upload = await get(rt, versionHost("ver_next"), "/wp-json/spacepress/v1/test-upload", {
+      method: "POST",
+    });
+    assert.equal(upload.status, 200, rt.diagnostics());
+    const { file: uploadPath } = z
+      .object({ file: z.string(), error: z.literal(false) })
+      .parse(await upload.json());
     assert.ok(
-      existsSync(path.join(previewDir("ver_next"), "database.sqlite")),
-      String(Bun.spawnSync(["ls", "-la", previewDir("ver_next")]).stdout),
+      uploadPath.startsWith(path.join(nextPreview, "content-media") + path.sep),
+      uploadPath,
     );
+    const assertPreviewData = () => {
+      assert.equal(statSync(nextDatabase).ino, databaseInode);
+      assert.equal(previewRow(false), true);
+      assert.equal(readFileSync(uploadPath, "utf8"), "preview user upload");
+    };
+    assertPreviewData();
+
+    const pinPath = path.join(nextPreview, "manifest.json");
+    const pin = readFileSync(pinPath, "utf8");
+    const readyPath = path.join(nextPreview, "ready.json");
+    const ready = readFileSync(readyPath, "utf8");
+    // The loader committed the seed before the request died writing its outer markers.
+    const statePath = path.join(nextPreview, "state.json");
+    const previewBuild = manifest(nextPreview).build;
+    const receiptPath = path.join(nextPreview, "store/ready", `${previewBuild}.json`);
+    const receipt = readFileSync(receiptPath, "utf8");
+    const scopePath = path.join(nextPreview, "scope");
+    const scope = readFileSync(scopePath, "utf8");
+    rmSync(readyPath);
+    writeFileSync(statePath, JSON.stringify({ version_id: "ver_next", phase: "seeding" }));
+    writeFileSync(receiptPath, JSON.stringify({ build: "f".repeat(64) }));
+    assert.equal((await get(rt, versionHost("ver_next"), "/")).status, 500, rt.diagnostics());
+    assert.equal(existsSync(readyPath), false);
+    assertPreviewData();
+    writeFileSync(receiptPath, receipt);
+    assert.deepEqual(await titles(versionHost("ver_next")), ["Preview note"]);
+    assert.deepEqual(JSON.parse(readFileSync(readyPath, "utf8")), {
+      version_id: "ver_next",
+      build: previewBuild,
+    });
+    assert.equal(JSON.parse(readFileSync(statePath, "utf8")).phase, "ready");
+    assert.equal(readFileSync(scopePath, "utf8"), scope);
+    assertPreviewData();
+
+    // Repin an older preview of the current build and restore a missing store link.
+    rmSync(pinPath);
+    rmSync(statePath);
+    rmSync(path.join(nextPreview, "store/build"));
+    assert.deepEqual(await titles(versionHost("ver_next")), ["Preview note"]);
+    assert.ok(existsSync(pinPath));
+    assertPreviewData();
+
+    // Either ready marker can re-establish the pin for the current build.
+    writeFileSync(pinPath, "{");
+    writeFileSync(readyPath, "{");
+    assert.deepEqual(await titles(versionHost("ver_next")), ["Preview note"]);
+    assert.equal(manifest(nextPreview).build, manifest(compiled("ver_next")).build);
+    assertPreviewData();
+
+    // A missing pin for a different build cannot be reconstructed from the
+    // current manifest. A missing scope cannot be safely guessed either.
+    const state = readFileSync(statePath, "utf8");
+    rmSync(pinPath);
+    rmSync(statePath);
+    writeFileSync(readyPath, JSON.stringify({ version_id: "ver_next", build: "f".repeat(64) }));
+    assert.equal((await get(rt, versionHost("ver_next"), "/")).status, 500, rt.diagnostics());
+    assertPreviewData();
+    writeFileSync(readyPath, ready);
+    writeFileSync(pinPath, pin);
+    writeFileSync(statePath, state);
+    renameSync(scopePath, scopePath + ".hidden");
+    assert.equal((await get(rt, versionHost("ver_next"), "/")).status, 500, rt.diagnostics());
+    assertPreviewData();
+    renameSync(scopePath + ".hidden", scopePath);
+    assert.deepEqual(await titles(versionHost("ver_next")), ["Preview note"]);
     const sqlite = new Database(path.join(previewDir("ver_next"), "database.sqlite"));
     const tables = z
       .array(z.object({ name: z.string() }))
@@ -536,6 +678,154 @@ add_action('sf_preview_test_job', static function () {
     assert.deepEqual(await titles(versionHost("ver_next")), ["Preview note"]);
     assert.equal(await flavor(versionHost("ver_next")), "branch ver_next");
     assert.equal(await flavor(LIVE), "production one");
+
+    // A preview's lifecycle is recorded beside it, with the markers an older
+    // engine reads kept in step.
+    const previewState = (version: string) =>
+      z
+        .object({ phase: z.string(), failures: z.number(), retry_after: z.number().nullable() })
+        .parse(JSON.parse(readFileSync(path.join(previewDir(version), "state.json"), "utf8")));
+    assert.equal(previewState("ver_other").phase, "ready");
+    // Damage a table page and leave the SQLite header and file size intact.
+    const damagedPath = path.join(previewDir("ver_other"), "database.sqlite");
+    const damagedScope = readFileSync(path.join(previewDir("ver_other"), "scope"), "utf8");
+    const damaged = new Database(damagedPath);
+    const { rootpage } = z
+      .object({ rootpage: z.number().min(2) })
+      .parse(
+        damaged
+          .query("SELECT rootpage FROM sqlite_master WHERE type='table' AND name LIKE 'sfp%posts'")
+          .get(),
+      );
+    const { page_size } = z
+      .object({ page_size: z.number().min(512) })
+      .parse(damaged.query("PRAGMA page_size").get());
+    damaged.query("PRAGMA wal_checkpoint(TRUNCATE)").get();
+    damaged.close();
+    const corruptBytes = readFileSync(damagedPath);
+    corruptBytes[(rootpage - 1) * page_size] = 0;
+    writeFileSync(damagedPath, corruptBytes);
+    const damageResponse = await get(
+      rt,
+      versionHost("ver_other"),
+      "/wp-json/spacepress/v1/actions/titles",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: "{}",
+      },
+    );
+    const damageBody = await damageResponse.text();
+    assert.equal(damageResponse.status, 503, damageBody + rt.diagnostics());
+    assert.equal(JSON.parse(damageBody).code, "spacepress_preview_preparing");
+    assert.equal(damageResponse.headers.get("cache-control"), "no-store");
+    assert.deepEqual(readFileSync(damagedPath), corruptBytes);
+    assert.deepEqual(await titles(versionHost("ver_other")), ["Other note"]);
+    assert.equal(previewState("ver_other").phase, "ready");
+    assert.notEqual(
+      readFileSync(path.join(previewDir("ver_other"), "scope"), "utf8"),
+      damagedScope,
+    );
+    assert.deepEqual(
+      readFileSync(
+        path.join(
+          rt.storageRoot,
+          "spaces",
+          SPACE,
+          "preview-recovery",
+          "ver_other",
+          damagedScope,
+          "database.sqlite",
+        ),
+      ),
+      corruptBytes,
+    );
+    assert.deepEqual(await titles(LIVE), ["Live note"]);
+    // A request that ends while WordPress boots, before its seed begins (a
+    // plugin that exits), records a failure that waits out the backoff too.
+    // Test fixture only.
+    const bootExit = path.join(rt.root, "wp-content/mu-plugins/zz-boot-exit.php");
+    writeFileSync(
+      bootExit,
+      `<?php if (($GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW']['seeding'] ?? false) === true) { exit(1); }\n`,
+    );
+    renameSync(previewDir("ver_other"), path.join(work, "preview-before-boot-exit"));
+    try {
+      await (
+        await get(rt, versionHost("ver_other"), "/", { headers: { Accept: "text/html" } })
+      ).text();
+    } finally {
+      rmSync(bootExit);
+    }
+    const afterBootExit = previewState("ver_other");
+    assert.equal(afterBootExit.phase, "failed");
+    assert.ok((afterBootExit.retry_after ?? 0) > Date.now() / 1000 - 1);
+    writeFileSync(
+      path.join(previewDir("ver_other"), "state.json"),
+      JSON.stringify({ ...afterBootExit, retry_after: 0 }),
+    );
+    assert.deepEqual(await titles(versionHost("ver_other")), ["Other note"]);
+    assert.equal(previewState("ver_other").failures, 0);
+    // A seed that stops mid-way (here an exit() after the app installed,
+    // before the seed recorded it) leaves
+    // nothing half-seeded: the preview records the failure, waits out its
+    // backoff, then seeds again. Test fixture only.
+    const fatalSeed = path.join(rt.root, "wp-content/mu-plugins/zz-fatal-seed.php");
+    writeFileSync(
+      fatalSeed,
+      `<?php add_filter('pre_clear_scheduled_hook', static function ($pre) { if (($GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_SEED']['started'] ?? false) === true) { exit(1); } return $pre; });\n`,
+    );
+    renameSync(previewDir("ver_other"), path.join(work, "preview-before-seed-exit"));
+    try {
+      await (
+        await get(rt, versionHost("ver_other"), "/", { headers: { Accept: "text/html" } })
+      ).text();
+    } finally {
+      rmSync(fatalSeed);
+    }
+    const afterFatal = previewState("ver_other");
+    assert.equal(afterFatal.phase, "failed");
+    assert.equal(afterFatal.failures, 1);
+    assert.ok(!existsSync(path.join(previewDir("ver_other"), "ready.json")));
+    assert.ok(!existsSync(path.join(previewDir("ver_other"), "scope")));
+    const waiting = await get(rt, versionHost("ver_other"), "/", {
+      headers: { Accept: "application/json" },
+    });
+    assert.equal(waiting.status, 503);
+    assert.equal(
+      z.object({ code: z.string() }).parse(await waiting.json()).code,
+      "spacepress_preview_seed_failed",
+    );
+    assert.ok(Number(waiting.headers.get("retry-after")) >= 1);
+    // The backoff ends (moved into the past here) and the next visit seeds.
+    writeFileSync(
+      path.join(previewDir("ver_other"), "state.json"),
+      JSON.stringify({ ...afterFatal, retry_after: 0 }),
+    );
+    assert.deepEqual(await titles(versionHost("ver_other")), ["Other note"]);
+    assert.equal(previewState("ver_other").phase, "ready");
+    // A prune never removes a preview a request still serves: every reader
+    // holds its lock shared.
+    const previewReader = Bun.spawn({
+      cmd: [
+        "php",
+        "-r",
+        `$h=fopen(${JSON.stringify(path.join(previewDir("ver_other"), ".preview.lock"))},'c');flock($h,LOCK_SH);echo "held\\n";fgets(STDIN);`,
+      ],
+      stdin: "pipe",
+      stdout: "pipe",
+    });
+    holders.push(previewReader);
+    assert.match(
+      new TextDecoder().decode((await previewReader.stdout.getReader().read()).value),
+      /held/,
+    );
+    await route("ver_live", ["ver_live", "ver_next"]);
+    assert.ok(existsSync(previewDir("ver_other")), "a served preview survives the prune");
+    previewReader.kill();
+    await previewReader.exited;
+    await route("ver_live", ["ver_live", "ver_next", "ver_other"]);
+    assert.deepEqual(await titles(versionHost("ver_other")), ["Other note"]);
 
     // A job scheduled in a preview runs from that preview's own traffic: the
     // request's shutdown spawn reaches the preview cron entrypoint, bound to it.
@@ -645,13 +935,22 @@ add_action('sf_preview_test_job', static function () {
       assert.equal(skipped.url, "");
       assert.match(skipped.stderr, /released doing_cron/);
     }
-    // A preview that has not finished its setup makes no cron call.
-    const readyMarker = path.join(previewDir("ver_next"), "ready.json");
-    renameSync(readyMarker, `${readyMarker}.hidden`);
+    // A preview that has not finished its setup, or lost part of it, makes no
+    // cron call: cron never seeds.
+    const stateMarker = path.join(previewDir("ver_next"), "state.json");
+    const readyState = readFileSync(stateMarker, "utf8");
+    writeFileSync(stateMarker, JSON.stringify({ ...JSON.parse(readyState), phase: "seeding" }));
     try {
       assert.equal(spawnFor(versionHost("ver_next")).url, "");
     } finally {
-      renameSync(`${readyMarker}.hidden`, readyMarker);
+      writeFileSync(stateMarker, readyState);
+    }
+    const previewScope = path.join(previewDir("ver_next"), "scope");
+    renameSync(previewScope, `${previewScope}.hidden`);
+    try {
+      assert.equal(spawnFor(versionHost("ver_next")).url, "");
+    } finally {
+      renameSync(`${previewScope}.hidden`, previewScope);
     }
     // Another runner's lock is not this request's to give back.
     assert.doesNotMatch(spawnFor(LIVE, "stale-lock").stderr, /released/);
@@ -736,13 +1035,20 @@ add_action('sf_preview_test_job', static function () {
       expected: string | null,
       status = 200,
       variableValues: Record<string, string> = { FLAVOR: "production two" },
+      version = "ver_next",
     ) =>
-      apiJson<{ initialized?: boolean; variables_current?: boolean; code?: string }>(
+      apiJson<{
+        initialized?: boolean;
+        variables_current?: boolean;
+        functions_variable_digests?: Record<string, string>;
+        variable_digests?: Record<string, string>;
+        code?: string;
+      }>(
         rt!,
         "POST",
-        `${RUNTIME_HTTP_API_BASE}/spaces/${SPACE}/versions/ver_next/spacepress/initialize`,
+        `${RUNTIME_HTTP_API_BASE}/spaces/${SPACE}/versions/${version}/spacepress/initialize/v2`,
         "initialize_spacepress_version",
-        { space_id: SPACE, version_id: "ver_next" },
+        { space_id: SPACE, version_id: version },
         {
           expected_live_version_id: expected,
           zero_v2: { variableValues },
@@ -753,6 +1059,36 @@ add_action('sf_preview_test_job', static function () {
     const liveBeforeRefusal = mysqlTitles();
     assert.equal((await initialize("ver_other", 409)).code, "spacepress_promote_live_changed");
     assert.ok(!existsSync(path.join(compiled("ver_next"), "ready.json")));
+    assert.equal(mysqlTitles(), liveBeforeRefusal);
+    const lifecycle = (version: string) =>
+      z
+        .object({ phase: z.string(), last_error: z.string().optional() })
+        .parse(JSON.parse(readFileSync(path.join(compiled(version), "lifecycle.json"), "utf8")));
+    const variablesOf = (version: string) =>
+      JSON.parse(readFileSync(path.join(compiled(version), "variables.json"), "utf8"));
+    assert.equal(lifecycle("ver_next").phase, "preview_only");
+    // An initialize that fails leaves the version as it was: its variable set
+    // is staged and replaced only by an initialize that succeeds.
+    // Test fixture only: the next initialize dies inside WordPress.
+    const failingInitialize = path.join(rt.root, "wp-content/mu-plugins/zz-failing-initialize.php");
+    writeFileSync(
+      failingInitialize,
+      `<?php add_action('muplugins_loaded', static function () { if (($GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['initializing'] ?? false) === true) { throw new RuntimeException('test initialize failed'); } });\n`,
+    );
+    try {
+      const failed = await initialize("ver_live", 422);
+      assert.equal(failed.code, "zero_v2_initialize_failed");
+    } finally {
+      rmSync(failingInitialize);
+    }
+    assert.deepEqual(variablesOf("ver_next"), { FLAVOR: "base" });
+    assert.ok(!existsSync(path.join(compiled("ver_next"), "variables.staging.json")));
+    assert.ok(!existsSync(path.join(compiled("ver_next"), "ready.json")));
+    assert.deepEqual(lifecycle("ver_next"), {
+      ...lifecycle("ver_next"),
+      phase: "preview_only",
+      last_error: "test initialize failed",
+    });
     assert.equal(mysqlTitles(), liveBeforeRefusal);
     // An initialize that moved the baseline pointer but died before its ready
     // marker resumes on retry rather than refusing its own baseline.
@@ -765,7 +1101,11 @@ add_action('sf_preview_test_job', static function () {
       version_id: "ver_next",
       initialized: true,
       variables_current: true,
+      variable_digests: { FLAVOR: createHash("sha256").update("production two").digest("hex") },
+      functions_variable_digests: {},
     });
+    assert.equal(lifecycle("ver_next").phase, "live_initialized");
+    assert.deepEqual(variablesOf("ver_next"), { FLAVOR: "production two" });
     // A retry finds its own values; a version initialized on another set
     // keeps it and says so.
     assert.equal((await initialize("ver_live")).variables_current, true);
@@ -835,15 +1175,91 @@ add_action('sf_preview_test_job', static function () {
         pagePaths: ["/elsewhere"],
       }),
     );
+    // Its finalize compiled against ver_live, which is no longer initialized.
+    // An older engine reads finalized.json; this one reads lifecycle.json
+    // first, and an older engine's finalize writes only finalized.json.
     writeFileSync(
       path.join(compiled("ver_changed"), "finalized.json"),
       JSON.stringify({ version_id: "ver_changed", baseline_version_id: "ver_live" }),
     );
+    rmSync(path.join(compiled("ver_changed"), "lifecycle.json"));
     const refused = await initializeSpacePress(rt, SPACE, "ver_changed", "ver_next", 409);
     assert.equal(refused.code, "spacepress_promote_baseline_stale");
     assert.match(JSON.stringify(refused.details), /spacepress_recompile_changed/);
     assert.ok(!existsSync(path.join(compiled("ver_changed"), "ready.json")));
     assert.deepEqual(await titles(LIVE), ["Live note", "Other note", "Preview note"]);
+
+    // Two promotes checked against the same live version. The check and the
+    // migration are one step under the finalize lock: while another holds
+    // it, a promote reads nothing and migrates nothing, and once the first
+    // promote's route switch lands, the second is refused as live changed.
+    await publish("ver_race_a", "Race A");
+    await publish("ver_race_b", "Race B");
+    const raceLock = Bun.spawn({
+      cmd: [
+        "php",
+        "-r",
+        `$h=fopen(${JSON.stringify(path.join(rt.storageRoot, "spaces", SPACE, "zero-v2-finalize.lock"))},'c');flock($h,LOCK_EX);echo "held\\n";fgets(STDIN);`,
+      ],
+      stdin: "pipe",
+      stdout: "pipe",
+    });
+    holders.push(raceLock);
+    assert.match(
+      new TextDecoder().decode((await raceLock.stdout.getReader().read()).value),
+      /held/,
+    );
+    const busy = await initializeSpacePress(rt, SPACE, "ver_race_b", "ver_next", 409);
+    assert.equal(busy.code, "zero_v2_finalize_busy");
+    assert.equal(lifecycle("ver_race_b").phase, "preview_only");
+    raceLock.kill();
+    await raceLock.exited;
+    assert.equal(
+      (await initializeSpacePress(rt, SPACE, "ver_race_a", "ver_next")).initialized,
+      true,
+    );
+    await route("ver_race_a", ["ver_live", "ver_next", "ver_other"]);
+    const liveAfterRace = mysqlTitles();
+    assert.match(liveAfterRace, /Race A/);
+    const refusedRace = await initializeSpacePress(rt, SPACE, "ver_race_b", "ver_next", 409);
+    assert.equal(refusedRace.code, "spacepress_promote_live_changed");
+    assert.equal(mysqlTitles(), liveAfterRace);
+    assert.equal(lifecycle("ver_race_b").phase, "preview_only");
+    await assert.rejects(
+      route("ver_race_b", ["ver_live", "ver_next", "ver_other"]),
+      /spacepress_promote_initialize_required/,
+    );
+    // Roll back to a version initialized before the race: it only moves the route.
+    assert.equal(
+      (await initializeSpacePress(rt, SPACE, "ver_next", "ver_race_a")).initialized,
+      false,
+    );
+    await route("ver_next", ["ver_live", "ver_next", "ver_other"]);
+
+    // An initialize that stopped after WordPress ran with its staged set, but
+    // before the engine recorded it, commits that set on the retry, never the
+    // retry's own values. Here the record fails because variables.json is in
+    // the way.
+    await publish("ver_receipt", "Receipt note");
+    const receiptVariables = path.join(compiled("ver_receipt"), "variables.json");
+    rmSync(receiptVariables);
+    mkdirSync(path.join(receiptVariables, "blocked"), { recursive: true });
+    const stopped = await initialize("ver_next", 503, { FLAVOR: "first attempt" }, "ver_receipt");
+    assert.equal(stopped.code, "spacepress_initialize_commit_pending");
+    const receiptBuild = manifest(compiled("ver_receipt")).build;
+    assert.ok(existsSync(path.join(compiled("ver_receipt"), `store/ready/${receiptBuild}.json`)));
+    rmSync(receiptVariables, { recursive: true });
+    const denyBoot = path.join(rt.root, "wp-content/mu-plugins/zz-receipt-no-bootstrap.php");
+    writeFileSync(denyBoot, "<?php throw new RuntimeException('Receipt replay booted WordPress');");
+    const retried = await initialize("ver_next", 200, { FLAVOR: "second attempt" }, "ver_receipt");
+    rmSync(denyBoot);
+    assert.equal(retried.initialized, true);
+    assert.equal(retried.variables_current, false);
+    assert.deepEqual(retried.variable_digests, {
+      FLAVOR: createHash("sha256").update("first attempt").digest("hex"),
+    });
+    assert.deepEqual(variablesOf("ver_receipt"), { FLAVOR: "first attempt" });
+    assert.equal(lifecycle("ver_receipt").phase, "live_initialized");
 
     // A rollback to an initialized version never waits on another publish's
     // Zero lock: its initialize call has nothing to do and the route write
@@ -874,10 +1290,352 @@ add_action('sf_preview_test_job', static function () {
     finalizeLock.kill();
     await finalizeLock.exited;
 
+    // A direct production finalize resumes from its WordPress receipt even
+    // after the upload expired and the Functions artifacts are incomplete.
+    const directSource = await prepareZeroV2SourcePublish(project);
+    assert.ok(directSource);
+    const directFiles = Object.fromEntries(
+      (directSource.additionalFiles ?? []).map((file) => [
+        path.relative(file.root, file.absolutePath),
+        readFileSync(file.absolutePath),
+      ]),
+    );
+    await directSource.cleanup?.();
+    const expireUpload = (uploadId: string) => {
+      const record = path.join(
+        rt!.storageRoot,
+        "spaces",
+        SPACE,
+        "publish-sessions",
+        `${uploadId}.json`,
+      );
+      const uploadMetadata = z
+        .record(z.string(), z.unknown())
+        .parse(JSON.parse(readFileSync(record, "utf8")));
+      writeFileSync(
+        record,
+        JSON.stringify({ ...uploadMetadata, expires_at: new Date(0).toISOString() }),
+      );
+    };
+    const workerConfig = (routePath: string, value: string) => ({
+      artifact: {
+        mainModule: "index.js",
+        compatibilityDate: "2026-07-01",
+        routes: [{ path: routePath, method: "GET" }],
+      },
+      host: { hostname: workerHost, bundleUrl: "https://bundle.invalid/bundle.json" },
+      variableValues: { FLAVOR: value },
+    });
+    const previewSession = await createDeclaredSession(rt, SPACE, previewVersion, directFiles);
+    await uploadSessionBlobs(rt, previewSession, directFiles);
+    const previewRoot = path.dirname(compiled(previewVersion));
+    const finalizePreview = (routePath: string, value: string) =>
+      finalize(rt!, SPACE, previewVersion, {
+        upload_id: previewSession.uploadId,
+        zero_generation: "spacepress",
+        zero_v2: {
+          variableValues: { FLAVOR: `production ${value}` },
+          previewVariableValues: { FLAVOR: `wordpress ${value}` },
+        },
+        functions: {
+          ...workerConfig(routePath, value),
+          variableValues: { FLAVOR: value, "42": "integer key", "00": "string key" },
+        },
+      });
+    writeFileSync(
+      blockedArtifact,
+      JSON.stringify({ version: previewVersion, path: "functions/routes.php" }),
+    );
+    const previewInterrupted = await finalizePreview("/worker", "original preview");
+    assert.equal(previewInterrupted.status, 503);
+    assert.equal(await errorCode(previewInterrupted), "private_storage_unavailable");
+    const previewFunctionsConfig = path.join(previewRoot, "functions/config.json");
+    const originalPreviewConfig = readFileSync(previewFunctionsConfig);
+    const activePreviewRetry = await finalizePreview("/changed", "rotated preview");
+    const activePreviewCode = await errorCode(activePreviewRetry);
+    assert.equal(activePreviewRetry.status, 503, activePreviewCode);
+    assert.equal(activePreviewCode, "private_storage_unavailable");
+    expireUpload(previewSession.uploadId);
+    // The blocked route is still unwritable. An expired upload must not turn
+    // that failure into a successful ready response.
+    const previewStillBlocked = await finalizePreview("/changed", "rotated preview");
+    const previewBlockedCode = await errorCode(previewStillBlocked);
+    assert.equal(previewStillBlocked.status, 503, previewBlockedCode);
+    assert.equal(previewBlockedCode, "private_storage_unavailable");
+    await putRoute(
+      rt,
+      SPACE,
+      "recovered-preview",
+      {
+        version_id: previewVersion,
+        production_hostnames: [versionHost(previewVersion)],
+        config: open,
+      },
+      503,
+    );
+    rmSync(blockedArtifact);
+    const previewWorkers = path.join(previewRoot, "functions/routes.php");
+    rmSync(previewWorkers, { recursive: true, force: true });
+    const previewRecovered = await finalizePreview("/changed", "rotated preview");
+    assert.equal(previewRecovered.status, 200, rt.diagnostics());
+    const previewDigests = {
+      spacepress: {
+        FLAVOR: createHash("sha256").update("wordpress original preview").digest("hex"),
+      },
+      functions: {
+        FLAVOR: createHash("sha256").update("original preview").digest("hex"),
+        "00": createHash("sha256").update("string key").digest("hex"),
+      },
+    };
+    const recoveredReceipt = await previewRecovered.json();
+    assert.deepEqual(recoveredReceipt.preview_variable_digests, previewDigests);
+    assert.equal(recoveredReceipt.runtime_variable_digests, undefined);
+    assert.deepEqual(readFileSync(previewFunctionsConfig), originalPreviewConfig);
+    assert.equal(existsSync(path.join(compiled(previewVersion), "ready.json")), false);
+    await route("ver_next", ["ver_live", "ver_next", "ver_other", previewVersion]);
+    const worker = await get(rt, versionHost(previewVersion), "/worker");
+    assert.equal(worker.status, 200, rt.diagnostics());
+    assert.equal(await worker.text(), "Executed recovered worker");
+    const routesInode = statSync(previewWorkers).ino;
+    const previewReplay = await finalize(rt, SPACE, previewVersion, {});
+    assert.equal(previewReplay.status, 200, rt.diagnostics());
+    assert.deepEqual((await previewReplay.json()).preview_variable_digests, previewDigests);
+    assert.equal(statSync(previewWorkers).ino, routesInode);
+
+    // A release without the progress record can still derive the missing
+    // route from its committed Functions config.
+    renameSync(path.join(previewRoot, "post-finalize.json"), path.join(work, "preview-completed"));
+    renameSync(previewWorkers, path.join(work, "preview-worker-routes"));
+    const releasedPreviewReplay = await finalize(rt, SPACE, previewVersion, {});
+    assert.equal(releasedPreviewReplay.status, 200, rt.diagnostics());
+    assert.deepEqual(readFileSync(previewFunctionsConfig), originalPreviewConfig);
+    const releasedWorker = await get(rt, versionHost(previewVersion), "/worker");
+    assert.equal(releasedWorker.status, 200, rt.diagnostics());
+    assert.equal(await releasedWorker.text(), "Executed recovered worker");
+    await route("ver_next", ["ver_live", "ver_next", "ver_other"]);
+
+    const directSession = await createDeclaredSession(rt, SPACE, directVersion, directFiles);
+    await uploadSessionBlobs(rt, directSession, directFiles);
+    const directRoot = path.dirname(compiled(directVersion));
+    const directReady = path.join(compiled(directVersion), "ready.json");
+    const directBoots = path.join(work, "direct-finalize-boots");
+    const functionsConfig = path.join(directRoot, "functions/config.json");
+    const functionsRoutes = path.join(directRoot, "functions/routes.php");
+    writeFileSync(
+      path.join(rt.root, "wp-content/mu-plugins/zz-direct-finalize.php"),
+      `<?php add_action('muplugins_loaded', static function () {
+        $context = $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT'] ?? [];
+        if (($context['version_id'] ?? '') !== ${JSON.stringify(directVersion)} || empty($context['initializing'])) return;
+        file_put_contents(${JSON.stringify(directBoots)}, 'boot', FILE_APPEND);
+        mkdir(${JSON.stringify(functionsConfig)}, 0775, true);
+      });`,
+    );
+    const directFinalize = (
+      value: string | number,
+      workerValue = "worker first",
+      session = directSession,
+    ) =>
+      finalize(rt!, SPACE, session.versionId, {
+        upload_id: session.uploadId,
+        zero_generation: "spacepress",
+        zero_v2: {
+          variableValues: { FLAVOR: value },
+          previewVariableValues: { FLAVOR: "direct preview" },
+        },
+        functions: workerConfig("/worker-only", workerValue),
+        activate: {
+          route_name: "production",
+          hostnames: [LIVE],
+          production_hostnames: [LIVE],
+          version_hostnames: ["ver_live", "ver_next", "ver_other"].map((version_id) => ({
+            hostname: versionHost(version_id),
+            version_id,
+          })),
+          config: open,
+        },
+      });
+    // Invalid values on a fresh request still get the deterministic refusal.
+    const invalidSession = await createDeclaredSession(
+      rt,
+      SPACE,
+      "ver_invalid_variables",
+      directFiles,
+    );
+    await uploadSessionBlobs(rt, invalidSession, directFiles);
+    const invalidVariables = await directFinalize(42, undefined, invalidSession);
+    const invalidCode = await errorCode(invalidVariables);
+    assert.equal(invalidVariables.status, 422, invalidCode);
+    assert.equal(invalidCode, "zero_v2_initialize_failed");
+
+    const interruptBeforeBoot = async (session: typeof directSession) => {
+      writeFileSync(
+        blockedArtifact,
+        JSON.stringify({ version: session.versionId, path: ".zero-compiled/variables.json" }),
+      );
+      const failure = await directFinalize("direct first", "worker first", session);
+      assert.equal(failure.status, 503);
+      assert.equal(await errorCode(failure), "private_storage_unavailable");
+      expireUpload(session.uploadId);
+      rmSync(blockedArtifact);
+      rmSync(path.join(compiled(session.versionId), "variables.json"), { recursive: true });
+    };
+    // The superseded worker can finish the preview even while its original
+    // production baseline still matches. Only the serving version owns production.
+    const superseded = await createDeclaredSession(rt, SPACE, "ver_superseded", directFiles);
+    await uploadSessionBlobs(rt, superseded, directFiles);
+    await interruptBeforeBoot(superseded);
+    const standalone = await finalize(rt, SPACE, superseded.versionId, {});
+    assert.equal(standalone.status, 200, rt.diagnostics());
+    const standaloneResult = await standalone.json();
+    assert.equal(standaloneResult.runtime_variable_digests, undefined);
+    assert.deepEqual(standaloneResult.preview_variable_digests.spacepress, {
+      FLAVOR: createHash("sha256").update("direct preview").digest("hex"),
+    });
+    const supersededStore = compiled(superseded.versionId);
+    assert.equal(
+      existsSync(
+        path.join(supersededStore, "store/ready", `${manifest(supersededStore).build}.json`),
+      ),
+      false,
+    );
+    assert.equal(await flavor(LIVE), "production two");
+
+    await interruptBeforeBoot(directSession);
+    assert.equal(existsSync(directBoots), false);
+    const directFailure = await directFinalize("direct rotated");
+    const directFailureCode = await errorCode(directFailure);
+    assert.equal(directFailure.status, 503, directFailureCode);
+    assert.equal(directFailureCode, "spacepress_initialize_commit_pending");
+    assert.equal(existsSync(directReady), false);
+    const directBuild = manifest(compiled(directVersion)).build;
+    const directReceipt = path.join(compiled(directVersion), `store/ready/${directBuild}.json`);
+    const directReceiptInode = statSync(directReceipt).ino;
+    const originalMetadata = readFileSync(path.join(directRoot, "metadata.json"));
+    assert.equal(await flavor(LIVE), "production two");
+
+    rmSync(functionsConfig, { recursive: true });
+    mkdirSync(functionsRoutes);
+    const interruptedRecovery = await directFinalize("direct rotated", "worker recovered");
+    const interruptedCode = await errorCode(interruptedRecovery);
+    assert.equal(interruptedRecovery.status, 503, interruptedCode);
+    assert.equal(interruptedCode, "spacepress_initialize_commit_pending");
+    assert.equal(existsSync(directReady), false);
+    assert.equal(await flavor(LIVE), "production two");
+
+    rmSync(functionsRoutes, { recursive: true });
+    const directRetried = await finalize(rt, SPACE, directVersion, {});
+    assert.equal(directRetried.status, 200, rt.diagnostics());
+    const directDigests = {
+      spacepress: { FLAVOR: createHash("sha256").update("direct first").digest("hex") },
+      functions: { FLAVOR: createHash("sha256").update("worker first").digest("hex") },
+    };
+    assert.deepEqual((await directRetried.json()).runtime_variable_digests, directDigests);
+    assert.equal(statSync(directReceipt).ino, directReceiptInode);
+    assert.deepEqual(readFileSync(path.join(directRoot, "metadata.json")), originalMetadata);
+    assert.equal(readFileSync(directBoots, "utf8"), "boot");
+    assert.equal(await flavor(LIVE), "production two");
+    assert.equal(statSync(functionsRoutes).isFile(), true);
+    const directReplay = await directFinalize("direct fourth", "worker fourth");
+    assert.equal(directReplay.status, 200, rt.diagnostics());
+    assert.deepEqual((await directReplay.json()).runtime_variable_digests, directDigests);
+    // A released caller needs only the WordPress receipt. The versioned route
+    // must wait for a readable worker config before it can report both scopes.
+    const storedFunctions = readFileSync(functionsConfig);
+    writeFileSync(functionsConfig, "{");
+    try {
+      assert.deepEqual(await initializeSpacePress(rt, SPACE, directVersion, directVersion), {
+        space_id: SPACE,
+        version_id: directVersion,
+        initialized: false,
+        variables_current: false,
+        variable_digests: directDigests.spacepress,
+      });
+      const unreadable = await initialize(directVersion, 503, { FLAVOR: "later" }, directVersion);
+      assert.equal(unreadable.code, "private_storage_unavailable");
+    } finally {
+      writeFileSync(functionsConfig, storedFunctions);
+    }
+    const initializedDirect = await initialize(
+      directVersion,
+      200,
+      { FLAVOR: "later" },
+      directVersion,
+    );
+    assert.deepEqual(initializedDirect.functions_variable_digests, directDigests.functions);
+    assert.deepEqual(initializedDirect.variable_digests, directDigests.spacepress);
+    assert.equal(await flavor(LIVE), "direct first");
+    await route("ver_next", ["ver_live", "ver_next", "ver_other"]);
+
     // A version's preview goes with its last hostname.
     assert.ok(existsSync(previewDir("ver_other")));
     await route("ver_next", ["ver_live", "ver_next"]);
     assert.ok(!existsSync(previewDir("ver_other")));
+
+    // Both failures happen after the real seed but before its completion receipt.
+    for (const interruption of ["kill", "throw"]) {
+      const version = `ver_seed_${interruption}`;
+      await publish(version, `Interrupted seed ${interruption}`);
+      const root = compiled(version);
+      const loaderReceipt = path.join(root, "store/ready", `${manifest(root).build}.json`);
+      const receiptSource = path.join(work, "interrupted-receipt-source");
+      const interruptBeforeReceipt = path.join(
+        rt.root,
+        "wp-content/mu-plugins/zz-interrupt-before-receipt.php",
+      );
+      writeFileSync(
+        interruptBeforeReceipt,
+        `<?php namespace SpacePress\\Loader;
+        function rename($source, $destination) {
+            if ($destination === ${JSON.stringify(loaderReceipt)}) {
+                file_put_contents(${JSON.stringify(receiptSource)}, $source);
+                ${interruption === "kill" ? "posix_kill(getmypid(), 9);" : "throw new \\RuntimeException('receipt write failed');"}
+            }
+            return \\rename($source, $destination);
+        }`,
+      );
+      if (interruption === "kill") {
+        await assert.rejects(initialize("ver_next", 200, { FLAVOR: "original inputs" }, version));
+      } else {
+        const failed = await initialize("ver_next", 409, { FLAVOR: "original inputs" }, version);
+        assert.equal(failed.code, "spacepress_initialize_needs_repair");
+      }
+      rmSync(interruptBeforeReceipt);
+      if (interruption === "kill") await rt.restart();
+      assert.ok(mysqlTitles().includes(`Interrupted seed ${interruption}`));
+      assert.equal(existsSync(loaderReceipt), false);
+      if (interruption === "throw") {
+        // A storage fault can also hide the receipt. Keep that case retryable.
+        const readyDir = path.dirname(loaderReceipt);
+        renameSync(readyDir, readyDir + ".saved");
+        writeFileSync(readyDir, "unavailable");
+        try {
+          const unavailable = await initialize(
+            "ver_next",
+            503,
+            { FLAVOR: "rotated inputs" },
+            version,
+          );
+          assert.equal(unavailable.code, "spacepress_initialize_commit_pending");
+        } finally {
+          rmSync(readyDir);
+          renameSync(readyDir + ".saved", readyDir);
+        }
+      }
+      const held = await initialize("ver_next", 409, { FLAVOR: "rotated inputs" }, version);
+      assert.equal(held.code, "spacepress_initialize_needs_repair");
+      assert.equal(existsSync(path.join(root, "ready.json")), false);
+      assert.deepEqual(variablesOf(version), { FLAVOR: "base" });
+      assert.equal(await flavor(LIVE), "production two");
+
+      // Restore the exact bytes the loader wrote. Recovery can now commit the
+      // original inputs without running WordPress again.
+      renameSync(readFileSync(receiptSource, "utf8"), loaderReceipt);
+      const settled = await initialize("ver_next", 200, { FLAVOR: "rotated inputs" }, version);
+      assert.equal(settled.variables_current, false);
+      assert.deepEqual(settled.variable_digests, {
+        FLAVOR: createHash("sha256").update("original inputs").digest("hex"),
+      });
+    }
 
     // A legacy Zero 0.8 Space can finalize and preview SpacePress before cutting
     // over live, while still refusing SpacePress on the production route until
@@ -1026,6 +1784,7 @@ add_action('sf_preview_test_job', static function () {
   } finally {
     for (const holder of holders) holder.kill();
     rt?.stop();
+    edge?.stop(true);
     db?.stop();
     rmSync(work, { recursive: true, force: true });
   }

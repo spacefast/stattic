@@ -11,9 +11,7 @@ mod markdown;
 mod support;
 mod theme_css;
 
-use lol_html::{
-    doc_comments, element, end_tag, rewrite_str, text, HtmlRewriter, RewriteStrSettings,
-};
+use lol_html::{doc_comments, element, end_tag, text, HtmlRewriter, RewriteStrSettings};
 
 /// Streams HTML through `lol_html` into a no-op sink for analysis-only passes,
 /// avoiding allocating and copying the entire document into a discarded `String`.
@@ -21,6 +19,8 @@ fn scan_html(
     html: &str,
     settings: RewriteStrSettings<'_, '_>,
 ) -> std::result::Result<(), lol_html::errors::RewritingError> {
+    #[cfg(test)]
+    tests::PARSES.with(|parses| parses.set(parses.get() + 1));
     let mut rewriter = HtmlRewriter::new(settings.into(), |_: &[u8]| {});
     rewriter.write(html.as_bytes())?;
     rewriter.end()
@@ -636,6 +636,16 @@ pub(crate) fn contains_html_tag_start(source: &str, prefix: &str) -> bool {
             .get(offset..offset + prefix.len())
             .is_some_and(|bytes| bytes.eq_ignore_ascii_case(prefix.as_bytes()))
     })
+}
+
+/// A parse that rewrites the document. Count it alongside the analysis passes.
+fn rewrite_str(
+    html: &str,
+    settings: RewriteStrSettings<'_, '_>,
+) -> std::result::Result<String, lol_html::errors::RewritingError> {
+    #[cfg(test)]
+    tests::PARSES.with(|parses| parses.set(parses.get() + 1));
+    lol_html::rewrite_str(html, settings)
 }
 
 /// The meta tags a link-preview client reads its image from. Open Graph uses
@@ -1364,8 +1374,10 @@ fn decorate_html(
         path,
         share_image_source,
     } = context;
+    let serve_time_additions =
+        config.get("sdk_loader_runtime").and_then(Value::as_bool) == Some(true);
     let html = if source.contains("<!-- spacefast:") {
-        strip_generated_html_blocks(source)
+        strip_generated_html_blocks(source, serve_time_additions)
     } else {
         source.to_string()
     };
@@ -1594,10 +1606,13 @@ fn decorate_html(
     );
     if analysis.is_err() {
         diagnostics.push(json!({"code":"html_parse_failed","severity":"warning","message":"An HTML file could not be parsed; decoration was skipped.","path":path}));
-        return Ok((
-            source.to_string(),
-            inject_snippets(config, "bodyEnd").is_empty(),
-        ));
+        // Legacy finalization passes malformed source through byte-for-byte.
+        let output = if serve_time_additions {
+            html
+        } else {
+            source.to_string()
+        };
+        return Ok((output, inject_snippets(config, "bodyEnd").is_empty()));
     }
     let existing_title = has_title
         .get()
@@ -1622,11 +1637,19 @@ fn decorate_html(
         string_in_opt(meta, "favicon").map(|favicon| cache_busted_local_asset(&favicon, files));
     let mut head = Vec::new();
     let mut share_image = Vec::<String>::new();
+    let optional_meta = if page.is_none() && serve_time_additions {
+        r#" data-spacefast-generated-meta="v1""#
+    } else {
+        ""
+    };
     // The author's icon always wins. Declare shipped root icons explicitly so
     // the provider-safe URL pass can keep them on the runtime serving ladder.
     // The generated letter tile is platform metadata like the title and share
     // tags below: a page with platform meta off (injection off) gets none.
     if !has_favicon.get() {
+        let generated =
+            favicon.is_none() && !files.contains_key(IMPLICIT_FAVICON_PATH) && meta_tags;
+        let marker = if generated { optional_meta } else { "" };
         let href = match favicon {
             Some(favicon) => Some(favicon),
             None if files.contains_key(IMPLICIT_FAVICON_PATH) => Some(cache_busted_local_asset(
@@ -1647,7 +1670,7 @@ fn decorate_html(
         };
         if let Some(href) = href {
             head.push(format!(
-                "<link rel=\"icon\" href=\"{}\">",
+                "<link rel=\"icon\" href=\"{}\"{marker}>",
                 escape_attr(&href)
             ));
         }
@@ -1676,18 +1699,22 @@ fn decorate_html(
         });
         if !meta_properties.borrow().contains("og:title") {
             if let Some(value) = &title_attribute {
-                head.push(format!("<meta property=\"og:title\" content=\"{value}\">"));
+                head.push(format!(
+                    "<meta property=\"og:title\" content=\"{value}\"{optional_meta}>"
+                ));
             }
         }
         if !meta_names.borrow().contains("twitter:title") {
             if let Some(value) = &title_attribute {
-                head.push(format!("<meta name=\"twitter:title\" content=\"{value}\">"));
+                head.push(format!(
+                    "<meta name=\"twitter:title\" content=\"{value}\"{optional_meta}>"
+                ));
             }
         }
         if !meta_names.borrow().contains("description") {
             if let Some(value) = &description {
                 head.push(format!(
-                    "<meta name=\"description\" content=\"{}\">",
+                    "<meta name=\"description\" content=\"{}\"{optional_meta}>",
                     escape_attr(value)
                 ));
             }
@@ -1695,7 +1722,7 @@ fn decorate_html(
         if !meta_properties.borrow().contains("og:description") {
             if let Some(value) = &description {
                 head.push(format!(
-                    "<meta property=\"og:description\" content=\"{}\">",
+                    "<meta property=\"og:description\" content=\"{}\"{optional_meta}>",
                     escape_attr(value)
                 ));
             }
@@ -1703,7 +1730,7 @@ fn decorate_html(
         if !meta_properties.borrow().contains("og:image") {
             if let Some(value) = &image {
                 head.push(format!(
-                    "<meta property=\"og:image\" content=\"{}\">",
+                    "<meta property=\"og:image\" content=\"{}\"{optional_meta}>",
                     escape_attr(value)
                 ));
             }
@@ -1728,11 +1755,15 @@ fn decorate_html(
             && (title.is_some() || image.is_some() || fallback.is_some())
         {
             if image.is_some() {
-                head.push("<meta name=\"twitter:card\" content=\"summary_large_image\">".into());
+                head.push(format!(
+                    "<meta name=\"twitter:card\" content=\"summary_large_image\"{optional_meta}>"
+                ));
             } else if let Some((_, card)) = fallback {
                 share_image.push(format!("<meta name=\"twitter:card\" content=\"{card}\" data-spacefast-auto-image=\"twitter:card\">"));
             } else {
-                head.push("<meta name=\"twitter:card\" content=\"summary\">".into());
+                head.push(format!(
+                    "<meta name=\"twitter:card\" content=\"summary\"{optional_meta}>"
+                ));
             }
         }
     }
@@ -1803,7 +1834,7 @@ fn decorate_html(
     Ok((output, body_decorated))
 }
 
-fn strip_generated_html_blocks(source: &str) -> String {
+fn strip_generated_html_blocks(source: &str, exact_markers: bool) -> String {
     let open = Rc::new(RefCell::new(BTreeMap::<String, usize>::new()));
     let ranges = Rc::new(RefCell::new(Vec::<std::ops::Range<usize>>::new()));
     let open_for_handler = Rc::clone(&open);
@@ -1811,8 +1842,20 @@ fn strip_generated_html_blocks(source: &str) -> String {
     let _ = scan_html(
         source,
         RewriteStrSettings::new().append_document_content_handler(doc_comments!(move |comment| {
-            let marker = comment.text().trim().to_string();
             let location = comment.source_location().bytes();
+            let legacy_marker;
+            let marker = if exact_markers {
+                let Some(marker) = source[location.clone()]
+                    .strip_prefix("<!-- ")
+                    .and_then(|comment| comment.strip_suffix(" -->"))
+                else {
+                    return Ok(());
+                };
+                marker
+            } else {
+                legacy_marker = comment.text();
+                legacy_marker.trim()
+            };
             if let Some(name) = marker.strip_prefix("spacefast:") {
                 if matches!(
                     name,
@@ -1853,6 +1896,10 @@ mod tests {
     use crate::finalize::file_meta;
     use std::fs;
     use tempfile::{tempdir, TempDir};
+
+    thread_local! {
+        pub(super) static PARSES: Cell<usize> = const { Cell::new(0) };
+    }
 
     struct PipelineRun {
         _temp: TempDir,
@@ -2041,11 +2088,77 @@ mod tests {
                         );
                     }
                     assert_eq!(
-                        strip_generated_html_blocks(&html),
+                        strip_generated_html_blocks(&html, false),
                         format!("{before}{after}"),
                         "{name}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn html_contract_anchors_match_the_shared_fixture() {
+        let fixture: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../runtime/tests/fixtures/html-contract/anchors.json"
+        )))
+        .unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let pad = case["pad"].as_u64().unwrap_or(0) as usize;
+            let source = case["html"]
+                .as_str()
+                .unwrap()
+                .replace("%PAD%", &"x".repeat(pad));
+            let (mut html, _) = decorate_for_test(
+                &source,
+                json!({
+                    "inject": {
+                        "head": ["<meta name=\"test-head\">"],
+                        "bodyStart": ["<i>start</i>"],
+                        "bodyEnd": ["<i>end</i>"],
+                    },
+                }),
+            );
+            let mut offsets = BTreeMap::new();
+            // Walk the generated blocks in output order so every offset refers
+            // to the original page, even when more than one block shares an anchor.
+            let blocks = [
+                ("head", "share-image"),
+                ("headEnd", "head"),
+                ("bodyStart", "body-start"),
+                ("bodyEnd", "body-end"),
+            ];
+            while let Some((at, key, marker)) = blocks
+                .iter()
+                .filter_map(|(key, marker)| {
+                    html.find(&format!("<!-- spacefast:{marker} -->"))
+                        .map(|at| (at, *key, *marker))
+                })
+                .min()
+            {
+                let end = format!("<!-- /spacefast:{marker} -->\n");
+                let end_at = at + html[at..].find(&end).unwrap() + end.len();
+                html.replace_range(at..end_at, "");
+                offsets.insert(key, at);
+            }
+            assert_eq!(html, source, "{name}");
+            for (key, _) in blocks {
+                // When existing markup suppresses the share-image block and
+                // both head anchors coincide, the ordinary head block pins it.
+                let placed = offsets.get(key).or_else(|| {
+                    if key == "head" && case["head"] == case["headEnd"] {
+                        offsets.get("headEnd")
+                    } else {
+                        None
+                    }
+                });
+                assert_eq!(
+                    placed.copied(),
+                    case[key].as_u64().map(|offset| offset as usize),
+                    "{name}: {key}"
+                );
             }
         }
     }
@@ -3466,5 +3579,91 @@ mod tests {
             .unwrap()
             .join("files-original/page.html");
         assert_eq!(fs::read(original).unwrap(), source);
+    }
+    /// Documents the parse count is measured on. Each is finalized alone as
+    /// the only HTML file of a website, so every parse counted is its own.
+    const PARSE_COUNT_FIXTURES: &[(&str, &str)] = &[
+        (
+            "plain page",
+            "<!doctype html><html><head><title>Plain</title></head><body><p>Hi</p></body></html>",
+        ),
+        (
+            "page with a root icon and a preview image",
+            "<html><head><title>Icons</title><link rel=\"icon\" href=\"/favicon.ico\"><meta property=\"og:image\" content=\"cover.png\"></head><body></body></html>",
+        ),
+        (
+            "page decorated by an earlier finalize",
+            "<html><head><!-- spacefast:head -->\n<meta name=\"old\">\n<!-- /spacefast:head -->\n<title>Again</title></head><body><p>Hi</p></body></html>",
+        ),
+        (
+            "page with an external base",
+            "<html><head><base href=\"https://cdn.example.test/\"><link rel=\"icon\" href=\"/favicon.ico\"></head><body></body></html>",
+        ),
+        ("fragment", "<main>Hello</main>"),
+    ];
+
+    #[test]
+    fn each_document_is_parsed_a_counted_number_of_times() {
+        let mut counts = Vec::new();
+        for (name, html) in PARSE_COUNT_FIXTURES {
+            PARSES.with(|parses| parses.set(0));
+            let run = run_pipeline(
+                &[("index.html", html.as_bytes()), ("favicon.ico", b"icon")],
+                json!({"mode":"website"}),
+                json!({"config":{"platform_meta":true,"inject":{"head":["<meta name=\"injected\">"],"bodyEnd":["<script>1</script>"]}}}),
+            );
+            run.result.as_ref().unwrap();
+            counts.push((*name, PARSES.with(Cell::get)));
+        }
+        eprintln!("parses per document: {counts:?}");
+        // Version output for a plain document uses four parses. A generated
+        // block requires a separate removal pass, and an explicit base adds a
+        // scan before rewriting preview URLs. A fragment stops after analysis.
+        assert_eq!(
+            counts,
+            [
+                ("plain page", 4),
+                ("page with a root icon and a preview image", 4),
+                ("page decorated by an earlier finalize", 5),
+                ("page with an external base", 5),
+                ("fragment", 1),
+            ]
+        );
+    }
+
+    // A page an earlier finalize decorated, which lol_html cannot finish
+    // parsing even without that run's blocks (a `<style>` inside a
+    // `<select>`), keeps the page as written: decoration is skipped, and the
+    // earlier run's generated block is still removed.
+    #[test]
+    fn an_unparseable_page_loses_an_earlier_finalizes_blocks() {
+        let source = "<html><head><!-- spacefast:head -->\n<script>old()</script>\n<!-- /spacefast:head -->\n<title>Again</title></head><body><select><style>x</style></select></body></html>";
+        let (legacy_html, _) = decorate_for_test(source, json!({}));
+        assert_eq!(legacy_html, source);
+        let (html, diagnostics) = decorate_for_test(source, json!({"sdk_loader_runtime": true}));
+        assert!(
+            diagnostics.iter().any(|d| d["code"] == "html_parse_failed"),
+            "{diagnostics:?}"
+        );
+        assert_eq!(
+            html,
+            "<html><head><title>Again</title></head><body><select><style>x</style></select></body></html>"
+        );
+    }
+
+    // Only the spelling a finalize writes (`marked_block`) is a generated
+    // block. An author's own comment spelled another way is page content and
+    // is kept, whether or not the page also carries a generated block.
+    #[test]
+    fn only_the_generated_marker_spelling_is_removed() {
+        let authored = "<!--spacefast:head--><script>mine()</script><!--/spacefast:head-->";
+        for source in [
+            format!("<html><head>{authored}<title>Mine</title></head><body><p>Hi</p></body></html>"),
+            format!("<html><head><!-- spacefast:head -->\n<script>old()</script>\n<!-- /spacefast:head -->\n{authored}<title>Mine</title></head><body><p>Hi</p></body></html>"),
+        ] {
+            let (html, _) = decorate_for_test(&source, json!({"sdk_loader_runtime": true}));
+            assert!(html.contains(authored), "{html}");
+            assert!(!html.contains("old()"), "{html}");
+        }
     }
 }

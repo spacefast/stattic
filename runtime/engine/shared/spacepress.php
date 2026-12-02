@@ -9,6 +9,8 @@ declare(strict_types=1);
 // prefix isolation lives exclusively in `engine/deprecated/zero-v2/` for
 // pre-cutover Spaces or boxes carrying an explicit `legacyPrefix` flag.
 
+require_once __DIR__ . '/spacepress-lifecycle-machine.php';
+
 const SPACEFAST_SPACEPRESS_MANIFEST_FORMAT = 'spacepress.hosted.v1';
 const SPACEFAST_TYPEDPRESS_LEGACY_MANIFEST_FORMAT = 'typedpress.hosted.v1';
 const SPACEFAST_SPACEPRESS_API_NAMESPACE = 'spacepress/v1';
@@ -60,10 +62,10 @@ function _stattic_spacepress_manifest(string $compiledRoot): ?array
 }
 
 /** Locate the compiled SpacePress root inside a version directory, or null. */
-function _stattic_spacepress_version_root(string $versionRoot): ?string
+function _stattic_spacepress_version_root(string $versionRoot, bool $refresh = false): ?string
 {
     static $cache = [];
-    if (array_key_exists($versionRoot, $cache)) {
+    if (!$refresh && array_key_exists($versionRoot, $cache)) {
         return $cache[$versionRoot];
     }
     foreach (['/.spacepress-compiled', '/.zero-compiled'] as $suffix) {
@@ -172,6 +174,12 @@ function _stattic_spacepress_select(
     $root = _stattic_spacepress_version_root($versionRoot);
     if ($root === null) {
         return false;
+    }
+    if (!$initializing) {
+        require_once __DIR__ . '/artifacts.php';
+        if (_stattic_version_finalize_state($versionRoot) === 'pending') {
+            throw new RuntimeException('The version is still committing finalize artifacts.');
+        }
     }
     // A version on a version or branch hostname is a preview with a database
     // of its own, unless it is the version in production.
@@ -297,7 +305,7 @@ function _stattic_spacepress_bind_wordpress(): void
         try {
             // A request bound to a preview database is a preview, even if a
             // promote moved the production route since it was bound.
-            $isPreview = is_array($preview) || _stattic_runtime_version_is_preview($privateRoot, $spaceId, $versionId);
+            $isPreview = is_array($preview) || _stattic_spacepress_serving_lane($privateRoot, $spaceId, $versionId) === 'preview';
         } catch (RuntimeException) {
             // No evidence this is live: hold its side effects rather than
             // refuse the request or let a preview send.
@@ -392,7 +400,11 @@ function _stattic_spacepress_mount(?string $root = null, ?array $manifest = null
     require_once $loaderFile;
 
     // A preview loads its own store and its own variable set, never production's.
-    $file = $root . (is_array($preview) ? '/variables-preview.json' : '/variables.json');
+    // A production initialize runs with the set it was sent, staged until it succeeds.
+    $initializing = ($GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['initializing'] ?? false) === true;
+    $file = $root . (is_array($preview)
+        ? '/variables-preview.json'
+        : ($initializing && is_file($root . '/variables.staging.json') ? '/variables.staging.json' : '/variables.json'));
     if (is_array($preview) && !is_file($file)) {
         throw new RuntimeException('This SpacePress version has no preview variables.');
     }
@@ -422,9 +434,9 @@ function _stattic_spacepress_mount(?string $root = null, ?array $manifest = null
     // Seed writes queue no webhooks or mail. Production seeds behave as before.
     $loadOptions['preview'] = is_array($preview);
     $loaderClass::load(is_array($preview) ? $preview['store'] : $root . '/store', $manifest['build'], $loadOptions);
-    if (is_array($preview) && $preview['seeding']) {
-        // The seed runs once WordPress, its plugins and the app have loaded,
-        // as the production initialize does.
+    if (isset($GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_SEED'])) {
+        // Both a fresh seed and a receipt-backed recovery finish readiness
+        // checks after WordPress, its plugins and the app have loaded.
         add_action('wp_loaded', '_stattic_spacepress_preview_seed', PHP_INT_MIN);
     }
 }
@@ -850,6 +862,25 @@ function _stattic_spacepress_same_variables(array $a, array $b): bool
     return $a === $b;
 }
 
+/** @return array<string, string> */
+function _stattic_spacepress_valid_variables(mixed $set): array
+{
+    if (!is_array($set)) {
+        throw new RuntimeException('Invalid SpacePress variables.');
+    }
+    foreach ($set as $name => $value) {
+        if (!is_string($name) || !is_string($value)) {
+            throw new RuntimeException('Invalid SpacePress variables.');
+        }
+    }
+    return $set;
+}
+
+function _stattic_spacepress_variable_digests(array $values): object
+{
+    return (object) array_map(static fn (string $value): string => hash('sha256', $value), _stattic_spacepress_valid_variables($values));
+}
+
 /**
  * Write private SpacePress runtime variables at finalize. `variables.json` is
  * the production binding's set; `variables-preview.json`, resolved without the
@@ -862,25 +893,104 @@ function _stattic_spacepress_write_variables(string $privateRoot, string $spaceI
     if ($root === null) {
         return;
     }
-    $valid = static function (mixed $set): array {
-        if (!is_array($set)) {
-            throw new RuntimeException('Invalid SpacePress variables.');
-        }
-        foreach ($set as $name => $value) {
-            if (!is_string($name) || !is_string($value)) {
-                throw new RuntimeException('Invalid SpacePress variables.');
-            }
-        }
-        return $set;
-    };
-    _stattic_runtime_write_json_atomic($root . '/variables.json', $valid($variables));
+    _stattic_runtime_write_json_atomic($root . '/variables.json', _stattic_spacepress_valid_variables($variables), true);
     if ($previewVariables !== null) {
-        _stattic_runtime_write_json_atomic($root . '/variables-preview.json', $valid($previewVariables));
+        _stattic_runtime_write_json_atomic($root . '/variables-preview.json', _stattic_spacepress_valid_variables($previewVariables), true);
     }
 }
 
-/** Initialize a finalized SpacePress version against the Space's WordPress. */
-function _stattic_spacepress_initialize(string $privateRoot, string $spaceId, string $versionId, array $authority = []): void
+/**
+ * One version's production lifecycle as read from disk now
+ * (spacepress-lifecycle-machine.php, machine B). `$compiledRoot` is its
+ * `.spacepress-compiled`; the Space's root is three levels up.
+ */
+function _stattic_spacepress_version_state(string $compiledRoot, string $versionId): array
+{
+    require_once __DIR__ . '/storage.php';
+    require_once __DIR__ . '/preview.php';
+    clearstatcache();
+    $spaceRoot = dirname($compiledRoot, 3);
+    $read = static fn (string $path): ?array => is_file($path) && is_array($value = _stattic_runtime_read_json($path)) ? $value : null;
+    $liveVersionId = _stattic_runtime_live_version_id(dirname($spaceRoot, 2), basename($spaceRoot));
+    return _sf_sp_version_read_state([
+        'version_id' => $versionId,
+        'lifecycle' => $read($compiledRoot . '/lifecycle.json'),
+        'finalized' => $read($compiledRoot . '/finalized.json'),
+        'ready' => $read($compiledRoot . '/ready.json'),
+        'live_version_id' => $liveVersionId,
+        'current_version_id' => _stattic_spacepress_current_version(dirname($spaceRoot, 2), basename($spaceRoot)),
+    ]);
+}
+
+/**
+ * Store a version's lifecycle, with the marker an older engine reads for it:
+ * `finalized.json` names the baseline its migrations were compiled against.
+ * Callers hold the Space's finalize lock.
+ */
+function _stattic_spacepress_version_store(string $compiledRoot, array $state, bool $throwOnFailure = false): void
+{
+    _stattic_runtime_write_json_atomic($compiledRoot . '/finalized.json', [
+        'version_id' => $state['version_id'],
+        'baseline_version_id' => $state['baseline_version_id'],
+    ], $throwOnFailure);
+    _stattic_runtime_write_json_atomic($compiledRoot . '/lifecycle.json', $state, $throwOnFailure);
+}
+
+final class SpacePressInitializationCommitException extends RuntimeException {}
+
+final class SpacePressInitializationNeedsRepair extends RuntimeException
+{
+    public const PROBLEM_CODE = 'spacepress_initialize_needs_repair';
+}
+
+/** Called under the finalize lock after a loader may have changed WordPress. */
+function _stattic_spacepress_require_initialization_receipt(string $compiledRoot, ?Throwable $cause = null): never
+{
+    $build = _stattic_spacepress_manifest($compiledRoot)['build'] ?? null;
+    if (is_file($compiledRoot . '/variables.staging.json')
+        && is_string($build) && preg_match('/\A[0-9a-f]{64}\z/D', $build) === 1
+        && _sf_path_verifiably_absent($compiledRoot . '/store/ready/' . $build . '.json')) {
+        throw new SpacePressInitializationNeedsRepair(
+            'SpacePress initialization stopped without a completion receipt. Contact support to verify the WordPress database before recovering this version.',
+            0,
+            $cause,
+        );
+    }
+    throw new SpacePressInitializationCommitException('The SpacePress initialization receipt is unavailable.', 0, $cause);
+}
+
+/** These inputs were reserved under the finalize lock before entering WordPress. */
+function _stattic_spacepress_initialization_pending(string $compiledRoot): bool
+{
+    return !_sf_path_verifiably_absent($compiledRoot . '/variables.staging.json');
+}
+
+/** The production loader completed this build under the Space's finalize lock. */
+function _stattic_spacepress_initialization_receipt(string $compiledRoot): bool
+{
+    $build = _stattic_spacepress_manifest($compiledRoot)['build'] ?? null;
+    return is_string($build) && preg_match('/\A[0-9a-f]{64}\z/D', $build) === 1
+        && is_file($compiledRoot . '/store/ready/' . $build . '.json');
+}
+
+/**
+ * Initialize a finalized SpacePress version against the Space's WordPress: run
+ * its migrations, install and seed. `$values` is the production variable set
+ * to run it with (null keeps the set it finalized with). The set is staged
+ * beside the version and becomes its `variables.json` only once the
+ * loader completes. If it may have changed WordPress, preserve the staged
+ * inputs until its completion receipt is available.
+ *
+ * Callers hold the Space's finalize lock. Throws when the initialize fails.
+ */
+function _stattic_spacepress_initialize(
+    string $privateRoot,
+    string $spaceId,
+    string $versionId,
+    array $authority = [],
+    ?array $values = null,
+    ?callable $beforeReady = null,
+): void
 {
     if (!isset($authority['legacy_prefix'])) {
         if (
@@ -904,34 +1014,89 @@ function _stattic_spacepress_initialize(string $privateRoot, string $spaceId, st
             }
         }
     }
-    if (!_stattic_spacepress_select($privateRoot, $spaceId, $versionId, $authority, true)) {
+    $compiled = _stattic_spacepress_version_root(_stattic_version_root($privateRoot, $spaceId, $versionId));
+    if ($compiled === null) {
         return;
     }
-    $root = (string) $GLOBALS['SPACEFAST_SPACEPRESS_ROOT'];
-    if (is_file($root . '/ready.json')) {
+    $state = _stattic_spacepress_version_state($compiled, $versionId);
+    if (_sf_sp_version_initialized($state)) {
         return;
     }
-    if (function_exists('did_action') && did_action('plugins_loaded') > 0) {
-        throw new RuntimeException('WordPress booted before the candidate SpacePress version was selected.');
+    $step = _sf_sp_version_transition($state, ['type' => 'initialize', 'checks_live' => false]);
+    if ($step['decision'] !== 'initialize') {
+        throw new RuntimeException('This SpacePress version has not finalized.');
     }
-    $bootstrap = dirname($privateRoot, 2) . '/wp-load.php';
-    if (!is_file($bootstrap)) {
-        throw new RuntimeException('WordPress is required for SpacePress.');
+    $state = $step['state'];
+    $staged = $compiled . '/variables.staging.json';
+    $ran = _stattic_spacepress_initialization_receipt($compiled);
+    if ($ran) {
+        $build = _stattic_spacepress_manifest($compiled)['build'];
+        $receipt = _stattic_runtime_read_json($compiled . '/store/ready/' . $build . '.json');
+        if (($receipt['build'] ?? null) !== $build) {
+            throw new SpacePressInitializationCommitException('The SpacePress initialization receipt is unavailable.');
+        }
+    } else {
+        // A killed loader can have committed migrations and seed records before
+        // publishing its receipt. Only the matching receipt can settle that attempt.
+        if (_stattic_spacepress_initialization_pending($compiled)) {
+            _stattic_spacepress_require_initialization_receipt($compiled);
+        }
+        $inputs = $values ?? _stattic_runtime_read_json_strict($compiled . '/variables.json') ?? [];
+        _stattic_spacepress_version_store($compiled, $state, true);
+        _stattic_runtime_write_json_atomic($staged, _stattic_spacepress_valid_variables($inputs), true);
+        $loaderStarted = false;
+        try {
+            if (!_stattic_spacepress_select($privateRoot, $spaceId, $versionId, $authority, true)) {
+                throw new RuntimeException('The finalized SpacePress version is unavailable.');
+            }
+            $root = (string) $GLOBALS['SPACEFAST_SPACEPRESS_ROOT'];
+            if (function_exists('did_action') && did_action('plugins_loaded') > 0) {
+                throw new RuntimeException('WordPress booted before the candidate SpacePress version was selected.');
+            }
+            $bootstrap = dirname($privateRoot, 2) . '/wp-load.php';
+            if (!is_file($bootstrap)) {
+                throw new RuntimeException('WordPress is required for SpacePress.');
+            }
+            (static function (string $file): void {
+                require_once $file;
+            })($bootstrap);
+            $manifest = _stattic_spacepress_manifest($root);
+            if ($manifest === null) {
+                throw new RuntimeException('SpacePress manifest is missing.');
+            }
+            $loaderClass = _stattic_spacepress_loader_class();
+            $loaderStarted = true;
+            $loaderClass::initialize($root . '/store', $manifest['build']);
+        } catch (Throwable $failure) {
+            if (_stattic_spacepress_initialization_receipt($compiled)) {
+                throw new SpacePressInitializationCommitException('SpacePress initialization needs to finish recording its result.', 0, $failure);
+            }
+            if ($loaderStarted) {
+                _stattic_spacepress_require_initialization_receipt($compiled, $failure);
+            }
+            @unlink($staged);
+            _stattic_spacepress_version_store($compiled, _sf_sp_version_transition($state, ['type' => 'initialize_failed', 'error' => $failure->getMessage()])['state']);
+            throw $failure;
+        }
     }
-    (static function (string $file): void {
-        require_once $file;
-    })($bootstrap);
-    $manifest = _stattic_spacepress_manifest($root);
-    if ($manifest === null) {
-        throw new RuntimeException('SpacePress manifest is missing.');
+    // A receipt makes the staged set authoritative. Commit that set without
+    // booting WordPress or using the values supplied by the new request.
+    try {
+        // Direct finalize has post-compile artifacts to finish while the
+        // WordPress receipt can still drive recovery without an upload.
+        if ($beforeReady !== null) $beforeReady();
+        if (is_file($staged) && !@rename($staged, $compiled . '/variables.json')) {
+            throw new RuntimeException('Cannot record the SpacePress production variables.');
+        }
+        $current = _stattic_spacepress_current_version($privateRoot, $spaceId);
+        if (!$ran || $current === $state['baseline_version_id'] || $current === $versionId) {
+            _stattic_runtime_write_json_atomic($privateRoot . '/spaces/' . $spaceId . '/spacepress-current.json', ['version_id' => $versionId], true);
+        }
+        _stattic_spacepress_version_store($compiled, _sf_sp_version_transition($state, ['type' => 'initialized'])['state'], true);
+        _stattic_runtime_write_json_atomic($compiled . '/ready.json', ['version_id' => $versionId], true);
+    } catch (Throwable $failure) {
+        throw new SpacePressInitializationCommitException('SpacePress initialization needs to finish recording its result.', 0, $failure);
     }
-    $loaderClass = _stattic_spacepress_loader_class();
-    $loaderClass::initialize($root . '/store', $manifest['build']);
-    // The baseline pointer first: a version is never ready while the next
-    // finalize would still compile against the version before it. A retry
-    // after the pointer landed finds it naming this version and resumes.
-    _stattic_runtime_write_json_atomic($privateRoot . '/spaces/' . $spaceId . '/spacepress-current.json', ['version_id' => $versionId]);
-    _stattic_runtime_write_json_atomic($root . '/ready.json', ['version_id' => $versionId]);
 }
 
 /**
@@ -1695,11 +1860,15 @@ function _stattic_spacepress_cron_target(string $privateRoot, string $host, stri
         || _stattic_spacepress_is_preview($privateRoot, $spaceId, $versionId, $target['serving']) !== $preview) {
         return null;
     }
-    if (!$preview && _stattic_spacepress_production_version($privateRoot, $spaceId) !== $versionId) {
+    try {
+        if (!$preview && _stattic_spacepress_serving_lane($privateRoot, $spaceId, $versionId) !== 'live') {
+            return null;
+        }
+    } catch (RuntimeException) {
         return null;
     }
-    // Cron never seeds: only a preview that is ready has jobs to run.
-    if ($preview && !is_file(_stattic_spacepress_preview_dir($privateRoot, $spaceId, $versionId) . '/ready.json')) {
+    // Cron never seeds: only a preview that is seeded and whole has jobs to run.
+    if ($preview && !_stattic_spacepress_preview_ready($privateRoot, $spaceId, $versionId)) {
         return null;
     }
     return $target;

@@ -341,18 +341,20 @@ function _stattic_marker_stamp(string $markerPath, int $at): void
     touch($markerPath, $at);
 }
 
+final class StatticRuntimePrivateStorageUnavailable extends RuntimeException {}
+
 // THE atomic private-write primitive: every private-root write goes through it,
 // do not open-code the tmp+rename idiom at call sites.
 function _stattic_runtime_write_private_string(string $path, string $content, bool $throwOnFailure = false): void
 {
     if ($throwOnFailure) {
-        if (!_stattic_runtime_mkdir_soft(dirname($path))) throw new RuntimeException('private_storage_unavailable');
+        if (!_stattic_runtime_mkdir_soft(dirname($path))) throw new StatticRuntimePrivateStorageUnavailable('private_storage_unavailable');
     } else {
         _stattic_runtime_mkdir(dirname($path));
     }
     _stattic_runtime_assert_private_path($path);
     if (!_sf_atomic_put($path, $content, true)) {
-        if ($throwOnFailure) throw new RuntimeException('private_storage_unavailable');
+        if ($throwOnFailure) throw new StatticRuntimePrivateStorageUnavailable('private_storage_unavailable');
         _stattic_problem_response(500, 'runtime_write_failed', 'Runtime private write failed.');
     }
 }
@@ -370,9 +372,9 @@ function _stattic_runtime_json_object(array $value): object|array
 // Fixed-name but write-once: callers write version-directory artifacts at
 // finalize, before any reader has included the path, so opcache has never
 // compiled it and no invalidation protocol exists.
-function _stattic_runtime_write_php_atomic(string $path, array $value): void
+function _stattic_runtime_write_php_atomic(string $path, array $value, bool $throwOnFailure = false): void
 {
-    _stattic_runtime_write_private_string($path, _sf_php_artifact_source($value));
+    _stattic_runtime_write_private_string($path, _sf_php_artifact_source($value), $throwOnFailure);
 }
 
 // THE operator journal: one append-only NDJSON file under the private root,

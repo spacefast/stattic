@@ -1,0 +1,213 @@
+{
+  "description": "Where each engine puts markup in a page. One set of cases for the finalizer (crates/stattic-runtime-core/src/content/mod.rs, html_contract_anchors_match_the_shared_fixture) and the runtime's PHP filter (runtime/tests/html-anchor-contract.test.ts, through anchors.php). Offsets are bytes into `html`, after `%PAD%` is replaced by `pad` x characters; markup goes just before the byte at the offset; null means nothing is placed. `head`: just past the first <head> start tag outside <template>, <svg> and <math>, else the first <html> one. Every lane puts head markup here: the finalizer its share-image block, the static lane the SDK tag of a page finalize could not decorate, the dynamic filter the SDK tag and head snippets. `headEnd`: the finalizer's own head block goes at the end of that head (before </head>), or at `head` when the page wrote no <head>; the runtime lanes put theirs at `head`. `bodyStart` / `bodyEnd`: just past the first <body> start tag and before the first </body>; the finalizer and the dynamic filter place body snippets there, the static lane places none. `differs` names an engine whose answer is deliberately different, with the reason. `authoredHead`: the page declares its own title, description, og:title, og:description, twitter:title, icon and theme stylesheet in its head, explicit or implied, and the finalizer adds none of them again.",
+  "writeSize": 3,
+  "cases": [
+    {
+      "name": "the first head start tag",
+      "html": "<!doctype html><html lang=\"en\"><head><title>Home</title></head><body><p>Hi</p></body></html>",
+      "head": 37,
+      "headEnd": 56,
+      "bodyStart": 69,
+      "bodyEnd": 78
+    },
+    {
+      "name": "uppercase tags with a quoted angle bracket",
+      "html": "<!DOCTYPE html><HTML><HEAD data-note=\"a > b\"></HEAD><BODY></BODY></HTML>",
+      "head": 45,
+      "headEnd": 45,
+      "bodyStart": 58,
+      "bodyEnd": 58
+    },
+    {
+      "name": "a head in a comment or a script is not one",
+      "html": "<!--<head>--><html><script>const x = \"<head>\";</script><head></head><body></body></html>",
+      "head": 61,
+      "headEnd": 61,
+      "bodyStart": 74,
+      "bodyEnd": 74
+    },
+    {
+      "name": "no head: just past the html start tag",
+      "html": "<!doctype html><html lang=\"en\"><body><p>Hi</p></body></html>",
+      "head": 31,
+      "headEnd": 31,
+      "bodyStart": 37,
+      "bodyEnd": 46
+    },
+    {
+      "name": "a head inside a template is inert",
+      "html": "<template><head></head></template><html><head></head><body></body></html>",
+      "head": 46,
+      "headEnd": 46,
+      "bodyStart": 59,
+      "bodyEnd": 59
+    },
+    {
+      "name": "a template head does not stand in for a missing head",
+      "html": "<html><template><head><title>Inert</title></head></template><body></body></html>",
+      "head": 6,
+      "headEnd": 6,
+      "bodyStart": 66,
+      "bodyEnd": 66
+    },
+    {
+      "name": "a head inside svg is not the document's",
+      "html": "<html><body><svg><head></head></svg></body></html>",
+      "head": 6,
+      "headEnd": 6,
+      "bodyStart": 12,
+      "bodyEnd": 36
+    },
+    {
+      "name": "a head inside svg before the real one",
+      "html": "<svg><head></head></svg><html><head></head><body></body></html>",
+      "head": 36,
+      "headEnd": 36,
+      "bodyStart": 49,
+      "bodyEnd": 49
+    },
+    {
+      "name": "a head inside math is not the document's",
+      "html": "<math><head></head></math><html><head></head><body></body></html>",
+      "head": 38,
+      "headEnd": 38,
+      "bodyStart": 51,
+      "bodyEnd": 51
+    },
+    {
+      "name": "a self-closing svg opens nothing",
+      "html": "<svg/><html><head></head><body></body></html>",
+      "head": 18,
+      "headEnd": 18,
+      "bodyStart": 31,
+      "bodyEnd": 31
+    },
+    {
+      "name": "an explicit head keeps the author's own tags",
+      "html": "<!doctype html><html><head><title>My Page</title><meta name=\"description\" content=\"Mine\"><meta property=\"og:title\" content=\"Mine\"><meta property=\"og:description\" content=\"Mine\"><meta name=\"twitter:title\" content=\"Mine\"><link rel=\"icon\" href=\"/mine.png\"><link rel=\"stylesheet\" href=\"/__spacefast_generated/theme.css\"></head><body><p>Hi</p></body></html>",
+      "authoredHead": true,
+      "head": 27,
+      "headEnd": 316,
+      "bodyStart": 329,
+      "bodyEnd": 338
+    },
+    {
+      "name": "no head: the author's title and meta are still head markup",
+      "html": "<!doctype html><html lang=\"en\"><title>My Page</title><meta name=\"description\" content=\"Mine\"><meta property=\"og:title\" content=\"Mine\"><meta property=\"og:description\" content=\"Mine\"><meta name=\"twitter:title\" content=\"Mine\"><link rel=\"icon\" href=\"/mine.png\"><link rel=\"stylesheet\" href=\"/__spacefast_generated/theme.css\"><body><p>Hi</p></body></html>",
+      "authoredHead": true,
+      "head": 31,
+      "headEnd": 31,
+      "bodyStart": 326,
+      "bodyEnd": 335
+    },
+    {
+      "name": "no head or body tags: the head ends at the first body element",
+      "html": "<html><title>My Page</title><meta name=\"description\" content=\"Mine\"><meta property=\"og:title\" content=\"Mine\"><meta property=\"og:description\" content=\"Mine\"><meta name=\"twitter:title\" content=\"Mine\"><link rel=\"icon\" href=\"/mine.png\"><link rel=\"stylesheet\" href=\"/__spacefast_generated/theme.css\"><p>Hi</p><svg><title>Not the page title</title></svg></html>",
+      "authoredHead": true,
+      "head": 6,
+      "headEnd": 6,
+      "bodyStart": null,
+      "bodyEnd": null
+    },
+    {
+      "name": "an explicit head runs to its end tag past an inline svg sprite",
+      "html": "<html><head><svg><symbol id=\"i\"></symbol></svg><title>Mine</title><meta name=\"description\" content=\"Mine\"><meta property=\"og:title\" content=\"Mine\"><meta property=\"og:description\" content=\"Mine\"><meta name=\"twitter:title\" content=\"Mine\"><link rel=\"icon\" href=\"/mine.png\"><link rel=\"stylesheet\" href=\"/__spacefast_generated/theme.css\"></head><body><p>Hi</p></body></html>",
+      "authoredHead": true,
+      "head": 12,
+      "headEnd": 333,
+      "bodyStart": 346,
+      "bodyEnd": 355
+    },
+    {
+      "name": "an explicit head runs to its end tag past a div, a pixel and an iframe",
+      "html": "<html><head><div></div><img src=\"/pixel.gif\"><iframe src=\"/gtm.html\"></iframe><title>Mine</title><meta name=\"description\" content=\"Mine\"><meta property=\"og:title\" content=\"Mine\"><meta property=\"og:description\" content=\"Mine\"><meta name=\"twitter:title\" content=\"Mine\"><link rel=\"icon\" href=\"/mine.png\"><link rel=\"stylesheet\" href=\"/__spacefast_generated/theme.css\"></head><body><p>Hi</p></body></html>",
+      "authoredHead": true,
+      "head": 12,
+      "headEnd": 364,
+      "bodyStart": 377,
+      "bodyEnd": 386
+    },
+    {
+      "name": "a fragment has no anchor",
+      "html": "<main>Hello</main>",
+      "head": null,
+      "headEnd": null,
+      "bodyStart": null,
+      "bodyEnd": null
+    },
+    {
+      "name": "a body alone has no head anchor",
+      "html": "<body><p>Hi</p></body>",
+      "head": null,
+      "headEnd": null,
+      "bodyStart": 6,
+      "bodyEnd": 15,
+      "differs": {
+        "runtime-dynamic": {
+          "head": null,
+          "bodyStart": null,
+          "bodyEnd": null,
+          "why": "A dynamic response with no head anchor is a fragment (an htmx or Turbo partial): the filter keeps every byte. The finalizer still places body snippets in a static page's <body>."
+        }
+      }
+    },
+    {
+      "name": "comments holding a head and a body end",
+      "html": "<!-- <head> </body> --><html><head></head><body><!-- </body> --><p>Hi</p></body></html>",
+      "head": 35,
+      "headEnd": 35,
+      "bodyStart": 48,
+      "bodyEnd": 73
+    },
+    {
+      "name": "script text holding a head end",
+      "html": "<html><head><script>var s = \"</head><body>\";</script><title>x</title></head><body><p>Hi</p></body></html>",
+      "head": 12,
+      "headEnd": 69,
+      "bodyStart": 82,
+      "bodyEnd": 91
+    },
+    {
+      "name": "a template holding a marked meta and a fake head",
+      "html": "<html><template><head><meta data-spacefast-auto-image=\"og:image\" property=\"og:image\" content=\"/x.png\"></head></template><head></head><body><p>Hi</p></body></html>",
+      "head": 126,
+      "headEnd": 126,
+      "bodyStart": 139,
+      "bodyEnd": 148
+    },
+    {
+      "name": "a head past the dynamic window",
+      "html": "<!doctype html><html><!--%PAD%--><head><title>Late</title></head><body><p>Hi</p></body></html>",
+      "pad": 20000,
+      "head": 20034,
+      "headEnd": 20053,
+      "bodyStart": 20066,
+      "bodyEnd": 20075,
+      "differs": {
+        "runtime-dynamic": {
+          "head": 21,
+          "why": "The dynamic filter holds at most 16 KiB looking for <head>; past that the anchor is just after <html>."
+        }
+      }
+    },
+    {
+      "name": "a head past the static window",
+      "html": "<!doctype html><html><!--%PAD%--><head><title>Later</title></head><body><p>Hi</p></body></html>",
+      "pad": 70000,
+      "head": 70034,
+      "headEnd": 70054,
+      "bodyStart": 70067,
+      "bodyEnd": 70076,
+      "differs": {
+        "runtime-static": {
+          "head": 21,
+          "why": "The static lane reads the first 64 KiB of a page; past that the anchor is just after <html>. The finalizer reads the whole page."
+        },
+        "runtime-dynamic": {
+          "head": 21,
+          "why": "The dynamic filter holds at most 16 KiB looking for <head>."
+        }
+      }
+    }
+  ]
+}

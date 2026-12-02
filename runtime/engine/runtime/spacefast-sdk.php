@@ -194,7 +194,8 @@ function _stattic_spacefast_sdk_page_config(
     // item it carries is on.
     $config['tagBody'] = $previewToken === null
         && ($on('tags-dynamic') || $on('remix') || $on('referral-chip') || $on('space-bar'))
-        ? _stattic_spacefast_sdk_tag_body($privateRoot, $serving)
+        ? ($on('tags-dynamic') ? _stattic_spacefast_sdk_version_part($serving) : '')
+            . _stattic_spacefast_sdk_tag_body($privateRoot, $serving)
         : '';
 
     // Old outputs carry their own SDK tag: a tag-preview query or a visual
@@ -356,6 +357,17 @@ function _stattic_spacefast_sdk_tag_body(string $privateRoot, array $serving): s
     // A missing blob costs the page its tags, never its SDK: the loader still
     // boots and the next overlay swap re-declares the body.
     return is_string($body) ? $body : '';
+}
+
+// The served version's own Tag Manager entries, from its `sf.jsonc` `tags`
+// (runtime.sdk.version-part.v1): one script finalize stored in the version's
+// root as `inject.entries`. It only hands the entries to the tag runtime as
+// data, ahead of the Space's tag body, which merges them (the Space's entries,
+// locks and off markers win) or ignores them when third-party code is off.
+function _stattic_spacefast_sdk_version_part(array $serving): string
+{
+    $part = $serving['inject']['entries'] ?? null;
+    return is_string($part) && $part !== '' ? $part . "\n" : '';
 }
 
 /**

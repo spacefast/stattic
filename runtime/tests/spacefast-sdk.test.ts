@@ -14,7 +14,6 @@ import {
 import { canonicalPagePath, commentRoomKey } from "../../packages/collab-sdk/src/core.ts";
 import { SPACEFAST_MARK_PATH } from "../../packages/common/src/brand-assets.ts";
 import { collabManifestSchema } from "../../packages/common/src/contracts/collab-manifest.ts";
-import type { RouteInjectionPlan } from "../../packages/common/src/contracts/injection.ts";
 import {
   sellRuntimeCheckoutRequestSchema,
   type SellRuntimeCheckoutRequest,
@@ -47,6 +46,7 @@ import {
   type Runtime,
   visitorIssuer,
 } from "./harness.ts";
+import type { RouteInjectionPlan } from "./route-injection-plan.ts";
 
 const SITE = "sdk.site.test";
 
@@ -3320,4 +3320,58 @@ test("broadly public protected Space keeps shared edge caching for anonymous SDK
     expect(res.headers.get("cache-control"), subresourcePath).not.toContain("no-store");
     expect(res.headers.get("a8c-edge-cache"), subresourcePath).not.toBe("no-cache");
   }
+});
+
+test("sdk.js prints a version's own entries only on the hosts that serve that version", async () => {
+  const runtime = await startRuntime();
+  runtimes.push(runtime);
+  const host = "file-tags.site.test";
+  const v1Host = "file-tags--v1.site.test";
+  const v2Host = "file-tags--v2.site.test";
+  const TAG_BODY = "window.__spaceTagBody=1;";
+  const PART = '(window.__spacefast = window.__spacefast || {}).fileEntries = {"tags":[]};';
+  const route = (versionId: string) => {
+    const config = publicAccessConfig(
+      { mode: "website", site_title: "File tags" },
+      "live_and_all_versions",
+    );
+    config.sdk = { revision: "sdk-file-tags", config: {}, body: TAG_BODY, injection: true };
+    return {
+      version_id: versionId,
+      config,
+      production_hostnames: [host],
+      noindex_production_hostnames: [],
+      version_hostnames: [
+        { hostname: v1Host, version_id: "ver_file_tags_1" },
+        { hostname: v2Host, version_id: "ver_file_tags_2" },
+      ],
+    };
+  };
+  const serving = (entries?: string) => ({
+    config: { index: false, listing: false, viewer: false, fallback: null, entries },
+  });
+  await deploy(runtime, {
+    spaceId: "spc_file_tags",
+    versionId: "ver_file_tags_1",
+    files: { "index.html": "<h1>One</h1>\n" },
+    serving: serving(),
+    activate: { route_name: "production", ...route("ver_file_tags_1") },
+  });
+  await deploy(runtime, {
+    spaceId: "spc_file_tags",
+    versionId: "ver_file_tags_2",
+    files: { "index.html": "<h1>Two</h1>\n" },
+    serving: serving(PART),
+    activate: { route_name: "production", ...route("ver_file_tags_2") },
+  });
+  const sdk = async (on: string) => (await get(runtime, on, "/__spacefast/sdk.js")).text();
+
+  for (const on of [host, v2Host]) {
+    const body = await sdk(on);
+    expect(body).toContain(PART);
+    expect(body.indexOf(PART)).toBeLessThan(body.indexOf(TAG_BODY));
+  }
+  const older = await sdk(v1Host);
+  expect(older).toContain(TAG_BODY);
+  expect(older).not.toContain("fileEntries");
 });

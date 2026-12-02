@@ -482,7 +482,7 @@ function _stattic_runtime_rebuild_route_index(string $privateRoot): void
 {
     _stattic_runtime_with_route_index_lock($privateRoot, static function () use ($privateRoot): void {
         foreach (_stattic_runtime_space_roots_strict($privateRoot) as $spaceRoot) {
-            _stattic_runtime_sync_space_overlay($privateRoot, basename((string) $spaceRoot));
+            _stattic_runtime_repair_space_overlay($privateRoot, basename((string) $spaceRoot));
         }
         _stattic_runtime_publish_route_index($privateRoot);
     });
@@ -500,7 +500,8 @@ function _stattic_runtime_update_route_index(string $privateRoot, string $spaceI
     });
     // A version's preview database and media go with its last hostname.
     require_once __DIR__ . '/../shared/spacepress-preview.php';
-    _stattic_spacepress_preview_prune($privateRoot, $spaceId);
+    $overlay = _stattic_runtime_current_space_overlay($privateRoot, $spaceId);
+    _stattic_spacepress_preview_prune($privateRoot, $spaceId, $overlay['versions'] ?? []);
 }
 
 // Callers hold the index lock.
@@ -510,7 +511,7 @@ function _stattic_runtime_publish_route_index(string $privateRoot, ?callable $be
     foreach (_stattic_runtime_space_roots_strict($privateRoot) as $spaceRoot) {
         $contributions[] = _stattic_runtime_space_index_contribution($privateRoot, basename((string) $spaceRoot));
     }
-    $index = _stattic_runtime_index_from_contributions($contributions);
+    $index = _stattic_runtime_index_from_contributions($privateRoot, $contributions);
     $split = _stattic_runtime_split_route_index($index['hostnames'], $index['host_routes']);
     _stattic_runtime_write_route_index($privateRoot, $split['shards'], $split['wildcards'], $beforePublish);
 }
@@ -556,12 +557,12 @@ function _stattic_runtime_space_index_contribution(string $privateRoot, string $
     $routesConfig = _stattic_runtime_space_routing_doc($spaceRoot, 'intent', $spaceId);
     if ($routesConfig !== null) {
         // Safe to memoize: nothing writes pointers while a contribution is built.
-        $pointerCache = [];
+        $routing = [];
         foreach ($routesConfig['routes'] as $route) {
             if (!is_array($route)) {
                 continue;
             }
-            $compiled = _stattic_runtime_compile_route($privateRoot, $spaceId, $route, $pointerCache);
+            $compiled = _stattic_runtime_compile_route($privateRoot, $spaceId, $route, $routing);
             if (!is_array($compiled)) {
                 continue;
             }
@@ -607,7 +608,7 @@ function _stattic_runtime_contribution_hostnames(array $contribution): array
 // The hostnames and per-host routes the index serves, in directory order. A
 // tombstone replaces its Space's own live claim on that hostname: a takedown is
 // authoritative at once.
-function _stattic_runtime_index_from_contributions(array $contributions): array
+function _stattic_runtime_index_from_contributions(string $privateRoot, array $contributions): array
 {
     $hostnames = [];
     $hostRoutes = [];
@@ -644,13 +645,25 @@ function _stattic_runtime_index_from_contributions(array $contributions): array
     // needs a hostnames entry: the serve path resolves the Space from there, and
     // with it the overlay that answers access. Without the entry it treats the
     // host as undeployed.
+    $routingBySpace = [];
     foreach ($hostRoutes as $hostname => $routes) {
         if (isset($hostnames[$hostname])) {
             continue;
         }
         foreach ($routes as $route) {
             if (is_array($route) && is_string($route['space_id'] ?? null) && $route['space_id'] !== '') {
-                $hostnames[$hostname] = ['space_id' => $route['space_id']];
+                $spaceId = $route['space_id'];
+                $routingBySpace[$spaceId] ??= [];
+                $hostnames[$hostname] = ['space_id' => $spaceId];
+                $liveVersion = _stattic_runtime_published_route_version($privateRoot, $spaceId, 'live', $routingBySpace[$spaceId]);
+                if ($liveVersion !== null && _stattic_runtime_admitted_binding_version(
+                    $privateRoot, $spaceId, ['hostname' => $hostname],
+                    ['version_id' => $liveVersion, 'route_name' => 'live'], $routingBySpace[$spaceId], true
+                ) === null) {
+                    // Keep the host-level actions. An empty route name prevents
+                    // their new hostname from implicitly following `live`.
+                    $hostnames[$hostname]['route_name'] = '';
+                }
                 break;
             }
         }
@@ -706,7 +719,7 @@ function _stattic_runtime_noindex_robots_route(): array
     ];
 }
 
-function _stattic_runtime_compile_route(string $privateRoot, string $spaceId, array $route, array &$pointerCache = []): ?array
+function _stattic_runtime_compile_route(string $privateRoot, string $spaceId, array $route, array &$routing = []): ?array
 {
     $hostname = is_string($route['hostname'] ?? null) ? $route['hostname'] : '';
     $target = is_array($route['target'] ?? null) ? $route['target'] : [];
@@ -764,9 +777,14 @@ function _stattic_runtime_compile_route(string $privateRoot, string $spaceId, ar
             ],
         ];
     }
-    $resolved = _stattic_runtime_resolve_route_target($privateRoot, $spaceId, $target, $pointerCache);
-    $versionId = is_array($resolved) && is_string($resolved['version_id'] ?? null) ? $resolved['version_id'] : null;
-    if ($versionId === null) {
+    $resolved = _stattic_runtime_resolve_route_target($privateRoot, $spaceId, $target, $routing);
+    if ($resolved === null) {
+        return null;
+    }
+    $versionId = _stattic_runtime_admitted_binding_version($privateRoot, $spaceId, $route, $resolved, $routing, true);
+    if ($versionId === null || !($routing['has_root'][$versionId] ??= is_file(
+        _stattic_version_root($privateRoot, $spaceId, $versionId) . '/' . STATTIC_RUNTIME_VERSION_ROOT_POINTER_FILE
+    ))) {
         return null;
     }
     $entry = [
@@ -810,7 +828,7 @@ function _stattic_runtime_stored_entitlements(string $privateRoot, string $space
     return ['externalProxy' => !empty($stored['entitlements']['externalProxy'])];
 }
 
-function _stattic_runtime_resolve_route_target(string $privateRoot, string $spaceId, array $target, array &$pointerCache = []): ?array
+function _stattic_runtime_resolve_route_target(string $privateRoot, string $spaceId, array $target, array &$routing): ?array
 {
     if ($spaceId === '') {
         return null;
@@ -820,52 +838,96 @@ function _stattic_runtime_resolve_route_target(string $privateRoot, string $spac
         if (!is_string($target['version_id'] ?? null)) {
             return null;
         }
-        $versionId = _stattic_runtime_id($target['version_id'], 'version_id');
-        $cacheKey = $spaceId . '|version:' . $versionId;
-        if (array_key_exists($cacheKey, $pointerCache)) {
-            return $pointerCache[$cacheKey];
-        }
-        // The v4 version root pointer is what proves a version can serve; the
-        // v3 serving.php artifact no longer exists.
-        $rootPointer = _stattic_version_root($privateRoot, $spaceId, $versionId)
-            . '/' . STATTIC_RUNTIME_VERSION_ROOT_POINTER_FILE;
-        if (!is_file($rootPointer)) {
-            $pointerCache[$cacheKey] = null;
-            return null;
-        }
-        // Immutable hosts pin content bytes, not access. Access follows the
-        // Space's current production projection through the overlay, so route
-        // compilation only has to prove that this version can serve.
-        $pointerCache[$cacheKey] = [
-            'version_id' => $versionId,
-        ];
-        return $pointerCache[$cacheKey];
+        return ['version_id' => _stattic_runtime_id($target['version_id'], 'version_id')];
     }
     if ($type === 'route') {
         $routeName = is_string($target['route_name'] ?? null) ? _stattic_runtime_id($target['route_name'], 'route_name') : 'production';
-        $cacheKey = $spaceId . '|route:' . $routeName;
-        if (array_key_exists($cacheKey, $pointerCache)) {
-            return $pointerCache[$cacheKey];
+        if (!array_key_exists($routeName, $routing['targets'] ?? [])) {
+            $pointer = _stattic_runtime_read_json_strict(_stattic_route_pointer_path($privateRoot, $spaceId, $routeName));
+            $routing['targets'][$routeName] = is_string($pointer['version_id'] ?? null)
+                ? ['version_id' => $pointer['version_id'], 'route_name' => $routeName]
+                : null;
         }
-        $pointer = _stattic_runtime_read_json_strict(_stattic_route_pointer_path($privateRoot, $spaceId, $routeName));
-        if (!is_array($pointer) || !is_string($pointer['version_id'] ?? null)) {
-            $pointerCache[$cacheKey] = null;
-            return null;
-        }
-        $versionId = $pointer['version_id'];
-        $rootPointer = _stattic_version_root($privateRoot, $spaceId, $versionId)
-            . '/' . STATTIC_RUNTIME_VERSION_ROOT_POINTER_FILE;
-        if (!is_file($rootPointer)) {
-            $pointerCache[$cacheKey] = null;
-            return null;
-        }
-        $pointerCache[$cacheKey] = [
-            'version_id' => $versionId,
-            'route_name' => $routeName,
-        ];
-        return $pointerCache[$cacheKey];
+        return $routing['targets'][$routeName];
     }
     return null;
+}
+
+function _stattic_runtime_cached_version_admission(string $privateRoot, string $spaceId, string $versionId, array &$routing): string
+{
+    return $routing['admission'][$versionId] ??= _stattic_runtime_version_admission_state(_stattic_version_root($privateRoot, $spaceId, $versionId));
+}
+
+function _stattic_runtime_published_route_version(string $privateRoot, string $spaceId, string $routeName, array &$routing): ?string
+{
+    $routing['published_versions'] ??= _stattic_runtime_current_space_overlay($privateRoot, $spaceId)['versions'] ?? [];
+    $version = $routing['published_versions'][$routeName] ?? null;
+    return is_string($version) ? $version : null;
+}
+
+// A held route can keep its published bindings. Both the hostname index and
+// (for route-following hosts) the overlay must already name that binding.
+function _stattic_runtime_admitted_binding_version(string $privateRoot, string $spaceId, array $route, array $resolved, array &$routing, bool $publishing = false): ?string
+{
+    $desiredVersion = $resolved['version_id'];
+    $desiredState = _stattic_runtime_cached_version_admission($privateRoot, $spaceId, $desiredVersion, $routing);
+    $held = in_array($desiredState, ['pending', 'dispatch_unknown'], true);
+    $routeName = $resolved['route_name'] ?? null;
+    $location = _stattic_runtime_route_path_prefix($route);
+    $version = $desiredVersion;
+    if ($routeName !== null && ($held || ($publishing && $location === '/'))) {
+        $version = _stattic_runtime_published_route_version($privateRoot, $spaceId, $routeName, $routing);
+        if ($version === null) {
+            return null;
+        }
+    }
+    $state = _stattic_runtime_cached_version_admission($privateRoot, $spaceId, $version, $routing);
+    if (!$publishing && $state === 'pending') {
+        return null;
+    }
+    if (!$held && !in_array($state, ['pending', 'dispatch_unknown'], true)) {
+        return $version;
+    }
+    return _stattic_runtime_index_has_binding($privateRoot, $spaceId, $route, $routeName, $version, $routing) ? $version : null;
+}
+
+function _stattic_runtime_index_has_binding(string $privateRoot, string $spaceId, array $route, ?string $routeName, string $versionId, array &$routing): bool
+{
+    if (!array_key_exists('index', $routing)) {
+        $routing['index'] = _stattic_runtime_read_route_pointer($privateRoot);
+        if ($routing['index'] === false) {
+            throw new RuntimeException('Runtime route index is unavailable.');
+        }
+    }
+    $pointer = $routing['index'];
+    $hostname = $route['hostname'];
+    $name = str_contains($hostname, '*')
+        ? ($pointer['wildcards'] ?? null)
+        : ($pointer['shards'][_stattic_runtime_route_host_shard($hostname)] ?? null);
+    $shard = is_string($name) ? _stattic_v4_include_artifact($privateRoot . '/routes/' . $name) : null;
+    if ($shard === false) {
+        throw new RuntimeException('Runtime route shard is unavailable.');
+    }
+    $entry = $shard['hostnames'][$hostname] ?? null;
+    if (($entry['space_id'] ?? null) !== $spaceId || isset($entry['route_action'])) {
+        return false;
+    }
+    $location = _stattic_runtime_route_path_prefix($route);
+    if ($location === '/') {
+        return $routeName === null
+            ? ($entry['version_id'] ?? null) === $versionId
+            : ($entry['route_name'] ?? 'live') === $routeName && !isset($entry['version_id']);
+    }
+    $targetPrefix = ($route['mount'] ?? null) === 'preserve_path' ? $location : '/';
+    foreach ($shard['host_routes'][$hostname] ?? [] as $mounted) {
+        $action = $mounted['route_action'] ?? [];
+        if (($mounted['space_id'] ?? null) === $spaceId && ($mounted['location'] ?? null) === $location
+            && ($action['action'] ?? null) === 'serve' && ($action['version_id'] ?? null) === $versionId
+            && ($action['target_prefix'] ?? null) === $targetPrefix) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function _stattic_runtime_set_tombstone_host_entry(array &$hostnames, string $hostname, string $spaceId, ?string $reason = null, ?string $category = null): void
@@ -1310,6 +1372,28 @@ function _stattic_runtime_space_config_access_tuple(array $config): array
     ];
 }
 
+// Explicit repair may reconstruct missing bytes when the existing pointer
+// identifies their exact content. A source edit cannot authorize a new pointer.
+function _stattic_runtime_repair_space_overlay(string $privateRoot, string $spaceId): void
+{
+    $spaceRoot = _stattic_space_root($privateRoot, $spaceId);
+    $pointer = _sf_pointer_read('space:' . $spaceId, $spaceRoot . '/space.json')['value'];
+    $name = $pointer['overlay'] ?? null;
+    if (!_stattic_v4_schema_valid($pointer['schema'] ?? null) || !is_string($name)
+        || preg_match('~^overlays/overlay-[0-9a-f]{16}\.php$~D', $name) !== 1
+        || is_file($spaceRoot . '/' . $name) || !_sf_path_verifiably_absent($spaceRoot . '/' . $name)) {
+        _stattic_runtime_sync_space_overlay($privateRoot, $spaceId);
+        return;
+    }
+
+    $overlay = _stattic_runtime_project_space_overlay($privateRoot, $spaceId, null, true);
+    $source = _sf_php_artifact_source(['schema' => STATTIC_RUNTIME_ARTIFACT_SCHEMA] + $overlay);
+    if ('overlays/' . _sf_php_artifact_name('overlay', $source) !== $name) {
+        throw new StatticRuntimePrivateStorageUnavailable('The published Space overlay cannot be reconstructed.');
+    }
+    _sf_php_artifact_write($spaceRoot . '/overlays', 'overlay', $source);
+}
+
 // Everything access-shaped about a Space, in one artifact the serve path
 // includes after the host shard. Rebuilt from the Space's own state, so every
 // mutation that already calls _stattic_runtime_update_route_index refreshes it
@@ -1321,8 +1405,18 @@ function _stattic_runtime_sync_space_overlay(string $privateRoot, string $spaceI
         return;
     }
 
+    $previousOverlay = _stattic_runtime_current_space_overlay($privateRoot, $spaceId);
+    $overlay = _stattic_runtime_project_space_overlay($privateRoot, $spaceId, $previousOverlay);
+    _stattic_runtime_write_space_overlay($privateRoot, $spaceId, $overlay, $beforePublish);
+}
+
+function _stattic_runtime_project_space_overlay(string $privateRoot, string $spaceId, ?array $previousOverlay, bool $reconstructPublished = false): array
+{
+    $spaceRoot = _stattic_space_root($privateRoot, $spaceId);
     $versions = [];
     $production = null;
+    $productionHeld = false;
+    $routing = [];
     foreach (_stattic_runtime_directory_entries_strict($spaceRoot . '/routes') as $pointerPath) {
         if (!str_ends_with($pointerPath, '.json')) {
             continue;
@@ -1335,17 +1429,47 @@ function _stattic_runtime_sync_space_overlay(string $privateRoot, string $spaceI
         ) {
             throw new RuntimeException('runtime route pointer is invalid: ' . $pointerPath);
         }
-        $versions[$pointer['route_name']] = $pointer['version_id'];
-        if ($pointer['route_name'] === 'production') {
+        $routeName = $pointer['route_name'];
+        $versionId = $pointer['version_id'];
+        $publishedVersion = $previousOverlay['versions'][$routeName] ?? null;
+        if (!$reconstructPublished && $versionId !== $publishedVersion && in_array(
+            _stattic_runtime_cached_version_admission($privateRoot, $spaceId, $versionId, $routing),
+            ['pending', 'dispatch_unknown'],
+            true
+        )) {
+            // Changing the overlay changes what existing hosts serve, even if
+            // the index never moves. A source pointer can survive a failed PUT.
+            if (is_string($publishedVersion)) {
+                $versions[$routeName] = $publishedVersion;
+            }
+            $productionHeld = $productionHeld || $routeName === 'production';
+            continue;
+        }
+        $versions[$routeName] = $versionId;
+        if ($routeName === 'production') {
             $production = $pointer;
         }
     }
     // `live` is the name the shard uses when a host follows the Space's current
     // version without naming a route.
-    if (isset($versions['production'])) {
-        $versions['live'] ??= $versions['production'];
+    if (!isset($versions['live']) && isset($versions['production'])) {
+        $productionVersion = $versions['production'];
+        if ($reconstructPublished || ($previousOverlay['versions']['live'] ?? null) === $productionVersion || !in_array(
+            _stattic_runtime_cached_version_admission($privateRoot, $spaceId, $productionVersion, $routing),
+            ['pending', 'dispatch_unknown'],
+            true
+        )) {
+            $versions['live'] = $productionVersion;
+        }
     }
     ksort($versions);
+
+    if ($productionHeld && is_string($previousOverlay['versions']['production'] ?? null)) {
+        // The unpublished production pointer also carries the candidate's
+        // access config. Keep the incumbent's projection until it can switch.
+        $previousOverlay['versions'] = $versions;
+        return $previousOverlay;
+    }
 
     // Before its first promotion a Space has no production pointer, yet its
     // version and branch hosts already serve and need the same issuer, keys
@@ -1391,7 +1515,6 @@ function _stattic_runtime_sync_space_overlay(string $privateRoot, string $spaceI
     // When the Space stopped being public: a browser that read it before keeps
     // its public copies (HTTP cache, storage, a service worker) until told.
     // For a while after, the gate tells it (`Clear-Site-Data`, access-rules.php).
-    $previousOverlay = _stattic_runtime_current_space_overlay($privateRoot, $spaceId);
     $privateSince = null;
     if (!$publicNow) {
         $wasPublic = is_array($previousOverlay) && ($previousOverlay['public'] ?? null) === true;
@@ -1401,7 +1524,7 @@ function _stattic_runtime_sync_space_overlay(string $privateRoot, string $spaceI
                 ? $previousOverlay['private_since']
                 : null);
     }
-    _stattic_runtime_write_space_overlay($privateRoot, $spaceId, [
+    return [
         'public' => $publicNow,
         'private_since' => $privateSince,
         'users' => $config['users'] ?? null,
@@ -1459,21 +1582,10 @@ function _stattic_runtime_sync_space_overlay(string $privateRoot, string $spaceI
         'brand' => is_array($config['brand'] ?? null) ? $config['brand'] : null,
         // Read at serve time so a `planGated` proxy rule follows the current
         // plan, not what publish baked.
-        'entitlements' => _stattic_runtime_stored_entitlements($privateRoot, $spaceId),
-    ], $beforePublish);
-}
-
-/** The overlay space.json names now, or null when there is none to read. */
-function _stattic_runtime_current_space_overlay(string $privateRoot, string $spaceId): ?array
-{
-    $spaceRoot = _stattic_space_root($privateRoot, $spaceId);
-    $current = _stattic_runtime_read_json_strict($spaceRoot . '/space.json');
-    $name = is_array($current) && is_string($current['overlay'] ?? null) ? $current['overlay'] : null;
-    if ($name === null || !is_file($spaceRoot . '/' . $name)) {
-        return null;
-    }
-    $loaded = include $spaceRoot . '/' . $name;
-    return is_array($loaded) ? $loaded : null;
+        'entitlements' => $productionHeld
+            ? ($previousOverlay['entitlements'] ?? ['externalProxy' => false])
+            : _stattic_runtime_stored_entitlements($privateRoot, $spaceId),
+    ];
 }
 
 // The §4 swap protocol: write the content-addressed overlay -> include it back

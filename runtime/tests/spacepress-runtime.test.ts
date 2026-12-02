@@ -9,16 +9,25 @@
 //    visitor auth cookies or establishing the Space service principal.
 // 5. Side-by-side serving precedence: static assets -> SpacePress -> CF Workers -> SPA/404.
 // 6. Hard-deleted PHP Functions returning inline `410 php_functions_retired`.
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { z } from "zod";
 
-import type { RouteInjectionPlan } from "../../packages/common/src/contracts/injection.ts";
 import { runtimeLogEntrySchema } from "../../packages/common/src/contracts/partner.ts";
 import {
   deploy,
@@ -36,6 +45,7 @@ import {
   startRuntime,
   visitorIssuer,
 } from "./harness.ts";
+import type { RouteInjectionPlan } from "./route-injection-plan.ts";
 
 const STATIC_HOST = "static-clean.test";
 const STATIC_SPACE = "spc_static_clean";
@@ -1694,19 +1704,54 @@ test("health checks the mounted preview pin without seeding or writing it", asyn
 
   await check("serving");
   expect(existsSync(preview)).toBe(false);
-  mkdirSync(preview, { recursive: true });
-  writeFileSync(path.join(preview, "ready.json"), JSON.stringify({ build: BUILD_HASH }));
-  await check("serving");
-  expect(existsSync(pinnedManifest)).toBe(false);
-  expect(existsSync(path.join(preview, ".seed.lock"))).toBe(false);
+  const currentBuild = "b".repeat(64);
+  writeFileSync(
+    currentManifest,
+    JSON.stringify({ ...manifest, build: currentBuild, hostContract: 3 }),
+  );
+  await check("unavailable");
+  expect(existsSync(preview)).toBe(false);
 
-  writeFileSync(pinnedManifest, JSON.stringify({ ...manifest, hostContract: "1" }));
-  await check("unavailable");
+  for (const entry of ["ready", "runtime", "app", "build"]) {
+    mkdirSync(path.join(preview, "store", entry), { recursive: true });
+  }
+  const database = new Database(path.join(preview, "database.sqlite"));
+  database.run("CREATE TABLE saved (name TEXT)");
+  database.run("INSERT INTO saved VALUES ('preview row')");
+  database.close();
+  writeFileSync(path.join(preview, "scope"), "c".repeat(32));
+  writeFileSync(
+    path.join(preview, "state.json"),
+    JSON.stringify({ phase: "ready", build: BUILD_HASH }),
+  );
+  // The ready marker is absent. Serving will reconstruct it from the state
+  // and the pin, so health must inspect that exact build.
+  const snapshot = () =>
+    readdirSync(preview, { recursive: true })
+      .toSorted()
+      .map((entry) => {
+        const file = path.join(preview, entry.toString());
+        const stats = statSync(file);
+        return { entry, mtime: stats.mtimeMs, bytes: stats.isFile() ? readFileSync(file) : null };
+      });
+  const checkUnchanged = async (state: "serving" | "unavailable") => {
+    const before = snapshot();
+    await check(state);
+    expect(snapshot()).toEqual(before);
+  };
+
   writeFileSync(pinnedManifest, JSON.stringify({ ...manifest, hostContract: 2 }));
-  writeFileSync(currentManifest, JSON.stringify({ ...manifest, hostContract: 3 }));
-  await check("serving");
+  await checkUnchanged("serving");
+  writeFileSync(pinnedManifest, JSON.stringify({ ...manifest, hostContract: 3 }));
+  writeFileSync(
+    currentManifest,
+    JSON.stringify({ ...manifest, build: currentBuild, hostContract: 2 }),
+  );
+  await checkUnchanged("unavailable");
+
+  writeFileSync(path.join(preview, "ready.json"), JSON.stringify({ build: BUILD_HASH }));
+  writeFileSync(pinnedManifest, JSON.stringify({ ...manifest, hostContract: "1" }));
+  await checkUnchanged("unavailable");
   writeFileSync(pinnedManifest, "{");
-  await check("unavailable");
-  expect(existsSync(path.join(preview, "database.sqlite"))).toBe(false);
-  expect(existsSync(path.join(preview, ".seed.lock"))).toBe(false);
+  await checkUnchanged("unavailable");
 });

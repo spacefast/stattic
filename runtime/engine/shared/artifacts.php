@@ -99,6 +99,81 @@ function _stattic_functions_config_read(string $versionRoot): array
     return $cache[$path] = ['kind' => 'present', 'value' => $decoded];
 }
 
+/** @return array|false|null A finalize record, an unreadable record, or a released build without one. */
+function _stattic_read_post_finalize_progress(string $versionRoot): array|false|null
+{
+    $read = _sf_pointer_read('post-finalize', $versionRoot . '/post-finalize.json');
+    if ($read['kind'] === 'absent') return null;
+    $progress = $read['value'];
+    if (!is_array($progress) || !_stattic_is_sha256_hex($progress['input_sha256'] ?? null)
+        || !in_array($progress['state'] ?? null, ['pending', 'complete'], true)
+        || ($progress['state'] === 'pending' && (!is_array($progress['body'] ?? null)
+            || (array_key_exists('initialize_production', $progress) && !is_bool($progress['initialize_production']))))) {
+        return false;
+    }
+    return $progress;
+}
+
+function _stattic_runtime_finalize_route_inventory(?array $metadata): ?array
+{
+    $inventory = $metadata['routeInventory'] ?? null;
+    if (
+        !is_array($inventory)
+        || ($inventory['format'] ?? null) !== 'stattic.route-inventory.v1'
+        || !is_array($inventory['routes'] ?? null)
+        || !array_is_list($inventory['routes'])
+    ) {
+        return null;
+    }
+    return $inventory;
+}
+
+function _stattic_version_catalog_declares_functions(array $metadata): bool
+{
+    $routes = _stattic_runtime_finalize_route_inventory($metadata)['routes'] ?? [];
+    return array_any($routes, static fn ($route): bool => ($route['kind'] ?? null) === 'functions');
+}
+
+/** @return 'ready'|'missing'|'unavailable' */
+function _stattic_version_functions_routes_state(string $versionRoot): string
+{
+    if (is_file($versionRoot . '/functions/routes.php')) return 'ready';
+    $config = _stattic_functions_config_read($versionRoot);
+    if ($config['kind'] === 'absent') {
+        // A released writer can commit the route inventory before the config.
+        $metadata = _sf_pointer_read('version-metadata', $versionRoot . '/metadata.json');
+        if ($metadata['kind'] === 'unavailable') return 'unavailable';
+        return _stattic_version_catalog_declares_functions($metadata['value'] ?? []) ? 'missing' : 'ready';
+    }
+    if ($config['kind'] !== 'present') return 'unavailable';
+    $routes = $config['value']['artifact']['routes'] ?? [];
+    if (!is_array($routes)) return 'unavailable';
+    $declared = array_any(
+        $routes,
+        static fn ($route): bool => is_array($route) && _stattic_runtime_route_pattern_valid($route['path'] ?? null),
+    );
+    return $declared ? 'missing' : 'ready';
+}
+
+/** @return 'unrecorded'|'pending'|'complete' */
+function _stattic_version_finalize_state(string $versionRoot): string
+{
+    $progress = _stattic_read_post_finalize_progress($versionRoot);
+    if ($progress === null) return 'unrecorded';
+    return ($progress['state'] ?? null) === 'complete' ? 'complete' : 'pending';
+}
+
+/** @return 'unrecorded'|'pending'|'complete'|'dispatch_unknown' */
+function _stattic_runtime_version_admission_state(string $versionRoot): string
+{
+    $state = _stattic_version_finalize_state($versionRoot);
+    // Historical writers could commit this layout. An interrupted later
+    // writer could also leave it behind before writing the dispatch table.
+    return $state === 'unrecorded' && _stattic_version_functions_routes_state($versionRoot) !== 'ready'
+        ? 'dispatch_unknown'
+        : $state;
+}
+
 // A host with nothing published is a 404, not a fault: a 503 here pages the
 // fleet 5xx alert whenever a crawler finds an attached-but-unpublished domain.
 const STATTIC_UNDEPLOYED_STATUS = 404;
@@ -624,6 +699,19 @@ function _stattic_v4_read_overlay(string $privateRoot, string $spaceId, mixed $s
     return ['kind' => 'present', 'overlay' => $overlay];
 }
 
+/** Only a Space without a published pointer has no current overlay. */
+function _stattic_runtime_current_space_overlay(string $privateRoot, string $spaceId): ?array
+{
+    $space = _sf_pointer_read('space:' . $spaceId, _stattic_space_root($privateRoot, $spaceId) . '/space.json');
+    if ($space['kind'] === 'absent') return null;
+    $read = _stattic_v4_read_overlay($privateRoot, $spaceId, $space['value']);
+    if ($read['kind'] !== 'present' || !is_array($read['overlay']['versions'] ?? null)) {
+        require_once __DIR__ . '/storage.php';
+        throw new StatticRuntimePrivateStorageUnavailable('The published Space overlay could not be read.');
+    }
+    return $read['overlay'];
+}
+
 // false = the overlay artifact exists but could not be read. The caller must
 // answer unavailable, not denied: a failure is not an access decision.
 function _stattic_v4_overlay(string $privateRoot, string $spaceId, mixed $space): array|false|null
@@ -655,6 +743,7 @@ function _stattic_v4_overlay(string $privateRoot, string $spaceId, mixed $space)
  *        |array{kind: 'undeployed'}
  *        |array{kind: 'platform_action', host_entry: array, host_routes: array, space_id: string, action: array}
  *        |array{kind: 'denied', reason: 'overlay_missing'|'exposure_fence', host_entry: array, host_routes: array, space_id: string}
+ *        |array{kind: 'pending'}
  *        |array{kind: 'resolved', host_entry: array, host_routes: array, space_id: string, overlay: array, open: bool, version_id: ?string}
  */
 function _stattic_v4_resolve_host(string $privateRoot, string $requestHost, ?array $routes = null): array
@@ -722,6 +811,10 @@ function _stattic_v4_resolve_host(string $privateRoot, string $requestHost, ?arr
         ];
     }
 
+    $versionId = _stattic_v4_version_for_host($hostEntry, $overlay);
+    if ($versionId !== null && _stattic_version_finalize_state(_stattic_version_root($privateRoot, $spaceId, $versionId)) === 'pending') {
+        return ['kind' => 'pending'];
+    }
     return [
         'kind' => 'resolved',
         'host_entry' => $hostEntry,
@@ -729,7 +822,7 @@ function _stattic_v4_resolve_host(string $privateRoot, string $requestHost, ?arr
         'space_id' => $spaceId,
         'overlay' => $overlay,
         'open' => ($overlay['open'] ?? null) === true,
-        'version_id' => _stattic_v4_version_for_host($hostEntry, $overlay),
+        'version_id' => $versionId,
     ];
 }
 

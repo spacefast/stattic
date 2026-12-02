@@ -3,9 +3,11 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -37,11 +39,13 @@ import {
   RUNTIME_TEST_ROUTER,
   type PhpServer,
   sha256,
+  spacePointer,
   storagePath,
   type Runtime,
   startPhpServer,
   startRuntime,
   uploadSessionBlobs,
+  versionRoot,
   versionRootArtifact,
 } from "./harness.ts";
 
@@ -1147,6 +1151,297 @@ test("a single HTML file becomes the version's index", async () => {
   const own = await get(rt, "single.test", "/page.html");
   expect(own.status).toBe(308);
   expect(own.headers.get("location")).toBe("/");
+});
+
+test.each([
+  ["omitted", undefined],
+  ["empty", []],
+  ["nonempty", [{ method: "GET", path: "/api/hello" }]],
+] as const)(
+  "a released Functions version with %s route declarations keeps serving without a dispatch table",
+  async (kind, routes) => {
+    const spaceId = `spc_released_functions_${kind}`;
+    const versionId = "ver_released";
+    const live = `released-functions-${kind}.test`;
+    const preview = `released-functions-${kind}-v1.test`;
+    const intent = {
+      production_hostnames: [live],
+      version_hostnames: [{ hostname: preview, version_id: versionId }],
+    };
+    const activation = {
+      ...intent,
+      config: publicAccessConfig({}, "live_and_all_versions"),
+      config_digest: sha256(`release-functions-${kind}`),
+    };
+    await deploy(rt, {
+      spaceId,
+      versionId,
+      files: { "index.html": "Released home", "help.html": "Released help" },
+      functions: {
+        artifact: { mainModule: "index.js", compatibilityDate: "2026-07-01", routes },
+        host: { hostname: "worker.invalid", bundleUrl: "https://bundle.invalid/bundle.json" },
+      },
+      activate: {
+        ...activation,
+        route_name: "production",
+      },
+    });
+    const root = versionRoot(rt, spaceId, versionId);
+    const progressPath = path.join(root, "post-finalize.json");
+    const routesPath = path.join(root, "functions/routes.php");
+    const configPath = path.join(root, "functions/config.json");
+    const config = readFileSync(configPath, "utf8");
+    // The released writer kept the configuration without a finalize record or a
+    // compiled table. The existing hostnames already point to this version.
+    renameSync(progressPath, `${progressPath}.fixture`);
+    renameSync(routesPath, `${routesPath}.fixture`);
+
+    for (const host of [live, preview]) {
+      const served = await get(rt, host, "/help");
+      expect(served.status).toBe(200);
+      expect(await served.text()).toBe("Released help");
+      expect((await get(rt, host, "/api/hello")).status).toBe(404);
+      expect(await healthServing(rt, host, versionId)).toMatchObject({
+        state: "serving",
+        version_match: true,
+      });
+    }
+    await apiJson(
+      rt,
+      "PUT",
+      `${RUNTIME_HTTP_API_BASE}/spaces/${spaceId}/hostname-intent`,
+      "update_hostname_intent",
+      { space_id: spaceId },
+      intent,
+    );
+    const replay = await putRoute(rt, spaceId, "production", {
+      ...activation,
+      version_id: versionId,
+    });
+    expect(await replay.json()).toMatchObject({ unchanged: true });
+    if (kind === "nonempty") {
+      const alias = "released-functions-new-alias.test";
+      const pinnedAlias = "released-functions-new-preview.test";
+      for (const added of [
+        { production_hostnames: [live, alias] },
+        {
+          version_hostnames: [
+            ...intent.version_hostnames,
+            { hostname: pinnedAlias, version_id: versionId },
+          ],
+        },
+      ]) {
+        const refused = await api(
+          rt,
+          "PUT",
+          `${RUNTIME_HTTP_API_BASE}/spaces/${spaceId}/hostname-intent`,
+          "update_hostname_intent",
+          { space_id: spaceId },
+          { ...intent, ...added },
+        );
+        expect(refused.status).toBe(503);
+        expect(await errorCode(refused)).toBe("private_storage_unavailable");
+      }
+      chmodSync(configPath, 0);
+      try {
+        const unavailable = await api(
+          rt,
+          "PUT",
+          `${RUNTIME_HTTP_API_BASE}/spaces/${spaceId}/hostname-intent`,
+          "update_hostname_intent",
+          { space_id: spaceId },
+          { ...intent, production_hostnames: [live, alias] },
+        );
+        expect(unavailable.status).toBe(503);
+        expect(await errorCode(unavailable)).toBe("private_storage_unavailable");
+      } finally {
+        chmodSync(configPath, 0o600);
+      }
+      for (const host of [alias, pinnedAlias]) {
+        expect((await get(rt, host, "/help")).status).toBe(404);
+      }
+      const proxy = "released-functions-proxy.test";
+      await apiJson(
+        rt,
+        "PUT",
+        `${RUNTIME_HTTP_API_BASE}/spaces/${spaceId}/hostname-intent`,
+        "update_hostname_intent",
+        { space_id: spaceId },
+        {
+          ...intent,
+          proxy_host_routes: [
+            { hostname: proxy, path_prefix: "/proxy", upstream: "https://example.org" },
+          ],
+        },
+      );
+      // A proxy-only host must not acquire the live version outside its mount.
+      expect((await get(rt, proxy, "/help")).status).toBe(503);
+      expect(await healthServing(rt, proxy, versionId)).toMatchObject({
+        state: "pending",
+        version_match: false,
+      });
+    }
+    expect(await (await get(rt, preview, "/help")).text()).toBe("Released help");
+    expect(readFileSync(configPath, "utf8")).toBe(config);
+    expect(existsSync(progressPath)).toBe(false);
+    expect(existsSync(routesPath)).toBe(false);
+  },
+);
+
+test("a routing rebuild keeps the published version after an interrupted activation", async () => {
+  const spaceId = "spc_interrupted_activation";
+  const live = "interrupted-activation.test";
+  const alias = "interrupted-activation-new.test";
+  const intent = { production_hostnames: [live] };
+  const config = publicAccessConfig({}, "live_and_all_versions");
+  const oldVersion = "ver_serving";
+  const newVersion = "ver_held";
+  await deploy(rt, {
+    spaceId,
+    versionId: oldVersion,
+    files: { "index.html": "Stable home", "help.html": "Stable help" },
+    activate: { ...intent, route_name: "production", config },
+  });
+  await deploy(rt, {
+    spaceId,
+    versionId: newVersion,
+    files: { "index.html": "Candidate home", "help.html": "Candidate help" },
+    functions: {
+      artifact: {
+        mainModule: "index.js",
+        compatibilityDate: "2026-07-01",
+        routes: [{ method: "GET", path: "/api/hello" }],
+      },
+      host: { hostname: "worker.invalid", bundleUrl: "https://bundle.invalid/bundle.json" },
+    },
+  });
+
+  const overlays = storagePath(rt, "spaces", spaceId, "overlays");
+  chmodSync(overlays, 0o500);
+  try {
+    await putRoute(rt, spaceId, "production", { version_id: newVersion, config }, 500);
+  } finally {
+    chmodSync(overlays, 0o700);
+  }
+  // The released native catalog committed before either Functions file.
+  const candidate = versionRoot(rt, spaceId, newVersion);
+  for (const artifact of ["post-finalize.json", "functions/config.json", "functions/routes.php"]) {
+    renameSync(path.join(candidate, artifact), path.join(candidate, `${artifact}.fixture`));
+  }
+  // A version that was previously on a branch can still have edited preview data.
+  const preview = storagePath(rt, "spaces", spaceId, "previews", oldVersion);
+  const media = path.join(preview, "content-media", "upload.txt");
+  mkdirSync(path.dirname(media), { recursive: true });
+  writeFileSync(media, "Existing preview upload");
+
+  const stable = async () => {
+    const response = await get(rt, live, "/help");
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("Stable help");
+    expect(await healthServing(rt, live, oldVersion)).toMatchObject({
+      state: "serving",
+      version_match: true,
+    });
+    expect(await healthServing(rt, live, newVersion)).toMatchObject({ version_match: false });
+    expect((await get(rt, alias, "/help")).status).toBe(404);
+    expect(readFileSync(media, "utf8")).toBe("Existing preview upload");
+  };
+  await stable();
+  const refused = await putRoute(
+    rt,
+    spaceId,
+    "production",
+    { version_id: newVersion, config },
+    503,
+  );
+  expect(await errorCode(refused)).toBe("private_storage_unavailable");
+
+  const spacePath = `${RUNTIME_HTTP_API_BASE}/spaces/${spaceId}`;
+  const published = spacePointer(rt, spaceId);
+  if (!published) throw new Error("Expected a published Space pointer");
+  const overlay = storagePath(rt, "spaces", spaceId, published.overlay);
+  renameSync(overlay, overlay + ".held");
+  try {
+    const unavailable = await api(
+      rt,
+      "PUT",
+      `${spacePath}/config`,
+      "update_space_config",
+      { space_id: spaceId },
+      { config },
+    );
+    expect(unavailable.status).toBe(503);
+    expect(await errorCode(unavailable)).toBe("private_storage_unavailable");
+    const repair = await api(rt, "POST", `${spacePath}/repair`, "repair_space", {
+      space_id: spaceId,
+    });
+    expect(repair.status).toBe(503);
+    expect(await errorCode(repair)).toBe("private_storage_unavailable");
+    expect(existsSync(overlay)).toBe(false);
+    expect(spacePointer(rt, spaceId)).toEqual(published);
+  } finally {
+    renameSync(overlay + ".held", overlay);
+  }
+  await stable();
+  const refusedAlias = await api(
+    rt,
+    "PUT",
+    `${spacePath}/hostname-intent`,
+    "update_hostname_intent",
+    { space_id: spaceId },
+    { production_hostnames: [live, alias] },
+  );
+  expect(refusedAlias.status).toBe(503);
+  expect(await errorCode(refusedAlias)).toBe("private_storage_unavailable");
+  // A prior writer can also leave the alias in source intent before it is published.
+  const intentPath = storagePath(rt, "spaces", spaceId, "hostname-intent.json");
+  const storedIntent = z
+    .looseObject({ routes: z.tuple([z.looseObject({ hostname: z.literal(live) })]) })
+    .parse(JSON.parse(readFileSync(intentPath, "utf8")));
+  writeFileSync(
+    intentPath,
+    JSON.stringify({
+      ...storedIntent,
+      routes: [...storedIntent.routes, { ...storedIntent.routes[0], hostname: alias }],
+    }),
+  );
+  await apiJson(
+    rt,
+    "PUT",
+    `${spacePath}/config`,
+    "update_space_config",
+    { space_id: spaceId },
+    { config },
+  );
+  await stable();
+  await apiJson(
+    rt,
+    "PUT",
+    `${spacePath}/hostname-intent`,
+    "update_hostname_intent",
+    { space_id: spaceId },
+    intent,
+  );
+  await stable();
+
+  const configPath = path.join(candidate, "functions/config.json");
+  const incomplete = await finalize(rt, spaceId, newVersion, {});
+  expect(incomplete.status).toBe(503);
+  expect(await errorCode(incomplete)).toBe("private_storage_unavailable");
+  renameSync(`${configPath}.fixture`, configPath);
+  expect((await finalize(rt, spaceId, newVersion, {})).status).toBe(200);
+  await putRoute(rt, spaceId, "production", {
+    version_id: newVersion,
+    config,
+    production_hostnames: [live, alias],
+  });
+  for (const host of [live, alias]) {
+    expect(await (await get(rt, host, "/help")).text()).toBe("Candidate help");
+    expect(await healthServing(rt, host, newVersion)).toMatchObject({
+      state: "serving",
+      version_match: true,
+    });
+  }
 });
 
 test("a Functions version dispatches its compiled routes; everything else routes normally", async () => {

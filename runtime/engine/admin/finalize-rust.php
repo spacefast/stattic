@@ -169,6 +169,14 @@ function _stattic_runtime_finalize_with_rust(
     // The control plane owns generation and migration intent; the engine owns
     // baseline selection. Upload-session metadata is never authority.
     require_once __DIR__ . '/../shared/spacepress.php';
+    // A pre-existing compile from an older engine needs its original request
+    // hash for native replay. A fresh version records the work PHP still owes.
+    unset($body['record_post_finalize'], $body['post_finalize_initialize_production']);
+    if (!is_dir($versionRoot) && !is_dir(dirname($versionRoot) . '/.' . $versionId . '.rust-previous')) {
+        $body['record_post_finalize'] = true;
+        $body['post_finalize_initialize_production'] = is_array($body['activate'] ?? null)
+            && _stattic_runtime_activation_route_name($body['activate']) === 'production';
+    }
     $body['zero_v2_previous'] = _stattic_spacepress_current_version($canonicalPrivateRoot, $spaceId);
     $input = [
         'format' => 'stattic.runtime.finalize.input.v2',
@@ -280,7 +288,7 @@ function _stattic_runtime_finalize_with_rust(
             // The state of a version this publish reuses, not of the request.
             'runtime_file_catalog_invalid',
         ];
-        $status = in_array($rustCode, $conflictCodes, true) ? 409 : 422;
+        $status = $rustCode === 'private_storage_unavailable' ? 503 : (in_array($rustCode, $conflictCodes, true) ? 409 : 422);
         $releaseOnRejectCodes = [
             'secret_detected',
             'sensitive_file_not_supported',

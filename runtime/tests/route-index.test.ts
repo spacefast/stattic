@@ -13,6 +13,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   unlinkSync,
   utimesSync,
@@ -358,7 +359,7 @@ test("an overlay sync aborts instead of publishing versions derived from an unre
   }
 });
 
-test("a full route-index rebuild refuses an unavailable spaces directory", async () => {
+test("a full route-index rebuild restores a missing published overlay and refuses an unreadable spaces directory", async () => {
   const rt = await startRuntime();
   const spaceId = "spc_idx_rebuild_read";
   const host = "rebuild-read.test";
@@ -370,18 +371,25 @@ test("a full route-index rebuild refuses an unavailable spaces directory", async
       activate: productionActivation(host),
     });
     const pointerBefore = readPointer(rt);
+    const published = spacePointer(rt, spaceId);
+    if (!published) throw new Error("Expected a published Space pointer");
+    const artifact = storagePath(rt, "spaces", spaceId, published.overlay);
+    const bytes = readFileSync(artifact);
+    renameSync(artifact, artifact + ".original");
+    const repair = () =>
+      api(rt, "POST", `/__spacefast/api.php/spaces/${spaceId}/repair`, "repair_space", {
+        space_id: spaceId,
+      });
+    expect((await repair()).status).toBe(200);
+    expect(readFileSync(artifact)).toEqual(bytes);
+    expect(spacePointer(rt, spaceId)).toEqual(published);
+    expect(await (await get(rt, host, "/")).text()).toBe("index remains published");
     const spacesRoot = storagePath(rt, "spaces");
     // Execute permission keeps the exact space path stat-able for the repair
     // preflight, while lack of read permission makes enumeration unavailable.
     chmodSync(spacesRoot, 0o111);
     try {
-      const failed = await api(
-        rt,
-        "POST",
-        `/__spacefast/api.php/spaces/${spaceId}/repair`,
-        "repair_space",
-        { space_id: spaceId },
-      );
+      const failed = await repair();
       expect(failed.status).toBe(500);
     } finally {
       chmodSync(spacesRoot, 0o775);

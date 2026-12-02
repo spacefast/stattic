@@ -276,12 +276,17 @@ function _sf_php_artifact_source(array $value): string
     return "<?php\nreturn " . var_export($value, true) . ";\n";
 }
 
+function _sf_php_artifact_name(string $base, string $code): string
+{
+    return $base . '-' . substr(hash('sha256', $code), 0, 16) . '.php';
+}
+
 // Returns the artifact FILE NAME (not the path): callers store that name in the
 // pointer. Identical content yields an identical name, which is what makes an
 // unchanged shard survive a pointer write untouched (§3).
 function _sf_php_artifact_write(string $dir, string $base, string $code): string
 {
-    $name = $base . '-' . substr(hash('sha256', $code), 0, 16) . '.php';
+    $name = _sf_php_artifact_name($base, $code);
     $path = $dir . '/' . $name;
     _sf_artifact_mkdir($dir);
     if (is_file($path)) {

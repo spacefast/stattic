@@ -51,12 +51,77 @@ const STATTIC_HTML_INSERT_TOKEN_LIMIT_BYTES = 65536;
 
 const STATTIC_HTML_RAW_TEXT_ELEMENTS = ['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript'];
 
+function _stattic_html_lex_tag_end(string $html, int $length, int $i, ?string &$quote, int &$scanned): ?int
+{
+    while (true) {
+        if ($quote !== null) {
+            $close = strpos($html, $quote, $i);
+            $scanned += ($close === false ? $length : $close) - $i;
+            if ($close === false) {
+                return null;
+            }
+            $i = $close + 1;
+            $quote = null;
+        }
+        $run = strcspn($html, '"\'>', $i);
+        $scanned += $run;
+        $i += $run;
+        if ($i >= $length) {
+            return null;
+        }
+        if ($html[$i] === '>') {
+            return $i + 1;
+        }
+        $quote = $html[$i++];
+    }
+}
+
+function _stattic_html_lex_context_tag(string $html, int $offset): ?array
+{
+    static $pattern = '~\G<(/?)(svg|math|foreignobject|desc|mi|mo|mn|ms|mtext|'
+        . implode('|', STATTIC_HTML_RAW_TEXT_ELEMENTS) . ')(?=[\s/>])~i';
+    return preg_match($pattern, $html, $match, 0, $offset) === 1
+        ? [strtolower($match[2]), $match[1] !== '/'] : null;
+}
+
+function _stattic_html_lex_update_context(array &$state, ?array $tag, bool $selfClosing): void
+{
+    if ($tag === null) {
+        return;
+    }
+    [$name, $start] = $tag;
+    $contexts = $state['contexts'] ?? [];
+    $foreign = in_array(end($contexts), ['svg', 'math'], true);
+    if (!$start) {
+        if (end($contexts) === $name) {
+            array_pop($contexts);
+        }
+    } elseif ($name === 'svg' || $name === 'math') {
+        if (!$selfClosing) {
+            $contexts[] = $name;
+        }
+    } elseif ($foreign) {
+        // These elements switch their children back to HTML, including SVG
+        // title. The enclosing SVG title itself is never an HTML raw-text tag.
+        if (!$selfClosing && in_array($name, ['foreignobject', 'desc', 'title', 'mi', 'mo', 'mn', 'ms', 'mtext'], true)) {
+            $contexts[] = $name;
+        }
+    } elseif (in_array($name, STATTIC_HTML_RAW_TEXT_ELEMENTS, true)) {
+        $state['raw'] = $name;
+    }
+    $state['contexts'] = $contexts;
+}
+
 /**
  * Splits HTML into the tokens a browser's tokenizer would, as far as placing
  * an anchor needs: comments, start and end tags with quoted attributes, and
  * the raw text inside script, style and the other raw-text elements, which is
  * never markup. Calls `$visit($kind, $name, $token, $offset)` per tag, where
- * kind is `start` or `end`; returning false stops the walk.
+ * kind is `start` or `end`; returning false stops the walk. The optional
+ * comment visitor receives complete marker comments and their offsets.
+ * With a null tag visitor, the scanner only needs marker comments up to
+ * `$commentLimit` bytes. It releases irrelevant token prefixes while keeping
+ * the tokenizer state needed to recognize their end and resume the walk.
  *
  * Resumable over a stream: `$state` carries the raw-text element still open
  * and how far into an unfinished token the walk already looked, and the
@@ -68,7 +133,7 @@ const STATTIC_HTML_RAW_TEXT_ELEMENTS = ['script', 'style', 'textarea', 'title', 
  * `$state['scanned']` adds up how far each search step moved, the bytes the
  * walk actually read. With `$final` the unfinished tail is consumed as text.
  */
-function _stattic_html_lex(string $html, array &$state, bool $final, callable $visit, int $offset = 0): int
+function _stattic_html_lex(string $html, array &$state, bool $final, ?callable $visit, int $offset = 0, ?callable $visitComment = null, int $commentLimit = 0): int
 {
     $length = strlen($html);
     // How many bytes of the token at `$offset` an earlier call already scanned
@@ -89,6 +154,37 @@ function _stattic_html_lex(string $html, array &$state, bool $final, callable $v
     // Every search below adds the distance it moved (to what it found, or to
     // the end): the bytes the walk actually read.
     $state['scanned'] ??= 0;
+    $discard = $state['discard'] ?? null;
+    if ($discard !== null) {
+        if ($discard === 'tag') {
+            $end = _stattic_html_lex_tag_end($html, $length, $offset, $partialQuote, $state['scanned']);
+            if ($end === null) {
+                $state['quote'] = $partialQuote;
+                if ($length > 0) {
+                    $state['discardSlash'] = $html[$length - 1] === '/';
+                }
+                return $length;
+            }
+            $selfClosing = $end > 1 ? $html[$end - 2] === '/' : $state['discardSlash'];
+            _stattic_html_lex_update_context($state, $state['discardTag'], $selfClosing);
+        } elseif ($discard === 'comment') {
+            $close = preg_match('~--!?>~', $html, $match, PREG_OFFSET_CAPTURE, $offset) === 1 ? $match[0] : null;
+            $state['scanned'] += ($close[1] ?? $length) - $offset;
+            if ($close === null) {
+                return $final ? $length : max($offset, $length - 3);
+            }
+            $end = $close[1] + strlen($close[0]);
+        } else {
+            $close = strpos($html, $discard, $offset);
+            $state['scanned'] += ($close === false ? $length : $close) - $offset;
+            if ($close === false) {
+                return $final ? $length : max($offset, $length - strlen($discard) + 1);
+            }
+            $end = $close + strlen($discard);
+        }
+        unset($state['discard'], $state['discardTag'], $state['discardSlash']);
+        $offset = $end;
+    }
     while ($offset < $length) {
         $raw = $state['raw'] ?? null;
         if ($raw !== null) {
@@ -125,19 +221,33 @@ function _stattic_html_lex(string $html, array &$state, bool $final, callable $v
                     }
                 }
                 $start = max($lt + 4, $from);
-                $close = strpos($html, '-->', $start);
-                $state['scanned'] += ($close === false ? $length : $close) - $start;
-                if ($close === false) {
-                    // The last two bytes may begin a `-->` the next write ends.
-                    return $unfinished($lt, max($lt + 4, $length - 2));
+                $close = preg_match('~--!?>~', $html, $match, PREG_OFFSET_CAPTURE, $start) === 1 ? $match[0] : null;
+                $state['scanned'] += ($close[1] ?? $length) - $start;
+                if ($close === null) {
+                    // The last three bytes may begin a terminator split across reads.
+                    $through = max($lt + 4, $length - 3);
+                    if ($visit === null && !$final && $length - $lt > max(5, $commentLimit)) {
+                        $state['discard'] = 'comment';
+                        return $through;
+                    }
+                    return $unfinished($lt, $through);
                 }
-                $offset = $close + 3;
+                $offset = $close[1] + strlen($close[0]);
+                if ($visitComment !== null && $offset - $lt <= $commentLimit) {
+                    if ($visitComment(substr($html, $lt, $offset - $lt), $lt) === false) {
+                        return $offset;
+                    }
+                }
                 continue;
             }
             $start = max($lt + 2, $from);
             $close = strpos($html, '>', $start);
             $state['scanned'] += ($close === false ? $length : $close) - $start;
             if ($close === false) {
+                if ($visit === null && !$final) {
+                    $state['discard'] = '>';
+                    return $length;
+                }
                 return $unfinished($lt, $length);
             }
             $offset = $close + 1;
@@ -147,35 +257,24 @@ function _stattic_html_lex(string $html, array &$state, bool $final, callable $v
             $offset = $lt + 1;
             continue;
         }
-        $end = null;
         $resumed = $lt === $resumeAt && $partial > 0;
         $i = $resumed ? $lt + $partial : $lt + 1;
         $quote = $resumed ? $partialQuote : null;
-        while (true) {
-            if ($quote !== null) {
-                $close = strpos($html, $quote, $i);
-                $state['scanned'] += ($close === false ? $length : $close) - $i;
-                if ($close === false) {
-                    $i = $length;
-                    break;
-                }
-                $i = $close + 1;
-                $quote = null;
-            }
-            $run = strcspn($html, '"\'>', $i);
-            $state['scanned'] += $run;
-            $i += $run;
-            if ($i >= $length) {
-                break;
-            }
-            if ($html[$i] === '>') {
-                $end = $i + 1;
-                break;
-            }
-            $quote = $html[$i++];
-        }
+        $end = _stattic_html_lex_tag_end($html, $length, $i, $quote, $state['scanned']);
         if ($end === null) {
+            if ($visit === null && !$final && $length - $lt > STATTIC_HTML_INSERT_TOKEN_LIMIT_BYTES) {
+                $state['discard'] = 'tag';
+                $state['discardTag'] = _stattic_html_lex_context_tag($html, $lt);
+                $state['discardSlash'] = $html[$length - 1] === '/';
+                $state['quote'] = $quote;
+                return $length;
+            }
             return $unfinished($lt, $length, $quote);
+        }
+        if ($visit === null) {
+            _stattic_html_lex_update_context($state, _stattic_html_lex_context_tag($html, $lt), $html[$end - 2] === '/');
+            $offset = $end;
+            continue;
         }
         $token = substr($html, $lt, $end - $lt);
         if (preg_match('~^<(/?)([a-z][^\s/>]*)~i', $token, $parsed) !== 1) {
@@ -324,17 +423,390 @@ function _stattic_spacefast_tag_preview_token(string $requestMethod): ?string
 
 /**
  * The SDK tag a static page served from blob `$blobSha` gets added in its
- * head, or ''. Only a page the version's injection record lists as one finalize
- * could not decorate: every other page carries the baked tag, and a version
- * without the record (finalized before it existed) baked every page. Never
- * reads the blob.
+ * head, or ''. Use the version's injection record to find pages that finalize
+ * did not decorate or that rely on serve-time additions. Never reads the blob.
  */
 function _stattic_static_page_sdk_tag(array $serving, ?string $previewToken, string $blobSha): string
 {
-    $undecorated = $serving['inject']['undecorated'] ?? null;
-    return is_array($undecorated) && in_array($blobSha, $undecorated, true)
+    $inject = $serving['inject'] ?? [];
+    $undecorated = $inject['undecorated'] ?? null;
+    $runtimeLoader = ($inject['sdk_loader_runtime'] ?? null) === true;
+    $bodyEnd = is_array($inject['bodyEnd'] ?? null) ? $inject['bodyEnd'] : [];
+    $hasBakedLoader = in_array('<script defer src="/__spacefast/sdk.js" data-spacefast-sdk="v1"></script>', $bodyEnd, true)
+        || in_array('<script async src="/__spacefast/sdk.js" data-spacefast-sdk="v1"></script>', $bodyEnd, true);
+    // A page without the baked tag takes the engine's when its version was
+    // finalized for serve-time additions, or when its own file opted out and
+    // the route's file-Off profile turns the tag back on. Without a route
+    // profile a file-opted-out version's `sdk-tag` item is off, so the engine
+    // adds nothing and the page is decided as before, by the undecorated
+    // record alone.
+    $fileOptOut = ($inject['platform'] ?? null) === false;
+    return (($runtimeLoader || $fileOptOut) && !$hasBakedLoader)
+        || (is_array($undecorated) && in_array($blobSha, $undecorated, true))
         ? _stattic_spacefast_sdk_tag($serving, $previewToken)
         : '';
+}
+
+/**
+ * Closed-cutover routes use the legacy fallback plan and serve their original
+ * static bytes. Open-cutover routes match the full recorded injection group
+ * in order, then remove only the affected Tag snippets within it.
+ *
+ * @return array<string, array{name: string, snippets: list<array{string, bool}>}>
+ */
+function _stattic_static_tag_filter_groups(array $serving): array
+{
+    if (!in_array($serving['sdk']['plan']['v'] ?? null, STATTIC_INJECTION_PLAN_VERSIONS, true)) {
+        return [];
+    }
+    $allowed = _stattic_static_tag_allowlist($serving);
+    $tagsOn = _stattic_injection_on($serving, 'tags-baked');
+    if ($tagsOn && $allowed === null) {
+        return [];
+    }
+    $groups = [];
+    foreach (['head' => 'head', 'bodyStart' => 'body-start', 'bodyEnd' => 'body-end', 'noscript' => 'noscript'] as $placement => $name) {
+        $snippets = [];
+        $hasSuppressed = false;
+        foreach (($serving['inject'][$placement] ?? []) as $snippet) {
+            if (!is_string($snippet)) {
+                continue;
+            }
+            $suppress = _stattic_is_baked_tag($snippet, $placement)
+                && (!$tagsOn || !isset($allowed[hash('sha256', $snippet)]));
+            $snippets[] = [$snippet, $suppress];
+            $hasSuppressed = $hasSuppressed || $suppress;
+        }
+        if ($hasSuppressed) {
+            $groups["<!-- spacefast:{$name} -->"] = ['name' => $name, 'snippets' => $snippets];
+        }
+    }
+    return $groups;
+}
+
+function _stattic_is_baked_tag(string $snippet, string $placement): bool
+{
+    if (!str_starts_with($snippet, '<!--spacefast-static:')) {
+        return false;
+    }
+    $close = strpos($snippet, '-->');
+    if ($close === false) {
+        return false;
+    }
+    $opening = substr($snippet, 0, $close + 3);
+    return str_ends_with($opening, ':' . $placement . ':start-->')
+        && str_ends_with($snippet, substr($opening, 0, -strlen('start-->')) . 'end-->');
+}
+
+/** A reviewed Space may restore only baked snippets in the approved graph. */
+function _stattic_static_tag_allowlist(array $serving): ?array
+{
+    $plan = $serving['sdk']['plan'] ?? null;
+    if (!in_array($plan['v'] ?? null, STATTIC_INJECTION_PLAN_VERSIONS, true) || !array_key_exists('bakedTagDigests', $plan)) {
+        return null;
+    }
+    $digests = $plan['bakedTagDigests'];
+    return array_fill_keys(is_array($digests) ? array_filter($digests, 'is_string') : [], true);
+}
+
+/** The bytes lol_html preserves when it reserializes a tag with one rewritten URL. */
+function _stattic_static_tag_attributes(string $token, string $name): array
+{
+    preg_match_all('~([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|\x27([^\x27]*)\x27|([^\s>]+)))?~',
+        $token, $matches, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL, 1 + strlen($name));
+    $values = [];
+    $raw = [];
+    foreach ($matches as [$attribute, $key, $double, $single, $unquoted]) {
+        $key = strtolower($key);
+        $values[$key] ??= trim($double ?? $single ?? $unquoted ?? '');
+        $raw[] = [$key, $attribute];
+    }
+    return [$values, $raw];
+}
+
+function _stattic_static_tag_meta_key(string $value): string
+{
+    // The finalizer trims Unicode whitespace before recognizing a meta key.
+    $space = '[\p{Z}\x{0085}\x09-\x0d]';
+    return strtolower(preg_replace('~^' . $space . '+|' . $space . '+$~uD', '', $value) ?? $value);
+}
+
+function _stattic_static_tag_url_signature(string $token, string $name, string $target): array
+{
+    [$values, $raw] = _stattic_static_tag_attributes($token, $name);
+    foreach ($raw as &$attribute) {
+        if ($attribute[0] === $target) {
+            $attribute[1] = $target;
+            break;
+        }
+    }
+    unset($attribute);
+    return [$values[$target] ?? null, [substr($token, 0, 1 + strlen($name)), $raw, str_ends_with($token, '/>')]];
+}
+
+/** Find the local icon and preview image URLs a released finalizer may have rewritten. */
+function _stattic_static_tag_url_rewrites(string $block): array
+{
+    $rewrites = [];
+    $scan = [];
+    _stattic_html_lex($block, $scan, true, static function (string $kind, string $name, string $token, int $offset) use (&$rewrites): bool {
+        if ($kind !== 'start' || ($name !== 'meta' && $name !== 'link')) {
+            return true;
+        }
+        [$values] = _stattic_static_tag_attributes($token, $name);
+        if ($name === 'link' && preg_match('~(?:^|\s)(?:icon|apple-touch-icon(?:-precomposed)?)(?:\s|$)~i', $values['rel'] ?? '') === 1) {
+            $target = 'href';
+        } elseif ($name === 'meta' && (array_intersect(
+            array_map('_stattic_static_tag_meta_key', [$values['property'] ?? '', $values['name'] ?? '']),
+            ['og:image', 'og:image:url', 'og:image:secure_url', 'twitter:image', 'twitter:image:src'],
+        ) !== [])) {
+            $target = 'content';
+        } else {
+            return true;
+        }
+        $value = str_replace(["\t", "\r", "\n", '\\'], ['', '', '', '/'], $values[$target] ?? '');
+        if ($value !== '' && preg_match('~^(?://|[a-z][a-z0-9+.\-]*:)~i', $value) !== 1) {
+            $rewrites[$offset] = [$name, $target, $token];
+        }
+        return true;
+    });
+    return $rewrites;
+}
+
+/** Compare a recorded block, allowing only the finalizer's two URL rewrites. */
+function _stattic_match_static_tag_block($source, int $start, string $block): ?int
+{
+    if (fseek($source, $start) !== 0) {
+        throw new RuntimeException('Could not seek to a static HTML tag block.');
+    }
+    if (stream_get_contents($source, strlen($block)) === $block) {
+        return $start + strlen($block);
+    }
+    $rewrites = _stattic_static_tag_url_rewrites($block);
+    if ($rewrites === [] || fseek($source, $start) !== 0) {
+        return null;
+    }
+    $offset = 0;
+    foreach ($rewrites as $at => [$name, $target, $token]) {
+        $length = $at - $offset;
+        if ($length > 0 && stream_get_contents($source, $length) !== substr($block, $offset, $length)) {
+            return null;
+        }
+        $tagStart = ftell($source);
+        if ($tagStart === false) {
+            return null;
+        }
+        $offset = $at + strlen($token);
+        if (stream_get_contents($source, strlen($token)) === $token) {
+            continue;
+        }
+        if (fseek($source, $tagStart) !== 0) {
+            return null;
+        }
+        $rendered = '';
+        $scanned = 0;
+        $quote = null;
+        $end = null;
+        // The finalizer reads up to 2 MiB of HTML source. A relative URL may
+        // include its base path, and percent-encoding can triple those bytes.
+        $limit = 3 * (2 * 1024 * 1024 + strlen($token));
+        while (!feof($source) && strlen($rendered) < $limit) {
+            $read = strlen($rendered);
+            $chunk = fread($source, min(65536, $limit - $read));
+            if ($chunk === false) {
+                return null;
+            }
+            $rendered .= $chunk;
+            $end = _stattic_html_lex_tag_end($rendered, strlen($rendered), $read, $quote, $scanned);
+            if ($end !== null) {
+                break;
+            }
+        }
+        if ($end === null || fseek($source, $tagStart + $end) !== 0) {
+            return null;
+        }
+        [, $expected] = _stattic_static_tag_url_signature($token, $name, $target);
+        [$url, $actual] = _stattic_static_tag_url_signature(substr($rendered, 0, $end), $name, $target);
+        if ($actual !== $expected || $url === null || preg_match(
+            $target === 'href'
+                ? '~^/(?:favicon\.ico|apple-touch-icon(?:-[^/;]*)?\.png);sf-icon(?:[?#].*)?$~D'
+                : '~^(?:/|[a-z][a-z0-9+.\-]*:)~i',
+            $url,
+        ) !== 1) {
+            return null;
+        }
+    }
+    $tail = strlen($block) - $offset;
+    if (stream_get_contents($source, $tail) !== substr($block, $offset)) {
+        return null;
+    }
+    $end = ftell($source);
+    return $end === false ? null : $end;
+}
+
+/** Verify the recorded snippets occupy the end of a compiler-emitted group. */
+function _stattic_match_static_tag_group($source, int $start, string $closing, array $snippets): ?array
+{
+    $ranges = [];
+    foreach ($snippets as [$snippet, $suppress]) {
+        $end = _stattic_match_static_tag_block($source, $start, $snippet);
+        if ($end === null || fread($source, 1) !== "\n") {
+            return null;
+        }
+        if ($suppress) {
+            $ranges[] = [$start, $end];
+        }
+        $start = $end + 1;
+    }
+    return stream_get_contents($source, strlen($closing)) === $closing
+        ? [$start + strlen($closing), $ranges]
+        : null;
+}
+
+/**
+ * The compiler may add metadata ahead of the recorded head snippets. Find
+ * their first line and validate the whole suffix, including the outer closing
+ * marker. The other placements consist entirely of recorded snippets.
+ */
+function _stattic_find_static_tag_group($source, int $afterOpening, array $group): ?array
+{
+    if (fseek($source, $afterOpening) !== 0 || fread($source, 1) !== "\n") {
+        return null;
+    }
+    $closingComment = "<!-- /spacefast:{$group['name']} -->";
+    $closing = $closingComment . "\n";
+    if ($group['name'] !== 'head') {
+        return _stattic_match_static_tag_group($source, $afterOpening + 1, $closing, $group['snippets']);
+    }
+    $prefix = "\n";
+    foreach ($group['snippets'] as [$snippet]) {
+        if ($snippet === '') {
+            $prefix .= "\n";
+            continue;
+        }
+        $rewrites = _stattic_static_tag_url_rewrites($snippet);
+        $firstRewrite = array_key_first($rewrites);
+        $stableBytes = $firstRewrite === null ? 32 : min(32, $firstRewrite + 1 + strlen($rewrites[$firstRewrite][0]));
+        $prefix .= substr($snippet, 0, $stableBytes);
+        break;
+    }
+    $buffer = "\n";
+    $position = $afterOpening;
+    $readAt = $afterOpening + 1;
+    $overlap = strlen($prefix) - 1;
+    $scan = [];
+    $scanOffset = 0;
+    $close = null;
+    $visitClose = static function (string $comment, int $offset) use ($closingComment, &$close): bool {
+        if ($comment !== $closingComment) {
+            return true;
+        }
+        $close = $offset;
+        return false;
+    };
+    while (!feof($source)) {
+        $chunk = fread($source, 65536);
+        if ($chunk === false || $chunk === '') {
+            break;
+        }
+        $readAt += strlen($chunk);
+        $buffer .= $chunk;
+        // Metadata can include an authored title with comment-shaped text in
+        // a quoted attribute. Only a real comment ends the group's prefix.
+        $scanned = _stattic_html_lex($buffer, $scan, feof($source), null, $scanOffset, $visitClose, strlen($closingComment));
+        $offset = 0;
+        while (($candidate = strpos($buffer, $prefix, $offset)) !== false && ($close === null || $candidate < $close)) {
+            $matched = _stattic_match_static_tag_group($source, $position + $candidate + 1, $closing, $group['snippets']);
+            if ($matched !== null) {
+                return $matched;
+            }
+            $offset = $candidate + 1;
+        }
+        if ($close !== null || fseek($source, $readAt) !== 0) {
+            break;
+        }
+        $through = min($scanned, max($offset, strlen($buffer) - $overlap));
+        $buffer = substr($buffer, $through);
+        $position += $through;
+        $scanOffset = $scanned - $through;
+    }
+    return null;
+}
+
+/**
+ * Remove only the version's recorded tags, including after the head window. Use a
+ * seekable stream so GET, HEAD, validators and byte ranges see the same bytes.
+ *
+ * @param resource $source
+ * @param array<string, array{name: string, snippets: list<array{string, bool}>}> $groups
+ * @return resource|null
+ */
+function _stattic_static_without_tag_blocks($source, array $groups)
+{
+    $scan = [];
+    $held = '';
+    $position = 0;
+    $copied = 0;
+    $filtered = null;
+    $open = null;
+    $commentLimit = max(array_map('strlen', array_keys($groups)));
+    $comment = static function (string $token, int $offset) use ($groups, &$open): bool {
+        if (!isset($groups[$token])) {
+            return true;
+        }
+        $open = [$token, $offset];
+        return false;
+    };
+    while (!feof($source)) {
+        $chunk = fread($source, 65536);
+        if ($chunk === false) {
+            throw new RuntimeException('Could not read static HTML.');
+        }
+        $held .= $chunk;
+        $read = 0;
+        while ($read < strlen($held)) {
+            $read = _stattic_html_lex($held, $scan, feof($source), null, $read, $comment, $commentLimit);
+            if ($open === null) break;
+            [$marker, $start] = $open;
+            $open = null;
+            $readAt = ftell($source);
+            if ($readAt === false) {
+                throw new RuntimeException('Could not read the static HTML offset.');
+            }
+            $matched = _stattic_find_static_tag_group($source, $position + $start + strlen($marker), $groups[$marker]);
+            if ($matched === null) {
+                if (fseek($source, $readAt) !== 0) {
+                    throw new RuntimeException('Could not resume scanning static HTML.');
+                }
+                continue;
+            }
+            [$end, $ranges] = $matched;
+            $read = $end - $position;
+            $filtered ??= fopen('php://temp', 'w+b');
+            foreach ($ranges as [$from, $to]) {
+                $count = $from - $copied;
+                if ($filtered === false || fseek($source, $copied) !== 0
+                    || ($count > 0 && stream_copy_to_stream($source, $filtered, $count) !== $count)
+                ) {
+                    throw new RuntimeException('Could not filter a static HTML tag block.');
+                }
+                $copied = $to;
+            }
+            if (fseek($source, max($end, $readAt)) !== 0) {
+                throw new RuntimeException('Could not resume scanning static HTML.');
+            }
+        }
+        $held = substr($held, $read);
+        $position += $read;
+    }
+    if ($filtered !== null) {
+        if (fseek($source, $copied) !== 0 || stream_copy_to_stream($source, $filtered) === false) {
+            throw new RuntimeException('Could not finish filtering static HTML.');
+        }
+        rewind($filtered);
+    }
+    rewind($source);
+    return $filtered;
 }
 
 // What a dynamic lane's response gets: the version's own snippets by placement,
@@ -350,11 +822,13 @@ function _stattic_html_insert_payload(array $serving): array
 {
     $inject = is_array($serving['inject'] ?? null) ? $serving['inject'] : [];
     $tagsBaked = _stattic_injection_on($serving, 'tags-baked');
+    $allowed = _stattic_static_tag_allowlist($serving);
     $snippets = static fn (string $placement): string => implode('', array_filter(
         is_array($inject[$placement] ?? null) ? $inject[$placement] : [],
         static fn ($snippet): bool => is_string($snippet)
             && !str_contains($snippet, 'data-spacefast-sdk=')
-            && ($tagsBaked || !str_starts_with($snippet, '<!--spacefast-static:'))
+            && (!str_starts_with($snippet, '<!--spacefast-static:')
+                || ($tagsBaked && ($allowed === null || isset($allowed[hash('sha256', $snippet)]))))
     ));
     return [
         'head' => $snippets('head'),
@@ -465,6 +939,23 @@ function _stattic_html_insert_withholds_validators(array $payload): bool
 }
 
 const STATTIC_HTML_INSERT_WITHHELD_REQUEST_HEADERS = ['if-none-match', 'if-modified-since'];
+
+/**
+ * Splices `$markup` in just past the head anchor of a buffered page, or
+ * returns it unchanged. A page with neither `<head` nor `<html` in the window
+ * is a fragment and keeps its bytes.
+ */
+function _stattic_splice_head_markup(string $html, string $markup): string
+{
+    if ($markup === '') {
+        return $html;
+    }
+    // The static lane's head window is the compiler's 64 KiB, all of it held.
+    $scan = [];
+    $at = _stattic_html_head_anchor($html, true, STATTIC_HTML_STATIC_HEAD_BYTES, $scan);
+    return !is_int($at) ? $html : substr($html, 0, $at) . $markup . substr($html, $at);
+}
+
 
 /**
  * Places the SDK in an explicit or implied document head on a static page.
@@ -847,6 +1338,96 @@ function _stattic_normalize_auto_share_image(string $html, bool $public, string 
     });
     foreach (array_reverse($edits) as [$offset, $length, $replacement]) {
         $html = substr_replace($html, $replacement, $offset, $length);
+    }
+    return $html;
+}
+
+/**
+ * `_stattic_normalize_auto_share_image` for a version finalized for serve-time
+ * additions (`sdk_loader_runtime`): it also drops metadata finalize marked as
+ * generated when the switch is off for this request, and restores the share
+ * image fallback for a version whose own file opted out. Only such versions
+ * reach it; every other version keeps the function above, unchanged.
+ */
+function _stattic_normalize_runtime_share_image(string $html, bool $public, string $host, string $path, string $versionId, bool $meta, bool $restoreFallback): string
+{
+    $edits = [];
+    $state = [];
+    $route = null;
+    $completeHead = false;
+    $shareCard = false;
+    $twitterCard = false;
+    _stattic_html_lex($html, $state, false, static function (string $kind, string $name, string $token, int $offset) use (&$edits, &$route, &$completeHead, &$shareCard, &$twitterCard, $meta, $public, $host, $path, $versionId): bool {
+        if ($kind === 'end' && $name === 'head') {
+            $completeHead = true;
+            return false;
+        }
+        if ($kind === 'start' && $name === 'body') {
+            return false;
+        }
+        if ($kind !== 'start' || !in_array($name, ['meta', 'link'], true)) {
+            return true;
+        }
+        // Consume complete quoted values so marker-like text in another
+        // attribute cannot turn an authored tag into a platform fallback.
+        preg_match_all('~([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]*)))?~', substr($token, strlen($name) + 1), $matches, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL);
+        $attributes = [];
+        foreach ($matches as $match) {
+            $key = strtolower($match[1]);
+            if (!array_key_exists($key, $attributes)) {
+                $attributes[$key] = $match[2] ?? $match[3] ?? $match[4] ?? '';
+            }
+        }
+        if (!$meta && ($attributes['data-spacefast-generated-meta'] ?? '') === 'v1') {
+            $edits[] = [$offset, strlen($token), ''];
+            return true;
+        }
+        $property = strtolower($attributes['property'] ?? $attributes['name'] ?? '');
+        $shareCard = $shareCard || in_array($property, ['og:image', 'og:image:url', 'og:image:secure_url', 'twitter:image'], true);
+        $twitterCard = $twitterCard || $property === 'twitter:card';
+        $marker = $attributes['data-spacefast-auto-image'] ?? '';
+        if ($marker !== 'og:image' && $marker !== 'twitter:card') {
+            return true;
+        }
+        // A page nobody may read anonymously carries no fallback image. A
+        // public one names its capture on the API; when no route is known
+        // (a page baked before the route existed on an engine with no API
+        // base), the baked brand image stands as finalize wrote it.
+        $replacement = '';
+        if ($public) {
+            if ($marker === 'og:image') {
+                $route = _stattic_page_screenshot_route(html_entity_decode((string) ($attributes['content'] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+                if ($route === '') {
+                    return true;
+                }
+                $url = _stattic_page_screenshot_card_url($route, $host, $path, $versionId);
+                $replacement = '<meta data-spacefast-auto-image="og:image" property="og:image" content="' . htmlspecialchars($url, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '">';
+            } else {
+                // The card follows the image. Finalize writes the image tag
+                // first; a hand-written page may not, so settle the route here.
+                $route ??= _stattic_page_screenshot_route('');
+                if ($route === '') {
+                    return true;
+                }
+                $replacement = '<meta name="twitter:card" content="summary_large_image" data-spacefast-auto-image="twitter:card">';
+            }
+        }
+        $edits[] = [$offset, strlen($token), $replacement];
+        return true;
+    });
+    foreach (array_reverse($edits) as [$offset, $length, $replacement]) {
+        $html = substr_replace($html, $replacement, $offset, $length);
+    }
+    if ($restoreFallback && $meta && $public && $completeHead && !$shareCard) {
+        $route = _stattic_page_screenshot_route('');
+        if ($route !== '') {
+            $url = htmlspecialchars(_stattic_page_screenshot_card_url($route, $host, $path, $versionId), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+            $card = '<meta data-spacefast-auto-image="og:image" property="og:image" content="' . $url . '">';
+            if (!$twitterCard) {
+                $card .= '<meta data-spacefast-auto-image="twitter:card" name="twitter:card" content="summary_large_image">';
+            }
+            $html = _stattic_splice_head_markup($html, $card);
+        }
     }
     return $html;
 }

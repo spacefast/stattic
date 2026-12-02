@@ -501,6 +501,17 @@ pub fn finalize_site(input: SiteFinalizeInput, dry_run: bool) -> Result<SiteFina
     if dry_run {
         remove_any(&stage_root)?;
     } else {
+        if input
+            .body
+            .get("record_post_finalize")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            if let Err(error) = write_post_finalize_progress(&input, &stage_root, &input_hash) {
+                let _ = remove_any(&stage_root);
+                return Err(error);
+            }
+        }
         fs::rename(&stage_root, &version_root).map_err(|source| FinalizeError::Io {
             path: version_root,
             source,
@@ -519,6 +530,73 @@ pub fn finalize_site(input: SiteFinalizeInput, dry_run: bool) -> Result<SiteFina
         catalog_digests: result.catalog_digests,
         delta: result.delta,
         telemetry: Some(telemetry),
+    })
+}
+
+// Published atomically with the version directory. PHP replaces this private
+// record with a receipt after it commits the artifacts derived from these inputs.
+fn write_post_finalize_progress(
+    input: &SiteFinalizeInput,
+    stage_root: &Path,
+    input_hash: &str,
+) -> Result<()> {
+    let mut body: Map<String, Value> = [
+        "functions",
+        "zero",
+        "zero_v2",
+        "zero_generation",
+        "legacy_prefix",
+        "connectors_token",
+        "connectors_types",
+    ]
+    .into_iter()
+    .filter_map(|key| {
+        input
+            .body
+            .get(key)
+            .map(|value| (key.to_owned(), value.clone()))
+    })
+    .collect();
+    if input
+        .body
+        .get("activate")
+        .and_then(|activation| activation.pointer("/config/legacy_prefix"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        body.insert("legacy_prefix".into(), Value::Bool(true));
+    }
+    let path = stage_root.join("post-finalize.json");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let unavailable = || {
+        invalid_error(
+            "private_storage_unavailable",
+            "The finalize progress record could not be stored. Retry shortly.",
+        )
+    };
+    let output = options.open(&path).map_err(|_| unavailable())?;
+    serde_json::to_writer(
+        output,
+        &json!({
+            "state": "pending",
+            "input_sha256": input_hash,
+            "baseline_version_id": input.body.get("zero_v2_previous"),
+            "initialize_production": input.body.get("post_finalize_initialize_production").and_then(Value::as_bool).unwrap_or(false),
+            "body": body,
+        }),
+    )
+    .map_err(|source| {
+        if source.is_io() {
+            unavailable()
+        } else {
+            FinalizeError::Json { path, source }
+        }
     })
 }
 
@@ -1187,6 +1265,15 @@ fn run_finalize_pipeline(
     // carry: every host shares that section.
     if config.get("platform_injection").and_then(Value::as_bool) == Some(false) {
         injections.insert("platform".into(), json!(false));
+    }
+    if config.get("platform_meta").and_then(Value::as_bool) == Some(false) {
+        injections.insert("platform_meta".into(), json!(false));
+    }
+    if config.get("sdk_loader_runtime").and_then(Value::as_bool) == Some(true) {
+        injections.insert("sdk_loader_runtime".into(), json!(true));
+    }
+    if let Some(part) = config.get("entries").and_then(Value::as_str) {
+        injections.insert("entries".into(), json!(part));
     }
     let injections = Value::Object(injections);
     let published = timed(&mut telemetry.response_tables_ms, || {

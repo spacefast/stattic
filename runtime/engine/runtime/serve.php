@@ -182,6 +182,7 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
     }
 
     $resolved = _stattic_v4_resolve_host($privateRoot, $requestHost, $routesResult['routes']);
+    $functionsMachineRoute = (_stattic_control_path_row($originalRequestPath)['stage'] ?? null) === 'functions';
     switch ($resolved['kind']) {
         case 'unavailable':
             _stattic_render_runtime_unavailable_lazy($resolved['code']);
@@ -203,6 +204,11 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
             // Fail closed: an absent/invalid overlay, or one fenced mid-mutation
             // toward a stronger state, is a denial, never an open space.
             _stattic_v4_render_forbidden('denied', 'access_denied', 'This page is private.');
+        case 'pending':
+            if ($functionsMachineRoute) {
+                _stattic_opaque_not_found();
+            }
+            _stattic_render_runtime_unavailable_lazy('version_finalize_pending');
         case 'resolved':
             break;
     }
@@ -212,6 +218,7 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
     $overlay = $resolved['overlay'];
     $open = $resolved['open'];
     $versionId = $resolved['version_id'];
+    $hostVersionId = $versionId;
 
     // A protected provider-extension asset changes its final client URL before
     // X-Accel. The alias is reserved, resolves the original path, and re-runs
@@ -269,7 +276,6 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
     // A non-empty union at the end of the ladder is a 405 naming it, never a
     // fall-through to the 404 tail: the path demonstrably exists.
     $GLOBALS['SPACEFAST_METHOD_DECLINED_ALLOW'] = [];
-    $functionsMachineRoute = (_stattic_control_path_row($originalRequestPath)['stage'] ?? null) === 'functions';
     $canonicalStorageRequest = ($requestPath === STATTIC_STORAGE_PATH || str_starts_with($requestPath, STATTIC_STORAGE_PATH . '/'))
         && !str_starts_with($requestPath, STATTIC_STORAGE_PUBLIC_URL_PREFIX);
     $legacyStorageRequest = $requestPath === STATTIC_STORAGE_LEGACY_PATH
@@ -332,6 +338,9 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
         _stattic_render_platform_action(_stattic_version_pending_action());
     }
     $versionDir = _stattic_version_root($privateRoot, $spaceId, $versionId);
+    if ($versionId !== $hostVersionId && _stattic_version_finalize_state($versionDir) === 'pending') {
+        _stattic_render_runtime_unavailable_lazy('version_finalize_pending');
+    }
     $generation = is_string($serving['zero_generation'] ?? null) ? $serving['zero_generation'] : 'none';
     $hasSpacepressCompiled = is_file($versionDir . '/.spacepress-compiled/manifest.json');
     $hasZeroCompiled = is_file($versionDir . '/.zero-compiled/manifest.json');
@@ -1281,6 +1290,7 @@ function _stattic_v4_send_entry(array $context, array $entry, string $requestPat
 
     $normalizedHead = null;
     $sourceHeadLength = 0;
+    $filtered = null;
 
     // Normalize platform-owned metadata and insert any missing SDK within a
     // bounded head window, then stream the rest of the published blob.
@@ -1288,21 +1298,50 @@ function _stattic_v4_send_entry(array $context, array $entry, string $requestPat
         $serving = is_array($context['serving']) ? $context['serving'] : [];
         $sdkTag = _stattic_static_page_sdk_tag($serving, $tagPreviewToken, (string) $blobSha);
         $stream = _stattic_v4_open_blob($absolutePath);
-        $head = stream_get_contents($stream, min($length, STATTIC_HTML_STATIC_HEAD_BYTES));
+        $filterGroups = _stattic_static_tag_filter_groups($serving);
+        if ($filterGroups !== []) {
+            $filtered = _stattic_static_without_tag_blocks($stream, $filterGroups);
+            if (is_resource($filtered)) {
+                $length = fstat($filtered)['size'];
+                $etag = '"' . hash('sha256', $etag . "\0without-static-tags\0" . serialize($filterGroups)) . '"';
+                if ($status === 200) {
+                    $headers['etag'] = $etag;
+                }
+                $lane = STATTIC_RUNTIME_RESPONSE_LANE_PHP;
+            }
+        }
+        $head = stream_get_contents($filtered ?? $stream, min($length, STATTIC_HTML_STATIC_HEAD_BYTES));
         if (!is_string($head)) {
             fclose($stream);
             _stattic_render_runtime_invariant_error_lazy('file-missing', 'Runtime response blob could not be read.');
         }
         fclose($stream);
-        $normalized = _stattic_normalize_auto_share_image(
-            $head,
-            $status === 200
-                && !empty($context['share_preview_public'])
-                && _stattic_injection_on($serving, 'meta'),
-            (string) $context['host'],
-            (string) $context['client_path'],
-            (string) $context['version_id']
-        );
+        // Only a version finalized for serve-time additions (its root says
+        // `sdk_loader_runtime`) marks the metadata it generated, so only such a
+        // version takes the runtime normalizer; every other version is served
+        // by main's, unchanged.
+        if (($serving['inject']['sdk_loader_runtime'] ?? null) === true) {
+            $meta = _stattic_injection_on($serving, 'meta') && ($serving['inject']['platform_meta'] ?? null) !== false;
+            $normalized = _stattic_normalize_runtime_share_image(
+                $head,
+                $status === 200 && !empty($context['share_preview_public']) && $meta,
+                (string) $context['host'],
+                (string) $context['client_path'],
+                (string) $context['version_id'],
+                $meta,
+                ($serving['inject']['platform'] ?? null) === false
+            );
+        } else {
+            $normalized = _stattic_normalize_auto_share_image(
+                $head,
+                $status === 200
+                    && !empty($context['share_preview_public'])
+                    && _stattic_injection_on($serving, 'meta'),
+                (string) $context['host'],
+                (string) $context['client_path'],
+                (string) $context['version_id']
+            );
+        }
         if ($sdkTag !== '') {
             $normalized = _stattic_splice_sdk_tag($normalized, $sdkTag);
         }
@@ -1389,9 +1428,9 @@ function _stattic_v4_send_entry(array $context, array $entry, string $requestPat
         exit;
     }
 
-    $stream = _stattic_v4_open_blob($absolutePath);
+    $stream = $filtered ?? _stattic_v4_open_blob($absolutePath);
     $streamOffset = $normalizedHead === null ? $offset : $sourceHeadLength + max(0, $offset - strlen($normalizedHead));
-    if ($streamOffset > 0 && fseek($stream, $streamOffset) !== 0) {
+    if (($streamOffset > 0 || $filtered !== null) && fseek($stream, $streamOffset) !== 0) {
         fclose($stream);
         _stattic_render_runtime_invariant_error_lazy('response-range-seek-failed', 'Runtime could not seek the response body.');
     }

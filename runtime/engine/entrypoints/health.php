@@ -103,6 +103,8 @@ function _stattic_health_serving(string $privateRoot, string $requestHost): arra
             return $none(($resolved['action']['page_id'] ?? null) === 'tombstone-csam' ? 'undeployed' : 'platform');
         case 'denied':
             return $none('denied');
+        case 'pending':
+            return $none('pending');
         case 'resolved':
             break;
     }
@@ -142,16 +144,17 @@ function _stattic_health_serving(string $privateRoot, string $requestHost): arra
             if ((!$isPreview && in_array($generation, ['legacy_0_8', 'v2'], true)) || !$servable) {
                 return $none('pending');
             }
-            try {
-                $pin = $isPreview
-                    ? _stattic_spacepress_preview_read_pin(
-                        _stattic_spacepress_preview_dir($privateRoot, $resolved['space_id'], $versionId)
-                    )
-                    : null;
-            } catch (RuntimeException) {
-                return $none('unavailable');
+            $manifest = _stattic_spacepress_manifest($spRoot);
+            if ($isPreview) {
+                $dir = _stattic_spacepress_preview_dir($privateRoot, $resolved['space_id'], $versionId);
+                try {
+                    $snapshot = _stattic_spacepress_preview_snapshot($dir, $versionId, $manifest);
+                    $manifest = _stattic_spacepress_preview_selected_manifest($snapshot, _sf_sp_preview_read_state($snapshot), $manifest);
+                } catch (RuntimeException) {
+                    return $none('unavailable');
+                }
             }
-            if (!_stattic_spacepress_host_contract_supported($pin ?? _stattic_spacepress_manifest($spRoot))) {
+            if (!_stattic_spacepress_host_contract_supported($manifest)) {
                 return $none('unavailable');
             }
         }

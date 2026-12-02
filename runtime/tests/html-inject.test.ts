@@ -3,7 +3,6 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import os from "node:os";
 import path from "node:path";
 
-import type { RouteInjectionPlan } from "../../packages/common/src/contracts/injection.ts";
 import { RUNTIME_TRACKER_SCRIPT_PATH } from "../../packages/common/src/utils/runtime-paths.ts";
 import {
   blobPath,
@@ -23,6 +22,7 @@ import {
   versionRootPointer,
   type Runtime,
 } from "./harness.ts";
+import type { RouteInjectionPlan } from "./route-injection-plan.ts";
 
 const HOST = "html-inject.test";
 // The real binary a fake Zero 0.8 runner hands every non-invoke command to.
@@ -404,6 +404,27 @@ test("runtime splices static inject placements and the one SDK tag into served H
   expect(await fileOff("ver_html_inject_file_off", { platform_injection: false })).not.toContain(
     "data-spacefast-sdk",
   );
+
+  // An author's own tag that happens to carry the generated-metadata marker is
+  // kept with the switch off: only a version finalized for serve-time
+  // additions (`sdk_loader_runtime`) has generated metadata to drop.
+  const authored =
+    '<html><head><meta name="description" content="Mine" data-spacefast-generated-meta="v1"></head><body>Authored</body></html>';
+  await deploy(rt, {
+    spaceId: "spc_html_inject",
+    versionId: "ver_html_inject_authored_meta",
+    files: { "authored.html": authored },
+    serving: { config: { index: false, listing: false, viewer: false, fallback: null } },
+    activate: { route_name: "production", ...route("ver_html_inject_authored_meta") },
+  });
+  await putRoute(rt, "spc_html_inject", "production", {
+    ...route("ver_html_inject_authored_meta"),
+    config: {
+      ...publicAccessConfig({ mode: "website" }),
+      sdk: { revision: "sdk-authored", injection: false, config: {} },
+    },
+  });
+  expect(await (await get(rt, HOST, "/authored")).text()).toBe(authored);
 });
 
 test("static images and share-image metadata serve without PHP temporary files", async () => {
@@ -585,10 +606,29 @@ test("injection off reaches every engine page type and endpoint, from every sour
   // What finalize records for a static GA tag beside the author's snippets.
   const STATIC_GA =
     '<!--spacefast-static:ga:head:start--><script async src="https://www.googletagmanager.com/gtag/js?id=G-OFF"></script><!--spacefast-static:ga:head:end-->';
+  const STATIC_ICON =
+    "<!--spacefast-static:icon:head:start--><link  rel=icon href = '/favicon.ico' data-owner=tag><!--spacefast-static:icon:head:end-->";
+  const STATIC_IMAGE =
+    '<!--spacefast-static:image:head:start--><meta property="\u00a0og:image\u00a0" content="cover.png"><!--spacefast-static:image:head:end-->';
+  const BAKED_ICON = STATIC_ICON.replace(
+    "  rel=icon href = '/favicon.ico'",
+    ' rel=icon href="/favicon.ico;sf-icon"',
+  );
+  const BAKED_IMAGE = STATIC_IMAGE.replace('"cover.png"', '"/cards/cover.png"');
+  const AUTHORED_IMAGE = BAKED_IMAGE.replace("/cards/cover.png", "/user-supplied.png");
+  const BODY_START = "<!--spacefast-static:body:bodyEnd:start-->";
+  const BODY_END = "<!--spacefast-static:body:bodyEnd:end-->";
+  // The block crosses a read boundary and its script contains a literal end marker.
+  const STATIC_BODY = `${BODY_START}<script>window.thirdPartyBody="${BODY_END}${"x".repeat(62_000)}";</script>${BODY_END}`;
+  const STATIC_MALFORMED =
+    '<!--spacefast-static:malformed:bodyEnd:start--><script src="/malformed.js"><!--spacefast-static:malformed:bodyEnd:end-->';
+  const AUTHORED_MARKERS =
+    `<!--spacefast-static:other:bodyEnd:start--><p>Authored markup</p><!--spacefast-static:other:bodyEnd:end-->` +
+    `${BODY_START}<p>An authored block with the same marker</p>${BODY_END}`;
   const AUTHOR = {
     head: ['<meta name="author-head" content="kept">'],
     bodyStart: ['<div id="author-start"></div>'],
-    bodyEnd: ["<script>window.authorEnd=1;</script>"],
+    bodyEnd: ["<script>window.authorEnd=1;</script>", "<!-- author comment --!>"],
     noscript: ['<noscript><img src="/author-noscript.gif"></noscript>'],
   };
   const authorSnippets = Object.values(AUTHOR).flat();
@@ -705,8 +745,8 @@ function get_post_meta($id, $key, $single) { return ${JSON.stringify(SPACE)}; }
         platform_meta: true,
         inject: {
           ...AUTHOR,
-          head: [...AUTHOR.head, STATIC_GA],
-          bodyEnd: [...AUTHOR.bodyEnd, BAKED_SDK],
+          head: [...AUTHOR.head, STATIC_GA, STATIC_ICON, STATIC_IMAGE],
+          bodyEnd: [...AUTHOR.bodyEnd, STATIC_BODY, STATIC_MALFORMED, BAKED_SDK],
         },
       };
       // The version's own sf.jsonc turning injection off.
@@ -717,7 +757,8 @@ function get_post_meta($id, $key, $single) { return ${JSON.stringify(SPACE)}; }
         metadata: { mode: "website", title: "Off" },
         files: {
           // Decorated at finalize: the baked SDK and GA are in its bytes.
-          "index.html": "<html><head><title>Home</title></head><body>home</body></html>",
+          "index.html": `<html><head><title>Home</title><base href="/cards/"></head><body><svg><title/><circle r="5"/></svg><script>window.markerLiteral=${JSON.stringify(BODY_START)};</script>${AUTHORED_MARKERS}<div data-long="${"x".repeat(150_000)}"></div>${"x".repeat(70_000)}</body></html>`,
+          "authored-markers.html": `<html><head><title>Authored<!-- /spacefast:head -->\nImages</title><base href="/cards/">${AUTHORED_IMAGE}${BAKED_IMAGE}</head><body>Authored images</body></html>`,
           // No `<body>`: the one static page the engine adds its own tag to.
           "bare.html": "<html><head><title>Bare</title></head><div>bare</div></html>",
           _redirects: `/proxy http://127.0.0.1:${upstream.port}/proxy 200\n`,
@@ -807,6 +848,89 @@ function get_post_meta($id, $key, $single) { return ${JSON.stringify(SPACE)}; }
     // The tracker is in the config sdk.js boots from.
     expect(sdkOn.body).toMatch(/window\.Spacefast\.boot\(\{[^\n]*"tracker":\{/);
     expect((await read(LIVE, RUNTIME_TRACKER_SCRIPT_PATH)).body).toBe(beaconBody);
+
+    const retainedOn = await get(off, VERSION_HOST, "/");
+    const retainedEtag = retainedOn.headers.get("etag");
+    expect(retainedEtag).not.toBeNull();
+    const retainedOnHtml = await retainedOn.text();
+    expect(retainedOnHtml).toContain(STATIC_GA);
+    expect(retainedOnHtml).toContain(BAKED_ICON);
+    expect(retainedOnHtml).toContain(BAKED_IMAGE);
+    expect(retainedOnHtml).toContain(STATIC_BODY);
+    expect(retainedOnHtml).toContain(STATIC_MALFORMED);
+    const authoredOn = await (await get(off, VERSION_HOST, "/authored-markers")).text();
+    expect(authoredOn).toContain('property="og:title" content="Authored<!-- /spacefast:head -->\n');
+    expect(authoredOn).toContain(AUTHORED_IMAGE + BAKED_IMAGE);
+    expect(authoredOn.split(BAKED_IMAGE)).toHaveLength(3);
+    await putRoute(
+      off,
+      SPACE,
+      "production",
+      route(
+        versionId("on"),
+        section({
+          plan: {
+            v: 2,
+            default: { mode: "on", items: { "sdk-tag": true, meta: true, "tags-baked": false } },
+            versions: {},
+          },
+        }),
+      ),
+    );
+    const retainedOff = await get(off, VERSION_HOST, "/", {
+      headers: { "if-none-match": retainedEtag ?? "" },
+    });
+    expect(retainedOff.status).toBe(200);
+    expect(retainedOff.headers.get("etag")).not.toBe(retainedEtag);
+    const html = await retainedOff.text();
+    expect(html).toContain(AUTHORED_MARKERS);
+    expect(html).toBe(
+      retainedOnHtml
+        .replace(STATIC_GA, "")
+        .replace(BAKED_ICON, "")
+        .replace(BAKED_IMAGE, "")
+        .replace(STATIC_BODY, "")
+        .replace(STATIC_MALFORMED, ""),
+    );
+    expect(retainedOff.headers.get("content-length")).toBe(String(Buffer.byteLength(html)));
+    const authoredOff = await (await get(off, VERSION_HOST, "/authored-markers")).text();
+    expect(authoredOff).toContain(AUTHORED_IMAGE + BAKED_IMAGE);
+    expect(authoredOff.split(BAKED_IMAGE)).toHaveLength(2);
+    expect(authoredOff).not.toContain(STATIC_GA);
+    const partial = await get(off, VERSION_HOST, "/", { headers: { range: "bytes=69000-69999" } });
+    expect(partial.status).toBe(206);
+    expect(await partial.text()).toBe(html.slice(69000, 70000));
+
+    // A reviewed release keeps only the image. Turning Code back On does not
+    // revive the old graph's scripts or reuse the Code Off response validator.
+    await putRoute(
+      off,
+      SPACE,
+      "production",
+      route(
+        versionId("on"),
+        section({
+          plan: {
+            v: 2,
+            default: { ...PLAN_ON, items: { ...PLAN_ON.items, "tags-baked": true } },
+            versions: {},
+            bakedTagDigests: [sha256(STATIC_IMAGE)],
+          },
+        }),
+      ),
+    );
+    const reviewedOn = await get(off, VERSION_HOST, "/", {
+      headers: { "if-none-match": retainedOff.headers.get("etag") ?? "" },
+    });
+    expect(reviewedOn.status).toBe(200);
+    expect(reviewedOn.headers.get("etag")).not.toBe(retainedOff.headers.get("etag"));
+    expect(await reviewedOn.text()).toBe(
+      retainedOnHtml
+        .replace(STATIC_GA, "")
+        .replace(BAKED_ICON, "")
+        .replace(STATIC_BODY, "")
+        .replace(STATIC_MALFORMED, ""),
+    );
 
     for (const [source, sdk, fileOff] of [
       ["Space off, no plan", section({ injection: false }), false],

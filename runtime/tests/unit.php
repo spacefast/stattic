@@ -35,6 +35,7 @@ require_once __DIR__ . '/../engine/shared/space-mail.php';
 require_once __DIR__ . '/../engine/shared/db-broker.php'; // MySQL broker value encoding (pure helpers only here)
 require_once __DIR__ . '/../engine/runtime/space-users.php'; // app-session cookie read before WordPress loads
 require_once __DIR__ . '/../engine/shared/spacepress.php'; // SpacePress core runtime manifest & route matching
+require_once __DIR__ . '/../engine/shared/spacepress-preview.php'; // SpacePress preview and version lifecycles
 
 $assertions = 0;
 $failures = [];
@@ -4713,6 +4714,37 @@ $relayed = $streamThrough($huge, $bodyPayload + ['sdk' => $sdkTag]);
 check(str_ends_with($relayed, '</body></html>' . $sdkTag) && substr_count($relayed, $sdkTag) === 1, 'an oversized token still leaves the response with one engine SDK tag');
 $headProbe = '<!--<head>fake--><script>"<head>"</script><html><head data-value=">">';
 check(_stattic_splice_sdk_tag($headProbe, '<meta name="insert">') === $headProbe . '<meta name="insert">', 'head insertion skips comments, raw text, and quoted angle brackets');
+
+// Retained pages can have long authored tokens anywhere before a baked block.
+$retainedMarker = '<!--spacefast-static:fixture:head:start-->';
+$longTokenText = str_repeat('x', 3 * STATTIC_HTML_INSERT_TOKEN_LIMIT_BYTES);
+foreach ([
+    'a comment' => ['<!--' . $longTokenText, substr($retainedMarker, 0, -3), '-', '-', '>'],
+    'a declaration' => ['<!doctype ' . $longTokenText, $retainedMarker],
+    'a quoted raw-text opener' => ['<SCRIPT data-text="' . $longTokenText, '>' . $retainedMarker, '">', $retainedMarker, '</scr', 'ipt>'],
+] as $label => $tail) {
+    $longStart = array_shift($tail);
+    $lex = [];
+    $held = '';
+    $position = 0;
+    $maxHeld = 0;
+    $found = [];
+    $visitMarker = static function (string $token, int $offset) use (&$found, &$position): bool {
+        $found[] = [$token, $position + $offset];
+        return true;
+    };
+    $chunks = [...str_split($longStart, 8192), ...$tail, substr($retainedMarker, 0, -2), '->'];
+    foreach ($chunks as $index => $chunk) {
+        $held .= $chunk;
+        $read = _stattic_html_lex($held, $lex, $index === count($chunks) - 1, null, 0, $visitMarker, strlen($retainedMarker));
+        $held = substr($held, $read);
+        $position += $read;
+        $maxHeld = max($maxHeld, strlen($held));
+    }
+    check($maxHeld <= STATTIC_HTML_INSERT_TOKEN_LIMIT_BYTES, "retained marker scan bounds the hold for {$label}");
+    check($found === [[$retainedMarker, strlen($longStart) + strlen(implode('', $tail))]], "retained marker scan finds only the marker after {$label}");
+}
+
 // One head anchor rule for the runtime and the finalizer: both suites read
 // these cases (crates/stattic-runtime-core/src/content/mod.rs reads them too).
 $anchorFixture = json_decode((string) file_get_contents(__DIR__ . '/fixtures/html-head-anchor.json'), true, 512, JSON_THROW_ON_ERROR);
@@ -4727,6 +4759,10 @@ $filterHead = static function (string $html, int $size, array $payload = ['head'
     }
     return [$output, $state];
 };
+$bangComment = '<!-- header --!><html><head></head><body></body></html>';
+$afterComment = str_replace('<head>', '<head>' . $sdkTag, $bangComment);
+check(_stattic_splice_sdk_tag($bangComment, $sdkTag) === $afterComment, 'a bang-closed comment before the head permits the static SDK');
+check($filterHead($bangComment, 1, ['sdk' => $sdkTag])[0] === $afterComment, 'a bang comment terminator split across writes permits the streamed SDK');
 foreach ($anchorFixture['cases'] as $case) {
     $source = $case['html'] ?? $case['before'] . $case['after'];
     $expected = isset($case['html']) ? $case['html'] : $case['before'] . '<meta name="injected">' . $case['after'];
@@ -4898,7 +4934,7 @@ check($legacyOn['sdk-tag'] && $legacyOn['tracker'] && $legacyOn['comments'] && $
 foreach ([
     'Space off' => ['sdk' => ['injection' => false, 'config' => ['tracker' => ['src' => '/t.js']]]],
     'version off' => ['sdk' => ['config' => ['tracker' => ['src' => '/t.js']]], 'inject' => ['platform' => false]],
-    'a plan that is not v1' => ['sdk' => ['injection' => false, 'config' => [], 'plan' => ['v' => 2]]],
+    'a plan with an unknown version' => ['sdk' => ['injection' => false, 'config' => [], 'plan' => ['v' => 3]]],
 ] as $label => $serving) {
     $items = $legacy($serving + ['users' => ['enabled' => true]]);
     $added = array_keys(array_filter($items, static fn (bool $on, string $id): bool => $on && !in_array(STATTIC_INJECTION_ITEMS[$id], ['essential', 'app', 'author'], true), ARRAY_FILTER_USE_BOTH));
@@ -4906,10 +4942,15 @@ foreach ([
     check($items['snippets'] && $items['users-api'], "{$label}: author snippets and the Space's own app stay");
 }
 check(!$legacy([])['sdk-tag'], 'no SDK section is no SDK tag');
-// The section the route PUT and the overlay keep: v1 only, items reduced to
+// The section the route PUT and the overlay keep: supported versions only, items reduced to
 // booleans and known surfaces.
-check(_stattic_injection_plan_section(['v' => 2, 'default' => ['items' => []]]) === null && _stattic_injection_plan_section(['v' => 1]) === null, 'a plan the engine cannot read is not kept');
+check(_stattic_injection_plan_section(['v' => 3, 'default' => ['mode' => 'on', 'items' => []]]) === null && _stattic_injection_plan_section(['v' => 1]) === null, 'a plan the engine cannot read is not kept');
 check(_stattic_injection_plan_section(['v' => 1, 'default' => ['mode' => 'on', 'items' => ['tracker' => ['live', 'evil'], 'x' => 'yes']], 'versions' => ['ver_a' => 'nope']]) === ['v' => 1, 'default' => ['mode' => 'on', 'items' => ['tracker' => ['live']]], 'versions' => ['ver_a' => ['mode' => 'off', 'items' => []]]], 'a kept plan carries only booleans and known surfaces');
+putenv('SPACEFAST_BROWSER_API_URL=https://api.example.test');
+$plainHead = '<html><head><title>Page</title></head><body></body></html>';
+check(_stattic_normalize_runtime_share_image($plainHead, true, 'page.example.test', '/', 'ver_test', false, true) === $plainHead, 'a public file-Off page keeps the author metadata opt-out when the dashboard restores additions');
+check(str_contains(_stattic_normalize_runtime_share_image($plainHead, true, 'page.example.test', '/', 'ver_test', true, true), 'data-spacefast-auto-image="og:image"'), 'the same page restores its fallback when the author permits generated metadata');
+putenv('SPACEFAST_BROWSER_API_URL');
 // The HTML filter: with `tags-baked` off a dynamic response gets none of the
 // version's recorded static tags, but always the author's own snippets.
 $staticTag = '<!--spacefast-static:ga:head:start--><script src="https://www.googletagmanager.com/gtag/js?id=G-X"></script><!--spacefast-static:ga:head:end-->';
@@ -6219,6 +6260,185 @@ foreach (glob($sqliteNocaseDir . '/*') ?: [] as $file) {
 }
 @rmdir($sqliteNocaseDir);
 unset($sqliteNocaseDir, $sqliteNocaseOpen, $sqliteNocaseLegacy, $sqliteNocaseRows, $legacyPath, $stale, $reopened, $lookup, $found, $duplicate, $second, $freshPath, $fresh, $collidingPath, $colliding, $collidingAgain);
+
+// SpacePress lifecycle machines (spacepress-lifecycle-machine.php), pure.
+$spPreview = static fn (array $overrides = []): array => _sf_sp_preview_read_state($overrides + [
+    'state' => null, 'ready' => null, 'pinned_build' => null, 'version_build' => 'b1',
+    'scope' => true, 'database' => false, 'store' => true,
+]);
+$spRequest = static fn (array $state, string $lock, int $now = 1000): array => _sf_sp_preview_transition($state, ['type' => 'request', 'lock' => $lock, 'now' => $now]);
+check($spPreview()['phase'] === 'unseeded', 'a preview with no markers is unseeded');
+check($spRequest($spPreview(), 'shared')['decision'] === 'escalate', 'an unseeded preview asks for the exclusive lock before it seeds');
+check($spRequest($spPreview(), 'exclusive')['decision'] === 'seed', 'an unseeded preview seeds under the exclusive lock');
+check($spRequest($spPreview(), 'busy')['decision'] === 'preparing', 'a preview another request holds answers preparing');
+// Legacy hydration: an older engine's ready marker and pin.
+$legacyMarker = ['version_id' => 'ver_a', 'build' => 'b1'];
+$legacyReady = ['ready' => $legacyMarker, 'pinned_build' => 'b1', 'database' => true];
+check($spRequest($spPreview($legacyReady), 'shared')['decision'] === 'serve', 'a legacy pinned preview serves under the shared lock');
+$legacyUnpinned = $spPreview(['pinned_build' => null] + $legacyReady);
+check($spRequest($legacyUnpinned, 'shared')['decision'] === 'escalate' && $spRequest($legacyUnpinned, 'exclusive')['decision'] === 'repair_metadata', 'repinning needs the exclusive lock');
+check($spRequest($spPreview(['version_build' => 'b2', 'pinned_build' => null] + $legacyReady), 'exclusive')['decision'] === 'unavailable', 'a missing pin is never replaced with a different build');
+$readyState = ['state' => ['phase' => 'ready', 'build' => 'b1']] + $legacyReady;
+check($spRequest($spPreview($readyState), 'shared')['decision'] === 'serve', 'a whole ready preview serves');
+foreach (['scope', 'database'] as $part) {
+    check($spRequest($spPreview([$part => false] + $readyState), 'exclusive')['decision'] === 'unavailable', "a ready preview missing $part preserves its data");
+}
+check($spRequest($spPreview(['store' => false] + $readyState), 'exclusive')['decision'] === 'repair_metadata', 'a missing store link does not reset the database');
+check($spRequest($spPreview(['pinned_build' => 'b2'] + $readyState), 'exclusive')['decision'] === 'unavailable', 'conflicting build metadata never resets the database');
+check($spRequest($spPreview(['database' => true]), 'exclusive')['decision'] === 'unavailable', 'a database without seed records is preserved');
+$corrupt = $spPreview(['database_corrupt' => true] + $readyState);
+check($spRequest($corrupt, 'shared')['decision'] === 'escalate' && $spRequest($corrupt, 'exclusive')['decision'] === 'seed', 'confirmed corruption is handled under both locks');
+// A seeder that died before the loader receipt leaves `seeding`.
+$dead = $spPreview(['state' => ['phase' => 'seeding', 'build' => null], 'database' => true]);
+check($spRequest($dead, 'shared')['decision'] === 'escalate' && $spRequest($dead, 'exclusive')['decision'] === 'seed', 'a dead seeder\'s preview seeds again');
+// Failure and backoff.
+$seeding = $spRequest($spPreview(), 'exclusive')['state'];
+$failed = _sf_sp_preview_transition($seeding, ['type' => 'seed_failed', 'now' => 1000]);
+check($failed['state']['phase'] === 'failed' && $failed['state']['failures'] === 1 && $failed['state']['retry_after'] === 1005, 'a failed seed backs off 5 seconds');
+$failedRead = $spPreview(['state' => $failed['state']]);
+$backoff = $spRequest($failedRead, 'shared', 1002);
+check($backoff['decision'] === 'backoff' && $backoff['retry_after'] === 3, 'a failed preview is not seeded again before retry_after');
+$retry = $spRequest($failedRead, 'exclusive', 1005);
+check($retry['decision'] === 'seed' && $retry['state']['failures'] === 1, 'a failed preview seeds again after retry_after, keeping its failure count');
+$again = _sf_sp_preview_transition(['phase' => 'seeding'] + $retry['state'], ['type' => 'seed_failed', 'now' => 2000]);
+check($again['state']['retry_after'] === 2010, 'the backoff doubles');
+check(_sf_sp_preview_retry_seconds(50) === 120, 'the backoff stops at two minutes');
+$ok = _sf_sp_preview_transition($seeding, ['type' => 'seed_succeeded', 'build' => 'b1']);
+check($ok['state'] === ['phase' => 'ready', 'build' => 'b1', 'failures' => 0, 'retry_after' => null], 'a finished seed is ready on its build');
+$illegal = static function (callable $fn): bool { try { $fn(); return false; } catch (InvalidArgumentException) { return true; } };
+check($illegal(fn () => _sf_sp_preview_transition(['phase' => 'ready'], ['type' => 'seed_succeeded', 'build' => 'b1'])), 'only a seeding preview becomes ready');
+check($illegal(fn () => _sf_sp_preview_transition(['phase' => 'ready'], ['type' => 'seed_failed', 'now' => 1])), 'only a seeding preview fails');
+check($illegal(fn () => _sf_sp_preview_transition(['phase' => 'bogus'], ['type' => 'request', 'lock' => 'shared'])), 'an unknown preview phase is refused');
+// Prune safety: a reader's shared lock keeps the preview.
+check(_sf_sp_preview_transition($spPreview($readyState), ['type' => 'prune', 'lock' => 'busy'])['decision'] === 'skip', 'a preview a request still holds is not pruned');
+check(_sf_sp_preview_transition($spPreview($readyState), ['type' => 'prune', 'lock' => 'exclusive'])['decision'] === 'prune', 'a preview nobody holds is pruned');
+
+// Serving lane.
+check(_sf_sp_production_host(['route_name' => 'production']) && _sf_sp_production_host([]), 'a production host serves live');
+check(!_sf_sp_production_host(['immutable' => true]) && !_sf_sp_production_host(['route_name' => 'branch-x']), 'a version or branch host does not');
+check(_sf_sp_serving_lane(false, 'ver_a', 'ver_a') === 'live' && _sf_sp_serving_lane(false, 'ver_a', 'ver_b') === 'preview' && _sf_sp_serving_lane(false, null, 'ver_b') === 'preview', 'a version host serves live only for the live version');
+
+// Version lifecycle.
+$spVersion = static fn (array $overrides = []): array => _sf_sp_version_read_state($overrides + [
+    'version_id' => 'ver_b', 'lifecycle' => null, 'finalized' => null, 'ready' => null,
+    'live_version_id' => 'ver_a', 'current_version_id' => 'ver_a',
+]);
+check($spVersion()['phase'] === 'compiling', 'a version with no markers is compiling');
+$legacyFinalized = $spVersion(['finalized' => ['version_id' => 'ver_b', 'baseline_version_id' => 'ver_a']]);
+check($legacyFinalized['phase'] === 'preview_only' && $legacyFinalized['baseline_version_id'] === 'ver_a', 'a legacy finalized marker reads as preview_only with its baseline');
+check($spVersion(['finalized' => ['version_id' => 'ver_b']])['baseline_version_id'] === false, 'a finalized marker without a baseline records none');
+check($spVersion(['ready' => ['version_id' => 'ver_b'], 'live_version_id' => 'ver_b', 'current_version_id' => 'ver_b'])['phase'] === 'live_active', 'the live initialized version is live_active');
+check($spVersion(['ready' => ['version_id' => 'ver_b'], 'current_version_id' => 'ver_b'])['phase'] === 'live_initialized', 'an initialized version not yet routed is live_initialized');
+check($spVersion(['ready' => ['version_id' => 'ver_b']])['phase'] === 'superseded', 'an initialized version another one followed is superseded');
+check($spVersion(['finalized' => ['version_id' => 'ver_b', 'baseline_version_id' => 'ver_a'], 'lifecycle' => ['phase' => 'live_initialized']])['phase'] === 'preview_only', 'a lifecycle that says initialized without a ready marker initializes again');
+$init = _sf_sp_version_transition($legacyFinalized, ['type' => 'initialize', 'checks_live' => true, 'expected_live_version_id' => 'ver_a']);
+check($init['decision'] === 'initialize' && $init['recompile'] === false && $init['state']['phase'] === 'initializing', 'a promote checked against the live version initializes');
+check(_sf_sp_version_transition($legacyFinalized, ['type' => 'initialize', 'checks_live' => true, 'expected_live_version_id' => 'ver_z'])['code'] === 'spacepress_promote_live_changed', 'a promote checked against another live version is refused');
+check(_sf_sp_version_transition($spVersion(['finalized' => ['baseline_version_id' => 'ver_a'], 'live_version_id' => 'ver_b']), ['type' => 'initialize', 'checks_live' => true, 'expected_live_version_id' => 'ver_z'])['decision'] === 'initialize', 'a replay after its own route switch passes the live check');
+check(_sf_sp_version_transition($spVersion(['finalized' => ['baseline_version_id' => 'ver_0']]), ['type' => 'initialize'])['recompile'] === true, 'a stale baseline compiles again');
+check(_sf_sp_version_transition($spVersion(['finalized' => ['baseline_version_id' => 'ver_0'], 'current_version_id' => 'ver_b']), ['type' => 'initialize'])['recompile'] === false, 'an initialize that moved the baseline pointer to itself resumes');
+$legacyRecompile = $spVersion([
+    'finalized' => ['baseline_version_id' => 'ver_a'],
+    'lifecycle' => ['phase' => 'preview_only', 'baseline_version_id' => 'ver_0'],
+]);
+check(_sf_sp_version_transition($legacyRecompile, ['type' => 'initialize'])['recompile'] === false, 'a retry uses the recompile baseline recorded by an older engine');
+check(_sf_sp_version_transition($init['state'], ['type' => 'recompiled', 'baseline_version_id' => null])['state']['baseline_version_id'] === null, 'a recompile can record a null baseline');
+check(_sf_sp_version_transition($spVersion(['ready' => ['version_id' => 'ver_b']]), ['type' => 'initialize', 'checks_live' => true, 'expected_live_version_id' => 'ver_z'])['decision'] === 'noop', 'a rollback to an initialized version has nothing to migrate, whatever is live');
+check(_sf_sp_version_transition($spVersion(), ['type' => 'initialize'])['code'] === 'version_not_found', 'an unfinalized version does not initialize');
+$failedInit = _sf_sp_version_transition($init['state'] + ['live_version_id' => 'ver_a', 'current_version_id' => 'ver_a'], ['type' => 'initialize_failed', 'error' => 'boom']);
+check($failedInit['state']['phase'] === 'preview_only' && $failedInit['state']['last_error'] === 'boom' && $failedInit['state']['baseline_version_id'] === 'ver_a', 'a failed initialize goes back to preview_only and keeps its baseline');
+check(_sf_sp_version_transition($init['state'] + ['live_version_id' => null, 'current_version_id' => null], ['type' => 'initialized'])['state']['phase'] === 'live_initialized', 'an initialize records live_initialized');
+check(_sf_sp_version_transition($legacyFinalized, ['type' => 'activate', 'route_name' => 'production'])['code'] === 'spacepress_promote_initialize_required', 'a preview_only version never goes live by a route write');
+check(_sf_sp_version_transition($spVersion(['lifecycle' => ['phase' => 'initializing', 'baseline_version_id' => 'ver_a']]), ['type' => 'activate', 'route_name' => 'production'])['code'] === 'spacepress_promote_initialize_required', 'an initializing version never goes live');
+check(_sf_sp_version_transition($legacyFinalized, ['type' => 'activate', 'route_name' => 'branch-x'])['decision'] === 'allow', 'other routes serve a preview_only version');
+check(_sf_sp_version_transition($spVersion(), ['type' => 'activate', 'route_name' => 'branch-x'])['code'] === 'zero_v2_not_initialized', 'an unfinalized version serves on no route');
+check(_sf_sp_version_transition($spVersion(['ready' => ['version_id' => 'ver_b']]), ['type' => 'activate', 'route_name' => 'production'])['decision'] === 'allow', 'an initialized version goes live');
+check(_sf_sp_version_transition($spVersion(['ready' => ['version_id' => 'ver_b']]), ['type' => 'finalized', 'baseline_version_id' => 'ver_x'])['decision'] === 'noop', 'a replayed finalize never forgets an initialize');
+
+// The preview and version lifecycles on disk.
+$spRoot = realpath(sys_get_temp_dir()) . '/sf-sp-lifecycle-' . bin2hex(random_bytes(6)) . '/.stattic/storage';
+$spSpace = 'spc_lifecycle';
+$spCompiled = $spRoot . '/spaces/' . $spSpace . '/versions/ver_b/.spacepress-compiled';
+mkdir($spCompiled . '/store/runtime', 0777, true);
+mkdir($spCompiled . '/store/app', 0777, true);
+mkdir($spCompiled . '/store/build', 0777, true);
+file_put_contents($spCompiled . '/manifest.json', json_encode(['format' => SPACEFAST_SPACEPRESS_MANIFEST_FORMAT, 'build' => str_repeat('b', 64)]));
+mkdir($spRoot . '/spaces/' . $spSpace . '/routes', 0777, true);
+file_put_contents($spRoot . '/spaces/' . $spSpace . '/routes/production.json', json_encode(['route_name' => 'production', 'version_id' => 'ver_a']));
+check(!_stattic_spacepress_finalized($spCompiled), 'a compiling version is not finalized');
+_stattic_spacepress_version_store($spCompiled, _sf_sp_version_transition(_stattic_spacepress_version_state($spCompiled, 'ver_b'), ['type' => 'finalized', 'baseline_version_id' => 'ver_a'])['state']);
+check(_stattic_spacepress_finalized($spCompiled), 'a finalized version is finalized');
+check(json_decode((string) file_get_contents($spCompiled . '/finalized.json'), true) === ['version_id' => 'ver_b', 'baseline_version_id' => 'ver_a'], 'the lifecycle keeps the marker older engines read');
+check(_stattic_spacepress_version_state($spCompiled, 'ver_b')['phase'] === 'preview_only', 'the stored lifecycle reads back as preview_only');
+check(_stattic_spacepress_serving_lane($spRoot, $spSpace, 'ver_b', ['immutable' => true]) === 'preview', 'a version host serves a version production does not name as a preview');
+check(_stattic_spacepress_serving_lane($spRoot, $spSpace, 'ver_b', ['route_name' => 'production']) === 'live', 'a production host serves live');
+check(_stattic_spacepress_serving_lane($spRoot, $spSpace, 'ver_a') === 'live' && _stattic_runtime_version_is_preview($spRoot, $spSpace, 'ver_b'), 'a hostless lane reads the production route');
+$spPublishedSpace = 'spc_published_route';
+mkdir($spRoot . '/spaces/' . $spPublishedSpace . '/routes', 0777, true);
+file_put_contents($spRoot . '/spaces/' . $spPublishedSpace . '/routes/production.json', json_encode(['route_name' => 'production', 'version_id' => 'ver_b']));
+_stattic_runtime_write_space_overlay($spRoot, $spPublishedSpace, ['open' => false, 'versions' => ['production' => 'ver_a']]);
+check(_stattic_spacepress_serving_lane($spRoot, $spPublishedSpace, 'ver_a') === 'live'
+    && _stattic_runtime_version_is_preview($spRoot, $spPublishedSpace, 'ver_b'), 'hostless binding follows the published version after a source pointer changes');
+check(_stattic_spacepress_serving_lane($spRoot, $spPublishedSpace, 'ver_a', ['immutable' => true]) === 'live'
+    && _stattic_spacepress_serving_lane($spRoot, $spPublishedSpace, 'ver_b', ['immutable' => true]) === 'preview', 'immutable hosts use the same live database binding as the published route');
+check(_stattic_spacepress_is_preview($spRoot, $spSpace, 'ver_b', ['immutable' => true]), 'the binder binds the version host as a preview');
+file_put_contents($spRoot . '/spaces/' . $spSpace . '/routes/production.json', '{not json');
+check(_stattic_spacepress_is_preview($spRoot, $spSpace, 'ver_b', ['immutable' => true]), 'an unreadable live route binds as a preview, never as live');
+file_put_contents($spRoot . '/spaces/' . $spSpace . '/routes/production.json', json_encode(['route_name' => 'production', 'version_id' => 'ver_a']));
+
+// A preview directory: readiness, state markers and prune locking.
+$spPreviews = $spRoot . '/spaces/' . $spSpace . '/previews';
+$spDir = _stattic_spacepress_preview_dir($spRoot, $spSpace, 'ver_b');
+mkdir($spDir . '/store/ready', 0777, true);
+foreach (['runtime', 'app', 'build'] as $entry) symlink($spCompiled . '/store/' . $entry, $spDir . '/store/' . $entry);
+file_put_contents($spDir . '/scope', str_repeat('a', 32));
+copy($spCompiled . '/manifest.json', $spDir . '/manifest.json');
+(static function (string $path): void {
+    $sqlite = new PDO('sqlite:' . $path);
+    $sqlite->exec('CREATE TABLE t (v TEXT); INSERT INTO t VALUES (\'kept\');');
+})($spDir . '/database.sqlite');
+check(_stattic_spacepress_preview_database_sound($spDir . '/database.sqlite'), 'a real SQLite preview database is sound');
+$spSound = (string) file_get_contents($spDir . '/database.sqlite');
+file_put_contents($spDir . '/database.sqlite', substr($spSound, 0, 100) . str_repeat("\xff", strlen($spSound) - 100));
+check(!_stattic_spacepress_preview_database_sound($spDir . '/database.sqlite'), 'SQLite refuses a database whose pages are garbage');
+file_put_contents($spDir . '/database.sqlite', $spSound);
+check(!_stattic_spacepress_preview_ready($spRoot, $spSpace, 'ver_b'), 'cron sees no ready preview before its state says ready');
+_stattic_spacepress_preview_store_state($spDir, 'ver_b', ['phase' => 'ready', 'build' => str_repeat('b', 64), 'failures' => 0, 'retry_after' => null]);
+check(_stattic_spacepress_preview_ready($spRoot, $spSpace, 'ver_b'), 'cron sees a ready preview');
+check(json_decode((string) file_get_contents($spDir . '/ready.json'), true)['build'] === str_repeat('b', 64), 'a ready preview keeps the marker older engines read');
+unlink($spDir . '/database.sqlite');
+check(!_stattic_spacepress_preview_ready($spRoot, $spSpace, 'ver_b'), 'cron sees no ready preview once its database is gone');
+file_put_contents($spDir . '/database.sqlite', $spSound);
+file_put_contents($spDir . '/database-corrupt', str_repeat('b', 32));
+check(_stattic_spacepress_preview_ready($spRoot, $spSpace, 'ver_b'), 'a corruption receipt from another scope does not affect readiness');
+file_put_contents($spDir . '/database-corrupt', str_repeat('a', 32));
+check(!_stattic_spacepress_preview_ready($spRoot, $spSpace, 'ver_b'), 'a preview with a current corruption receipt needs repair');
+unlink($spDir . '/database-corrupt');
+_stattic_spacepress_preview_store_state($spDir, 'ver_b', ['phase' => 'failed', 'build' => null, 'failures' => 1, 'retry_after' => time() + 5]);
+check(!is_file($spDir . '/ready.json'), 'a preview that is not ready has no marker an older engine would serve');
+_stattic_spacepress_preview_store_state($spDir, 'ver_b', ['phase' => 'ready', 'build' => str_repeat('b', 64), 'failures' => 0, 'retry_after' => null]);
+// A reader in another process holds the preview: prune leaves it.
+$spReader = proc_open([PHP_BINARY, '-r', '$h = fopen($argv[1], "c"); flock($h, LOCK_SH); echo "held\n"; fgets(STDIN);', $spDir . '/.preview.lock'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $spReaderPipes);
+check(trim((string) fgets($spReaderPipes[1])) === 'held', 'the reader holds the preview lock');
+_stattic_spacepress_preview_prune_one($spPreviews, 'ver_b');
+check(is_dir($spDir) && _stattic_spacepress_preview_ready($spRoot, $spSpace, 'ver_b'), 'a prune never removes a preview a request still serves');
+fwrite($spReaderPipes[0], "\n");
+fclose($spReaderPipes[0]);
+fclose($spReaderPipes[1]);
+proc_close($spReader);
+// An older engine's seeder holds only .seed.lock.
+$spSeeder = proc_open([PHP_BINARY, '-r', '$h = fopen($argv[1], "c"); flock($h, LOCK_EX); echo "held\n"; fgets(STDIN);', $spDir . '/.seed.lock'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $spSeederPipes);
+check(trim((string) fgets($spSeederPipes[1])) === 'held', 'an older seeder holds the seed lock');
+_stattic_spacepress_preview_prune_one($spPreviews, 'ver_b');
+check(is_dir($spDir), 'a prune never removes a preview an older engine still seeds');
+fwrite($spSeederPipes[0], "\n");
+fclose($spSeederPipes[0]);
+fclose($spSeederPipes[1]);
+proc_close($spSeeder);
+_stattic_spacepress_preview_prune_one($spPreviews, 'ver_b');
+check(!is_dir($spDir) && glob($spPreviews . '/.pruned-*') === [], 'a preview nobody holds is pruned whole');
+_stattic_runtime_rm_recursive($spRoot);
+unset($spSound, $spPreview, $spRequest, $legacyReady, $legacyUnpinned, $readyState, $damaged, $dead, $seeding, $failed, $failedRead, $backoff, $retry, $again, $ok, $illegal, $spVersion, $legacyFinalized, $init, $failedInit, $spRoot, $spSpace, $spCompiled, $spPreviews, $spDir, $spReader, $spReaderPipes, $spSeeder, $spSeederPipes);
 
 check(
     _stattic_access_url_with_params('/pricing#spacefastCommentThread=cmt_1', ['sf_access' => 'no-grant'])

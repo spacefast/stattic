@@ -458,6 +458,11 @@ if (class_exists('WP_MySQL_On_SQLite')) {
                 }
 
                 return $stmt;
+            } catch (Throwable $error) {
+                if (function_exists('_stattic_spacepress_preview_database_error')) {
+                    _stattic_spacepress_preview_database_error($error, $this->db_path);
+                }
+                throw $error;
             } finally {
                 $this->active_write_kind = null;
                 $this->active_write_table = null;
@@ -1025,6 +1030,9 @@ if (class_exists('WP_SQLite_DB')) {
                 $this->dbh = $dbh;
                 $GLOBALS['@pdo'] = $dbh->get_sqlite_pdo();
             } catch (Throwable $e) {
+                if (function_exists('_stattic_spacepress_preview_database_error')) {
+                    _stattic_spacepress_preview_database_error($e, DB_PATH);
+                }
                 $this->last_error = $e->getMessage();
             }
 

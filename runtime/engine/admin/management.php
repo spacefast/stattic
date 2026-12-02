@@ -411,10 +411,266 @@ function _stattic_runtime_finalize_version(string $privateRoot, string $spaceId,
         ? _stattic_runtime_id($body['upload_id'], 'upload_id')
         : '';
     $session = $uploadId !== '' ? _stattic_runtime_publish_session_load($privateRoot, $spaceId, $uploadId) : null;
-    if ($session === null || ($session['space_id'] ?? null) !== $spaceId || ($session['version_id'] ?? null) !== $versionId) {
+    if (($session['space_id'] ?? null) !== $spaceId || ($session['version_id'] ?? null) !== $versionId) {
+        $session = null;
+    }
+
+    require_once __DIR__ . '/../deprecated/zero-v2/zero-v2.php';
+    require_once __DIR__ . '/../shared/spacepress.php';
+    $versionRoot = _stattic_version_root($privateRoot, $spaceId, $versionId);
+    $compiled = _stattic_spacepress_version_root($versionRoot);
+    $spacePressState = $compiled === null ? null : _stattic_spacepress_version_state($compiled, $versionId);
+    $initialized = $spacePressState !== null && _sf_sp_version_initialized($spacePressState);
+    $wordPressRan = $initialized || ($compiled !== null && _stattic_spacepress_initialization_receipt($compiled));
+    $progress = _stattic_runtime_post_finalize_progress($versionRoot);
+    if (($progress['state'] ?? null) === 'complete') {
+        _stattic_runtime_finalize_idempotent_ready_response($privateRoot, $spaceId, $versionId, $body, $claims, $session === null ? null : $uploadId);
+        _stattic_problem_response(503, 'private_storage_unavailable', 'The completed version catalog is unavailable. Retry shortly.');
+    }
+
+    $storedFunctions = null;
+    $nativeCommitted = _stattic_runtime_version_finalized($versionRoot);
+    if ($nativeCommitted) {
+        $storedFunctions = _stattic_runtime_read_json($versionRoot . '/functions/config.json');
+        if ($storedFunctions !== null && !is_array($storedFunctions)) {
+            _stattic_problem_response(503, 'private_storage_unavailable', 'The stored Functions configuration is unavailable. Retry shortly.');
+        }
+    }
+    // A released compiler did not record post-compile progress. Functions
+    // routes can still be recovered from a stored config, and a WordPress
+    // receipt can still finish an interrupted direct activation.
+    $functionsRoutes = $storedFunctions === null ? 'ready' : _stattic_version_functions_routes_state($versionRoot);
+    if ($functionsRoutes === 'unavailable') {
+        _stattic_problem_response(503, 'private_storage_unavailable', 'The stored Functions configuration is unavailable. Retry shortly.');
+    }
+    $resumeFinalize = $progress !== null
+        || ($compiled !== null && $wordPressRan && (!$initialized || $session !== null))
+        || $functionsRoutes === 'missing';
+    if (!$resumeFinalize) {
+        $session = _stattic_runtime_finalize_upload_session($privateRoot, $spaceId, $versionId, $uploadId, $session, $body, $claims);
+    }
+
+    $metadata = null;
+    if ($resumeFinalize) {
+        $metadata = _stattic_runtime_read_json($versionRoot . '/metadata.json');
+        _stattic_runtime_check_post_finalize_input($progress, $metadata);
+        $catalog = $nativeCommitted && is_array($metadata)
+            && ($metadata['spaceId'] ?? null) === $spaceId && ($metadata['versionId'] ?? null) === $versionId
+            ? _stattic_runtime_version_catalog($privateRoot, $spaceId, $versionId, $metadata)
+            : null;
+        if ($catalog === null) {
+            _stattic_problem_response(503, 'private_storage_unavailable', 'The compiled version artifacts are unavailable. Retry shortly.');
+        }
+        if ($progress === null && $compiled !== null && !$wordPressRan
+            && (!_sf_sp_version_finalized($spacePressState) || !is_file($compiled . '/variables.json'))) {
+            _stattic_problem_response(503, 'private_storage_unavailable', 'The stored SpacePress finalize inputs are unavailable. Retry shortly.');
+        }
+        $finalized = ['fileCount' => count($catalog['paths'])];
+        $baseline = $progress !== null
+            ? ($progress['baseline_version_id'] ?? null)
+            : ($spacePressState['baseline_version_id'] ?? null);
+    }
+
+    $artifactBody = $progress['body'] ?? $body;
+    $functionsFinalize = ($resumeFinalize ? $storedFunctions : null)
+        ?? (is_array($artifactBody['functions'] ?? null) ? $artifactBody['functions'] : null);
+    // A version finalized without activating production is a preview: its D1
+    // migrations run on its own scope. Promotion migrates the live scope.
+    // A superseded worker can still finish the compiled preview. Starting live
+    // migrations requires production intent in both the compile and this request.
+    $initializeProduction = ($progress['initialize_production'] ?? true)
+        && is_array($body['activate'] ?? null)
+        && _stattic_runtime_activation_route_name($body['activate']) === 'production';
+    $liveD1Prepared = $functionsFinalize !== null && $initializeProduction;
+    if ($functionsFinalize !== null) {
+        _stattic_runtime_apply_d1_migrations($functionsFinalize, $privateRoot, $spaceId, $liveD1Prepared ? null : $versionId);
+    }
+    $zeroLock = $resumeFinalize && $compiled !== null
+        ? _stattic_zero_v2_lock($privateRoot, $spaceId)
+        : ($session !== null && !$resumeFinalize ? _stattic_zero_v2_finalize_lock($privateRoot, $spaceId, $session) : null);
+    try {
+        if (!$resumeFinalize) {
+            // The migration baseline the compile reads, under the same lock.
+            $baseline = _stattic_spacepress_current_version($privateRoot, $spaceId);
+            $finalized = _stattic_runtime_finalize_with_rust($privateRoot, $spaceId, $versionId, $uploadId, $session, $body);
+            clearstatcache();
+            $compiled = _stattic_spacepress_version_root($versionRoot, refresh: true);
+            $progress = _stattic_runtime_post_finalize_progress($versionRoot);
+        }
+        $zeroV2Initialized = $compiled === null && _stattic_zero_v2_version_state($versionRoot) === 'ready';
+        // A previous request may have settled this build before we acquired the lock.
+        if ($compiled !== null && $resumeFinalize) {
+            $spacePressState = _stattic_spacepress_version_state($compiled, $versionId);
+            $initialized = _sf_sp_version_initialized($spacePressState);
+            $wordPressRan = $initialized || _stattic_spacepress_initialization_receipt($compiled);
+        }
+        $finishInitialization = $compiled !== null && !$initialized && ($wordPressRan || $initializeProduction);
+        if ($resumeFinalize && $finishInitialization && !$wordPressRan
+            && $baseline !== _stattic_spacepress_current_version($privateRoot, $spaceId)) {
+            _stattic_problem_response(409, 'spacepress_promote_baseline_stale', 'The SpacePress migration baseline changed. Publish this version again.');
+        }
+        $writeArtifacts = static fn () => _stattic_runtime_write_finalize_artifacts(
+            $versionRoot,
+            $artifactBody,
+            $functionsFinalize,
+            functionsStored: $resumeFinalize && $storedFunctions !== null,
+            resuming: $resumeFinalize,
+            throwOnFailure: $progress !== null || $compiled !== null || $resumeFinalize,
+        );
+        try {
+            if (!$initializeProduction && !$wordPressRan && $compiled !== null && _stattic_spacepress_initialization_pending($compiled)) {
+                _stattic_spacepress_require_initialization_receipt($compiled);
+            }
+            if (!$resumeFinalize || ($progress !== null && !$wordPressRan && !$zeroV2Initialized && ($spacePressState['phase'] ?? null) !== 'initializing')) {
+                _stattic_zero_v2_write_variables($privateRoot, $spaceId, $versionId, $artifactBody['zero_v2']['variableValues'] ?? [], $artifactBody['zero_v2']['previewVariableValues'] ?? null);
+                require_once __DIR__ . '/../deprecated/zero-v2/zero-v2-realtime.php';
+                _stattic_zero_v2_write_realtime($privateRoot, $spaceId, $versionId, $artifactBody['zero_v2']['realtime'] ?? null);
+                if ($compiled !== null) {
+                    $finalizedStep = _sf_sp_version_transition(
+                        _stattic_spacepress_version_state($compiled, $versionId),
+                        ['type' => 'finalized', 'baseline_version_id' => $baseline],
+                    );
+                    if ($finalizedStep['decision'] === 'stored') _stattic_spacepress_version_store($compiled, $finalizedStep['state'], true);
+                }
+            }
+            if ($compiled === null) {
+                _stattic_zero_v2_initialize($privateRoot, $spaceId, $versionId, $artifactBody);
+            } elseif ($finishInitialization) {
+                _stattic_spacepress_initialize($privateRoot, $spaceId, $versionId, $artifactBody, beforeReady: $writeArtifacts);
+            } elseif (!$initialized) {
+                require_once __DIR__ . '/../shared/spacepress-preview.php';
+                _stattic_spacepress_preview_require_platform($privateRoot);
+            }
+        } catch (StatticRuntimePrivateStorageUnavailable) {
+            _stattic_problem_response(503, 'private_storage_unavailable', 'Runtime private storage is unavailable. Retry shortly.');
+        } catch (SpacePressInitializationNeedsRepair $error) {
+            _stattic_problem_response(409, SpacePressInitializationNeedsRepair::PROBLEM_CODE, $error->getMessage());
+        } catch (SpacePressInitializationCommitException $error) {
+            _stattic_problem_response(503, 'spacepress_initialize_commit_pending', $error->getMessage());
+        } catch (Throwable $error) {
+            _stattic_problem_response(422, 'zero_v2_initialize_failed', 'Zero could not initialize against this box WordPress platform.', ['details' => ['reason' => $error->getMessage()]]);
+        }
+        if (!$finishInitialization) {
+            // The ready callback only runs when WordPress initializes or resumes.
+            try {
+                $writeArtifacts();
+            } catch (StatticRuntimePrivateStorageUnavailable) {
+                _stattic_problem_response(503, 'private_storage_unavailable', 'Runtime private storage is unavailable. Retry shortly.');
+            }
+        }
+    } finally {
+        if (is_resource($zeroLock)) {
+            require_once __DIR__ . '/../shared/lock.php';
+            _stattic_lock_release($zeroLock);
+        }
+    }
+    if ($progress !== null) {
+        try {
+            _stattic_runtime_write_json_atomic($versionRoot . '/post-finalize.json', [
+                'state' => 'complete',
+                'input_sha256' => $progress['input_sha256'],
+            ], true);
+        } catch (StatticRuntimePrivateStorageUnavailable) {
+            _stattic_problem_response(503, 'private_storage_unavailable', 'The finalize receipt could not be recorded. Retry shortly.');
+        }
+    }
+    // Release the upload only after every post-finalize artifact is on disk.
+    if ($session !== null) _stattic_runtime_publish_session_release($privateRoot, $spaceId, $uploadId);
+    $finalizedEvent = [
+        'event' => 'version_finalized',
+        'space_id' => $spaceId,
+        'version_id' => $versionId,
+        'upload_id' => $uploadId,
+        'file_count' => (int) $finalized['fileCount'],
+    ];
+    if (isset($body['activate']) && is_array($body['activate'])) {
+        $activation = $body['activate'];
+        $routeName = _stattic_runtime_activation_route_name($activation);
+        $pointer = _stattic_runtime_write_route_pointer($privateRoot, $spaceId, $routeName, $versionId, $activation, $claims, true, liveD1Prepared: $liveD1Prepared);
+        $activationEventId = is_string($pointer['activation_event_id'] ?? null)
+            ? $pointer['activation_event_id']
+            : null;
+        $purge = is_array($pointer['purge'] ?? null) ? $pointer['purge'] : null;
+        $changedPaths = is_array($pointer['changed_paths'] ?? null) ? $pointer['changed_paths'] : [];
+        $finalizedEvent['route_name'] = $routeName;
+        if ($changedPaths !== []) {
+            $finalizedEvent['changed_paths'] = $changedPaths;
+        }
+        if (is_string($activation['previous_version_id'] ?? null) && $activation['previous_version_id'] !== '') {
+            $finalizedEvent['previous_version_id'] = $activation['previous_version_id'];
+        }
+    }
+    _stattic_runtime_journal_management_diagnostic($privateRoot, $claims, $finalizedEvent);
+    _stattic_runtime_finalize_ready_response(
+        $privateRoot,
+        $spaceId,
+        $versionId,
+        $versionRoot,
+        $activationEventId ?? null,
+        $metadata,
+        $purge ?? null,
+        // The one field that CANNOT come from immutable metadata: what this run
+        // cost. It describes the run, not the version, so it rides the
+        // finalizer's envelope and stops here on a replay.
+        is_array($finalized['telemetry'] ?? null) ? $finalized['telemetry'] : null,
+    );
+}
+
+/** Read the compiler's record. A missing file identifies a released compiler. */
+function _stattic_runtime_post_finalize_progress(string $versionRoot): ?array
+{
+    $progress = _stattic_read_post_finalize_progress($versionRoot);
+    if ($progress === false) {
+        _stattic_problem_response(503, 'private_storage_unavailable', 'The finalize progress record is unavailable. Retry shortly.');
+    }
+    return $progress;
+}
+
+function _stattic_runtime_check_post_finalize_input(?array $progress, mixed $metadata): void
+{
+    if ($progress !== null && $progress['input_sha256'] !== ($metadata['finalizeInputSha256'] ?? null)) {
+        _stattic_problem_response(503, 'private_storage_unavailable', 'The finalize progress record does not match the compiled version. Retry shortly.');
+    }
+}
+
+function _stattic_runtime_require_post_finalize_complete(string $versionRoot): void
+{
+    if (in_array(_stattic_runtime_version_admission_state($versionRoot), ['pending', 'dispatch_unknown'], true)) {
+        _stattic_runtime_refuse_pending_finalize();
+    }
+}
+
+function _stattic_runtime_refuse_pending_finalize(): never
+{
+    _stattic_problem_response(503, 'private_storage_unavailable', 'The version is still committing finalize artifacts. Retry shortly.');
+}
+
+function _stattic_runtime_require_hostname_versions_complete(string $privateRoot, string $spaceId, array $routes, ?array $activation = null): void
+{
+    $routing = [];
+    if ($activation !== null) {
+        $routing['targets'][$activation['route_name']] = $activation;
+    }
+    foreach ($routes as $route) {
+        $resolved = _stattic_runtime_resolve_route_target($privateRoot, $spaceId, $route['target'], $routing);
+        if ($resolved !== null && _stattic_runtime_admitted_binding_version($privateRoot, $spaceId, $route, $resolved, $routing) === null) {
+            _stattic_runtime_refuse_pending_finalize();
+        }
+    }
+}
+
+function _stattic_runtime_finalize_upload_session(
+    string $privateRoot,
+    string $spaceId,
+    string $versionId,
+    string $uploadId,
+    ?array $session,
+    array $body,
+    array $claims,
+): array {
+    if ($session === null) {
         $descriptor = $body['session'] ?? null;
-        $versionRoot = _stattic_version_root($privateRoot, $spaceId, $versionId);
-        if (is_array($descriptor) && !is_dir($versionRoot)) {
+        if (is_array($descriptor) && !is_dir(_stattic_version_root($privateRoot, $spaceId, $versionId))) {
             $session = _stattic_runtime_materialize_lazy_upload_session($privateRoot, $uploadId, [
                 'space_id' => $spaceId,
                 'version_id' => $versionId,
@@ -465,112 +721,34 @@ function _stattic_runtime_finalize_version(string $privateRoot, string $spaceId,
         _stattic_runtime_generated_files($privateRoot, $spaceId, $body['generated_files'] ?? null),
     );
     _stattic_runtime_publish_session_require_complete($session);
-    require_once __DIR__ . '/../deprecated/zero-v2/zero-v2.php';
-    $functionsFinalize = is_array($body['functions'] ?? null) ? $body['functions'] : null;
-    // A version finalized without activating production is a preview: its D1
-    // migrations run on its own scope. Promotion migrates the live scope.
-    $liveD1Prepared = false;
-    if ($functionsFinalize !== null) {
-        $liveD1Prepared = is_array($body['activate'] ?? null) && _stattic_runtime_activation_route_name($body['activate']) === 'production';
-        _stattic_runtime_apply_d1_migrations($functionsFinalize, $privateRoot, $spaceId, $liveD1Prepared ? null : $versionId);
+    return $session;
+}
+
+function _stattic_runtime_write_finalize_artifacts(
+    string $versionRoot,
+    array $body,
+    ?array $functions,
+    bool $functionsStored,
+    bool $resuming,
+    bool $throwOnFailure,
+): void {
+    if (!$resuming || _sf_path_verifiably_absent($versionRoot . '/zero/config.json')) {
+        _stattic_legacy_zero_write_version_config($versionRoot, $body);
     }
-    $zeroLock = _stattic_zero_v2_finalize_lock($privateRoot, $spaceId, $session);
-    try {
-        // The migration baseline the compile reads (finalize-rust.php), under the same lock.
-        require_once __DIR__ . '/../shared/spacepress.php';
-        $baseline = _stattic_spacepress_current_version($privateRoot, $spaceId);
-        $finalized = _stattic_runtime_finalize_with_rust($privateRoot, $spaceId, $versionId, $uploadId, $session, $body);
-        try {
-            _stattic_zero_v2_write_variables($privateRoot, $spaceId, $versionId, $body['zero_v2']['variableValues'] ?? [], $body['zero_v2']['previewVariableValues'] ?? null);
-            require_once __DIR__ . '/../deprecated/zero-v2/zero-v2-realtime.php';
-            _stattic_zero_v2_write_realtime($privateRoot, $spaceId, $versionId, $body['zero_v2']['realtime'] ?? null);
-            require_once __DIR__ . '/../shared/spacepress.php';
-            $compiled = _stattic_spacepress_version_root(_stattic_version_root($privateRoot, $spaceId, $versionId));
-            if ($compiled !== null) {
-                // A SpacePress preview touches no database at finalize: it seeds a
-                // SQLite database of its own on its first visit. Only a version
-                // the production route selects initializes on the Space's
-                // WordPress, here or at promote, against the baseline its
-                // migrations were compiled for.
-                _stattic_runtime_write_json_atomic($compiled . '/finalized.json', [
-                    'version_id' => $versionId,
-                    'baseline_version_id' => $baseline,
-                ]);
-                if (isset($body['activate']) && is_array($body['activate']) && _stattic_runtime_activation_route_name($body['activate']) === 'production') {
-                    _stattic_zero_v2_initialize($privateRoot, $spaceId, $versionId, $body);
-                } else {
-                    require_once __DIR__ . '/../shared/spacepress-preview.php';
-                    _stattic_spacepress_preview_require_platform($privateRoot);
-                }
-            } else {
-                _stattic_zero_v2_initialize($privateRoot, $spaceId, $versionId, $body);
-            }
-        } catch (Throwable $error) {
-            _stattic_problem_response(422, 'zero_v2_initialize_failed', 'Zero could not initialize against this box WordPress platform.', ['details' => ['reason' => $error->getMessage()]]);
+    if ($functions !== null) {
+        _stattic_runtime_write_functions_config_artifact($versionRoot, $functions, $functionsStored, $throwOnFailure);
+    }
+    foreach ([
+        'connectors_token' => STATTIC_CONNECTORS_TOKEN_PATH,
+        'connectors_types' => STATTIC_SPACE_CLIENT_TYPES_PATH,
+    ] as $key => $relativePath) {
+        $value = $body[$key] ?? null;
+        $path = $versionRoot . '/' . $relativePath;
+        if (is_string($value) && $value !== '' && (!$resuming || !is_file($path))) {
+            _stattic_runtime_write_private_string($path, $value, $throwOnFailure);
         }
-    } finally {
-        if (is_resource($zeroLock)) {
-            require_once __DIR__ . '/../shared/lock.php';
-            _stattic_lock_release($zeroLock);
-        }
-    }
-    $versionRoot = _stattic_version_root($privateRoot, $spaceId, $versionId);
-    _stattic_legacy_zero_write_version_config($versionRoot, $body);
-    if ($functionsFinalize !== null) {
-        _stattic_runtime_write_functions_config_artifact($versionRoot, $functionsFinalize);
-    }
-    // The version's one connectors credential, for its pages, worker and capsule.
-    $connectorsToken = $body['connectors_token'] ?? null;
-    if (is_string($connectorsToken) && $connectorsToken !== '') {
-        _stattic_runtime_write_private_string($versionRoot . '/' . STATTIC_CONNECTORS_TOKEN_PATH, $connectorsToken);
-    }
-    // Every version's no-build client has types, with or without roles.
-    $connectorsTypes = $body['connectors_types'] ?? null;
-    if (is_string($connectorsTypes) && $connectorsTypes !== '') {
-        _stattic_runtime_write_private_string($versionRoot . '/' . STATTIC_SPACE_CLIENT_TYPES_PATH, $connectorsTypes);
     }
     _stattic_runtime_apply_zero_migrations($versionRoot);
-    // Release the upload session only after every post-finalize artifact is
-    // durably on disk so a failure in any artifact write remains retryable.
-    _stattic_runtime_publish_session_release($privateRoot, $spaceId, $uploadId);
-    $finalizedEvent = [
-        'event' => 'version_finalized',
-        'space_id' => $spaceId,
-        'version_id' => $versionId,
-        'upload_id' => $uploadId,
-        'file_count' => (int) $finalized['fileCount'],
-    ];
-    if (isset($body['activate']) && is_array($body['activate'])) {
-        $activation = $body['activate'];
-        $routeName = _stattic_runtime_activation_route_name($activation);
-        $pointer = _stattic_runtime_write_route_pointer($privateRoot, $spaceId, $routeName, $versionId, $activation, $claims, true, liveD1Prepared: $liveD1Prepared);
-        $activationEventId = is_string($pointer['activation_event_id'] ?? null)
-            ? $pointer['activation_event_id']
-            : null;
-        $purge = is_array($pointer['purge'] ?? null) ? $pointer['purge'] : null;
-        $changedPaths = is_array($pointer['changed_paths'] ?? null) ? $pointer['changed_paths'] : [];
-        $finalizedEvent['route_name'] = $routeName;
-        if ($changedPaths !== []) {
-            $finalizedEvent['changed_paths'] = $changedPaths;
-        }
-        if (is_string($activation['previous_version_id'] ?? null) && $activation['previous_version_id'] !== '') {
-            $finalizedEvent['previous_version_id'] = $activation['previous_version_id'];
-        }
-    }
-    _stattic_runtime_journal_management_diagnostic($privateRoot, $claims, $finalizedEvent);
-    _stattic_runtime_finalize_ready_response(
-        $privateRoot,
-        $spaceId,
-        $versionId,
-        $versionRoot,
-        $activationEventId ?? null,
-        null,
-        $purge ?? null,
-        // The one field that CANNOT come from immutable metadata: what this run
-        // cost. It describes the run, not the version, so it rides the
-        // finalizer's envelope and stops here on a replay.
-        is_array($finalized['telemetry'] ?? null) ? $finalized['telemetry'] : null,
-    );
 }
 
 /**
@@ -603,6 +781,7 @@ function _stattic_runtime_activation_route_name(array $activation): string
  */
 function _stattic_runtime_finalize_ready_response(string $privateRoot, string $spaceId, string $versionId, string $versionRoot, ?string $activationEventId = null, ?array $metadata = null, ?array $purge = null, ?array $telemetry = null): never
 {
+    _stattic_runtime_require_post_finalize_complete($versionRoot);
     require_once __DIR__ . '/../deprecated/zero-v2/zero-v2.php';
     $metadata ??= _stattic_runtime_read_json($versionRoot . '/metadata.json');
     require_once __DIR__ . '/../shared/spacepress-preview.php';
@@ -651,6 +830,26 @@ function _stattic_runtime_finalize_ready_response(string $privateRoot, string $s
         ? $metadata['previewImagePath']
         : null;
     $routeInventory = _stattic_runtime_finalize_route_inventory($metadata);
+    $variableReceipt = [];
+    if ($spacepressRoot !== null) {
+        $functions = _stattic_runtime_functions_variable_digests($versionRoot);
+        if (_sf_sp_version_initialized(_stattic_spacepress_version_state($spacepressRoot, $versionId))) {
+            $variableReceipt['runtime_variable_digests'] = [
+                'spacepress' => _stattic_spacepress_variable_digests(_stattic_runtime_read_json_strict($spacepressRoot . '/variables.json') ?? []),
+                'functions' => $functions ?? (object) [],
+            ];
+        } elseif ($functions !== null) {
+            // Previews serve their own WordPress binding, even when a superseded
+            // production finalize left a different set in variables.json.
+            $preview = _stattic_runtime_read_json_strict($spacepressRoot . '/variables-preview.json');
+            if ($preview !== null) {
+                $variableReceipt['preview_variable_digests'] = [
+                    'spacepress' => _stattic_spacepress_variable_digests($preview),
+                    'functions' => $functions,
+                ];
+            }
+        }
+    }
     _stattic_json_response(200, [
         'space_id' => $spaceId,
         'version_id' => $versionId,
@@ -678,6 +877,7 @@ function _stattic_runtime_finalize_ready_response(string $privateRoot, string $s
         ]] : []),
         'diagnostics' => _stattic_runtime_metadata_list($metadata, 'diagnostics'),
         'variable_digests' => is_array($metadata['variableDigests'] ?? null) ? (object) $metadata['variableDigests'] : (object) [],
+        ...$variableReceipt,
         'system_variable_dependencies' => _stattic_runtime_metadata_list($metadata, 'systemVariableDependencies'),
         'routing' => _stattic_runtime_finalize_routing($metadata),
         ...($routeInventory !== null ? ['route_inventory' => $routeInventory] : []),
@@ -686,20 +886,6 @@ function _stattic_runtime_finalize_ready_response(string $privateRoot, string $s
         ...($activationEventId !== null ? ['activation_event_id' => $activationEventId] : []),
         ...($purge !== null ? ['purge' => $purge] : []),
     ]);
-}
-
-function _stattic_runtime_finalize_route_inventory(?array $metadata): ?array
-{
-    $inventory = $metadata['routeInventory'] ?? null;
-    if (
-        !is_array($inventory)
-        || ($inventory['format'] ?? null) !== 'stattic.route-inventory.v1'
-        || !is_array($inventory['routes'] ?? null)
-        || !array_is_list($inventory['routes'])
-    ) {
-        return null;
-    }
-    return $inventory;
 }
 
 function _stattic_runtime_metadata_list(?array $metadata, string $key): array
@@ -744,7 +930,7 @@ function _stattic_runtime_finalize_routing(?array $metadata): array
     return $response;
 }
 
-function _stattic_runtime_finalize_idempotent_ready_response(string $privateRoot, string $spaceId, string $versionId, array $body = [], array $claims = []): void
+function _stattic_runtime_finalize_idempotent_ready_response(string $privateRoot, string $spaceId, string $versionId, array $body, array $claims, ?string $releaseUploadId = null): void
 {
     $versionRoot = _stattic_version_root($privateRoot, $spaceId, $versionId);
     $metadata = _stattic_runtime_read_json($versionRoot . '/metadata.json');
@@ -756,6 +942,22 @@ function _stattic_runtime_finalize_idempotent_ready_response(string $privateRoot
     ) {
         return;
     }
+
+    $progress = _stattic_runtime_post_finalize_progress($versionRoot);
+    _stattic_runtime_check_post_finalize_input($progress, $metadata);
+    if ($progress === null) {
+        $compiled = _stattic_spacepress_version_root($versionRoot);
+        if (($compiled !== null && (!_sf_sp_version_finalized(_stattic_spacepress_version_state($compiled, $versionId)) || !is_file($compiled . '/variables.json')))
+            || (_stattic_zero_v2_version_state($versionRoot) === 'uninitialized' && $compiled === null)
+            || ((isset($body['functions']) || _stattic_version_catalog_declares_functions($metadata))
+                && !is_file($versionRoot . '/functions/config.json'))) {
+            _stattic_problem_response(503, 'private_storage_unavailable', 'The compiled version is missing finalize artifacts. Retry shortly.');
+        }
+    }
+    if ($progress !== null && _stattic_runtime_version_catalog($privateRoot, $spaceId, $versionId, $metadata) === null) {
+        _stattic_problem_response(503, 'private_storage_unavailable', 'The completed version catalog is unavailable. Retry shortly.');
+    }
+    if ($releaseUploadId !== null) _stattic_runtime_publish_session_release($privateRoot, $spaceId, $releaseUploadId);
 
     // A retried finalize+activate must still sync the route pointer: the
     // first attempt may have died after finalizing artifacts but before the
@@ -1136,18 +1338,26 @@ function _stattic_runtime_ack_callback_events(string $privateRoot): void
 // the worker's broker credential, so it lives BESIDE the version's file tree. A
 // publish reaches `files/` and nothing else, so no upload can forge it. Fields
 // are copied one by one so an unrecognised key cannot land in it either.
-function _stattic_runtime_write_functions_config_artifact(string $versionRoot, array $functions): void
-{
-    _stattic_runtime_write_json_atomic(
-        $versionRoot . '/functions/config.json',
-        _stattic_runtime_functions_config_artifact($functions)
-    );
+function _stattic_runtime_write_functions_config_artifact(
+    string $versionRoot,
+    array $functions,
+    bool $configStored = false,
+    bool $throwOnFailure = false,
+): void {
+    if (!$configStored) {
+        _stattic_runtime_write_json_atomic(
+            $versionRoot . '/functions/config.json',
+            _stattic_runtime_functions_config_artifact($functions),
+            $throwOnFailure
+        );
+    }
     $artifact = is_array($functions['artifact'] ?? null) ? $functions['artifact'] : [];
     _stattic_runtime_write_php_atomic(
         $versionRoot . '/functions/routes.php',
         _stattic_runtime_functions_routes_artifact(
             is_array($artifact['routes'] ?? null) ? $artifact['routes'] : []
-        )
+        ),
+        $throwOnFailure
     );
 }
 
@@ -1385,6 +1595,7 @@ function _stattic_runtime_put_hostname_intent(string $privateRoot, string $space
 {
     $body = _stattic_json_body();
     $routes = _stattic_runtime_routes_from_hostname_intent('production', $body);
+    _stattic_runtime_require_hostname_versions_complete($privateRoot, $spaceId, $routes);
     $spaceRoot = _stattic_space_root($privateRoot, $spaceId);
     $previous = _stattic_runtime_space_routing_doc($spaceRoot, 'intent');
     $previousPriorities = _stattic_runtime_access_sweep_entries($previous, null)['priorities'];
@@ -1451,106 +1662,130 @@ function _stattic_runtime_route_updated_event(string $spaceId, string $routeName
     return $event;
 }
 
+function _stattic_runtime_functions_variable_digests(string $versionRoot): ?object
+{
+    $config = _stattic_runtime_read_json($versionRoot . '/functions/config.json');
+    if ($config !== null && !is_array($config)) {
+        _stattic_problem_response(503, 'private_storage_unavailable', 'The stored Functions configuration is unavailable. Retry shortly.');
+    }
+    return $config === null ? null : _stattic_spacepress_variable_digests($config['variableValues'] ?? []);
+}
+
+function _stattic_runtime_spacepress_initialize_v2_route(string $privateRoot, string $spaceId, string $versionId, array $claims): void
+{
+    _stattic_runtime_spacepress_initialize_route($privateRoot, $spaceId, $versionId, $claims, true);
+}
+
 /**
- * Run a SpacePress version's production initialize (migrations, install, seed)
- * on the Space's WordPress before the production route switches to it, and
- * refuse the switch if it fails.
+ * The promote step on its own: run a SpacePress version's production
+ * initialize (migrations, install, seed) on the Space's WordPress before the
+ * control plane moves the production route to it, under the finalize's
+ * timeout rather than a route write's. A version that is initialized has
+ * nothing to do; one that isn't SpacePress isn't found.
+ *
+ * Everything runs under the Space's finalize lock, the live-version check
+ * included: two promotes can't both pass the check, and no finalize compiles
+ * against a baseline this one is moving.
+ *
+ * Migrations run on live data only for the promote the control plane
+ * checked: production must still name the version it expected. A replay
+ * after its own route switch landed finds the version live, or initialized,
+ * and has nothing left to migrate.
  *
  * The control plane sends the version's production variable set
- * (`zero_v2.variableValues`), which becomes its `variables.json` here, once:
- * an initialized version keeps the set it went live with, as every Zero
- * version keeps the set it finalized with. Without the field (an older
- * control plane) the version keeps its finalize set. Its migrations were
+ * (`zero_v2.variableValues`), which becomes its `variables.json` once the
+ * initialize succeeds: an initialized version keeps the set it went live with,
+ * as every Zero version keeps the set it finalized with. Without the field (an
+ * older control plane) the version keeps its finalize set. Its migrations were
  * compiled against the version that was initialized at its finalize. If
  * another version initialized since, they no longer fit, so they are compiled
  * again against the version initialized now. The new build goes beside the
  * old one in the version's store; a preview that seeded the old build keeps
  * it (spacepress-preview.php).
  */
-function _stattic_runtime_spacepress_promote_initialize(string $privateRoot, string $spaceId, string $versionId, array $body): void
-{
-    require_once __DIR__ . '/../deprecated/zero-v2/zero-v2.php';
-    require_once __DIR__ . '/../shared/spacepress.php';
-    require_once __DIR__ . '/../shared/lock.php';
-    $values = is_array($body['zero_v2'] ?? null) && array_key_exists('variableValues', $body['zero_v2']) ? $body['zero_v2']['variableValues'] : null;
-    $lock = _stattic_zero_v2_lock($privateRoot, $spaceId);
-    try {
-        $compiled = (string) _stattic_spacepress_version_root(_stattic_version_root($privateRoot, $spaceId, $versionId));
-        clearstatcache();
-        if (is_file($compiled . '/ready.json')) return;
-        $finalized = _stattic_runtime_read_json($compiled . '/finalized.json');
-        $baseline = is_array($finalized) && array_key_exists('baseline_version_id', $finalized) ? $finalized['baseline_version_id'] : false;
-        $initialized = _stattic_spacepress_current_version($privateRoot, $spaceId);
-        // An initialize interrupted after it moved the baseline pointer to
-        // this version, and before its ready marker, resumes.
-        if ($baseline !== $initialized && $initialized !== $versionId) {
-            $recompiled = _stattic_runtime_spacepress_recompile($privateRoot, $spaceId, $versionId, $initialized);
-            if (in_array($recompiled['code'] ?? null, ['spacepress_build_io', 'runtime_storage_full', 'runtime_finalizer_io_error'], true)) {
-                // Storage trouble, not a version that can't be compiled again: retry.
-                _stattic_problem_response(503, 'finalize_unavailable', 'The native runtime could not compile this version again. Retry shortly.', ['details' => ['reason' => $recompiled]]);
-            }
-            if (isset($recompiled['code'])) {
-                _stattic_problem_response(409, 'spacepress_promote_baseline_stale', 'Another version went live after this one was published, and this one could not be compiled again against it. Publish it again to promote it.', [
-                    'details' => [
-                        'baseline_version_id' => $baseline === false ? null : $baseline,
-                        'initialized_version_id' => $initialized,
-                        'reason' => ['code' => $recompiled['code'], 'message' => $recompiled['message']],
-                    ],
-                ]);
-            }
-            _stattic_runtime_write_json_atomic($compiled . '/finalized.json', ['version_id' => $versionId, 'baseline_version_id' => $initialized]);
-        }
-        if ($values !== null) _stattic_spacepress_write_variables($privateRoot, $spaceId, $versionId, $values);
-        try {
-            _stattic_zero_v2_initialize($privateRoot, $spaceId, $versionId, $body);
-        } catch (Throwable $error) {
-            _stattic_problem_response(422, 'zero_v2_initialize_failed', 'Zero could not initialize against this box WordPress platform.', ['details' => ['reason' => $error->getMessage()]]);
-        }
-    } finally {
-        _stattic_lock_release($lock);
-    }
-}
-
-/**
- * The promote step on its own: run a SpacePress version's production
- * initialize before the control plane moves the production route, under the
- * finalize's timeout rather than a route write's. A version that is ready has
- * nothing to do; one that isn't SpacePress isn't found.
- */
-function _stattic_runtime_spacepress_initialize_route(string $privateRoot, string $spaceId, string $versionId, array $claims): void
+function _stattic_runtime_spacepress_initialize_route(string $privateRoot, string $spaceId, string $versionId, array $claims, bool $includeFunctionsDigests = false): void
 {
     require_once __DIR__ . '/../shared/spacepress-preview.php';
-    $compiled = _stattic_spacepress_version_root(_stattic_version_root($privateRoot, $spaceId, $versionId));
+    require_once __DIR__ . '/../deprecated/zero-v2/zero-v2.php';
+    require_once __DIR__ . '/../shared/lock.php';
+    $versionRoot = _stattic_version_root($privateRoot, $spaceId, $versionId);
+    _stattic_runtime_require_post_finalize_complete($versionRoot);
+    $compiled = _stattic_spacepress_version_root($versionRoot);
     if ($compiled === null || !_stattic_spacepress_finalized($compiled)) {
         _stattic_problem_response(404, 'version_not_found', 'Version not found.');
     }
     $body = _stattic_json_body();
-    // Migrations run on live data only for the promote the control plane
-    // checked: production must still name the version it expected. A replay
-    // after its own route switch landed finds the version live, or already
-    // initialized, and has nothing left to migrate.
-    if (array_key_exists('expected_live_version_id', $body) && !is_file($compiled . '/ready.json')) {
-        $live = _stattic_runtime_read_json(_stattic_route_pointer_path($privateRoot, $spaceId, 'production'));
-        $liveVersion = is_array($live) && is_string($live['version_id'] ?? null) ? $live['version_id'] : null;
-        if ($liveVersion !== $body['expected_live_version_id'] && $liveVersion !== $versionId) {
-            _stattic_problem_response(409, 'spacepress_promote_live_changed', 'Another version went live while this one was being promoted. Promote it again.', [
-                'details' => ['expected_live_version_id' => $body['expected_live_version_id'], 'live_version_id' => $liveVersion],
+    $values = is_array($body['zero_v2'] ?? null) && array_key_exists('variableValues', $body['zero_v2']) ? $body['zero_v2']['variableValues'] : null;
+    $initialized = false;
+    // An initialized version (a rollback, a replay) never waits for another
+    // publish's lock: it has nothing to do.
+    if (!_sf_sp_version_initialized(_stattic_spacepress_version_state($compiled, $versionId))) {
+        $lock = _stattic_zero_v2_lock($privateRoot, $spaceId);
+        try {
+            $state = _stattic_spacepress_version_state($compiled, $versionId);
+            $step = _sf_sp_version_transition($state, [
+                'type' => 'initialize',
+                'checks_live' => array_key_exists('expected_live_version_id', $body),
+                'expected_live_version_id' => $body['expected_live_version_id'] ?? null,
             ]);
+            if ($step['decision'] === 'refuse') {
+                _stattic_problem_response(409, 'spacepress_promote_live_changed', 'Another version went live while this one was being promoted. Promote it again.', [
+                    'details' => ['expected_live_version_id' => $body['expected_live_version_id'] ?? null, 'live_version_id' => $state['live_version_id']],
+                ]);
+            }
+            if ($step['decision'] === 'initialize') {
+                if ($step['recompile'] && !_stattic_spacepress_initialization_pending($compiled) && !_stattic_spacepress_initialization_receipt($compiled)) {
+                    $current = $state['current_version_id'];
+                    $recompiled = _stattic_runtime_spacepress_recompile($privateRoot, $spaceId, $versionId, $current);
+                    if (in_array($recompiled['code'] ?? null, ['spacepress_build_io', 'runtime_storage_full', 'runtime_finalizer_io_error'], true)) {
+                        // Storage trouble, not a version that can't be compiled again: retry.
+                        _stattic_problem_response(503, 'finalize_unavailable', 'The native runtime could not compile this version again. Retry shortly.', ['details' => ['reason' => $recompiled]]);
+                    }
+                    if (isset($recompiled['code'])) {
+                        _stattic_problem_response(409, 'spacepress_promote_baseline_stale', 'Another version went live after this one was published, and this one could not be compiled again against it. Publish it again to promote it.', [
+                            'details' => [
+                                'baseline_version_id' => $state['baseline_version_id'] === false ? null : $state['baseline_version_id'],
+                                'initialized_version_id' => $current,
+                                'reason' => ['code' => $recompiled['code'], 'message' => $recompiled['message']],
+                            ],
+                        ]);
+                    }
+                    // A new build beside the old one: a preview pinned to the
+                    // old build keeps it.
+                    _stattic_spacepress_version_store($compiled, _sf_sp_version_transition($step['state'], ['type' => 'recompiled', 'baseline_version_id' => $current])['state']);
+                }
+                try {
+                    _stattic_spacepress_initialize($privateRoot, $spaceId, $versionId, $body, $values === null ? null : _stattic_spacepress_valid_variables($values));
+                } catch (StatticRuntimePrivateStorageUnavailable) {
+                    _stattic_problem_response(503, 'private_storage_unavailable', 'Runtime private storage is unavailable. Retry shortly.');
+                } catch (SpacePressInitializationNeedsRepair $error) {
+                    _stattic_problem_response(409, SpacePressInitializationNeedsRepair::PROBLEM_CODE, $error->getMessage());
+                } catch (SpacePressInitializationCommitException $error) {
+                    _stattic_problem_response(503, 'spacepress_initialize_commit_pending', $error->getMessage());
+                } catch (Throwable $error) {
+                    _stattic_problem_response(422, 'zero_v2_initialize_failed', 'Zero could not initialize against this box WordPress platform.', ['details' => ['reason' => $error->getMessage()]]);
+                }
+                $initialized = true;
+            }
+        } finally {
+            _stattic_lock_release($lock);
         }
     }
-    $initialized = !is_file($compiled . '/ready.json');
-    if ($initialized) _stattic_runtime_spacepress_promote_initialize($privateRoot, $spaceId, $versionId, $body);
     // Whether the version runs the values this call sent: written now, by an
     // earlier attempt of the same promote, or never (a version initialized
     // with another set keeps it).
-    $sent = is_array($body['zero_v2'] ?? null) ? ($body['zero_v2']['variableValues'] ?? null) : null;
-    $stored = _stattic_runtime_read_json($compiled . '/variables.json');
-    _stattic_json_response(200, [
+    $stored = _stattic_runtime_read_json_strict($compiled . '/variables.json') ?? [];
+    $response = [
         'space_id' => $spaceId,
         'version_id' => $versionId,
         'initialized' => $initialized,
-        'variables_current' => is_array($sent) && is_array($stored) && _stattic_spacepress_same_variables($stored, $sent),
-    ]);
+        'variables_current' => is_array($values) && _stattic_spacepress_same_variables($stored, $values),
+        'variable_digests' => _stattic_spacepress_variable_digests($stored),
+    ];
+    if ($includeFunctionsDigests) {
+        $response['functions_variable_digests'] = _stattic_runtime_functions_variable_digests($versionRoot) ?? (object) [];
+    }
+    _stattic_json_response(200, $response);
 }
 
 // The one route-pointer flip, for route PUT and finalize+activate alike. An
@@ -1568,17 +1803,20 @@ function _stattic_runtime_write_route_pointer(string $privateRoot, string $space
     require_once __DIR__ . '/../deprecated/zero-v2/zero-v2.php';
     require_once __DIR__ . '/../shared/spacepress-preview.php';
     $versionRoot = _stattic_version_root($privateRoot, $spaceId, $versionId);
+    $admission = _stattic_runtime_version_admission_state($versionRoot);
+    if ($admission === 'pending') {
+        _stattic_runtime_refuse_pending_finalize();
+    }
     $spacepressRoot = _stattic_spacepress_version_root($versionRoot);
-    if ($spacepressRoot !== null && !is_file($spacepressRoot . '/ready.json')) {
-        if (!_stattic_spacepress_finalized($spacepressRoot)) {
-            _stattic_problem_response(409, 'zero_v2_not_initialized', 'The Zero version has not initialized.');
-        }
+    if ($spacepressRoot !== null) {
         // A SpacePress version published as a preview goes live only after
         // `POST …/spacepress/initialize` ran its migrations, on its own long
-        // timeout and its live-version check. A route write never migrates:
-        // it is a short, retried request. Other routes serve previews.
-        if ($routeName === 'production') {
-            _stattic_problem_response(409, 'spacepress_promote_initialize_required', 'Initialize this SpacePress version before it goes live.');
+        // timeout and its live-version check.
+        $step = _sf_sp_version_transition(_stattic_spacepress_version_state($spacepressRoot, $versionId), ['type' => 'activate', 'route_name' => $routeName]);
+        if ($step['decision'] === 'refuse') {
+            _stattic_problem_response(409, $step['code'], $step['code'] === 'zero_v2_not_initialized'
+                ? 'The Zero version has not initialized.'
+                : 'Initialize this SpacePress version before it goes live.');
         }
     } elseif ($spacepressRoot === null && _stattic_zero_v2_version_state($versionRoot) === 'uninitialized') {
         _stattic_problem_response(409, 'zero_v2_not_initialized', 'The Zero version has not initialized.');
@@ -1591,6 +1829,12 @@ function _stattic_runtime_write_route_pointer(string $privateRoot, string $space
     if ($previousRoute !== null && (!is_array($previousRoute) || !is_string($previousRoute['route_name'] ?? null) || !is_string($previousRoute['version_id'] ?? null))) {
         throw new RuntimeException('runtime route pointer is invalid: ' . $routePath);
     }
+    if ($admission === 'dispatch_unknown') {
+        $published = _stattic_runtime_current_space_overlay($privateRoot, $spaceId);
+        if (($published['versions'][$routeName] ?? null) !== $versionId) {
+            _stattic_runtime_refuse_pending_finalize();
+        }
+    }
     $spaceRoot = _stattic_space_root($privateRoot, $spaceId);
     $previousIntentDoc = _stattic_runtime_space_routing_doc($spaceRoot, 'intent');
     $previousIntent = $previousIntentDoc ?? [];
@@ -1599,6 +1843,10 @@ function _stattic_runtime_write_route_pointer(string $privateRoot, string $space
     // and a route write carrying no intent must not start rejecting bodies it
     // never inspected.
     $intentRoutes = $storeIntent ? _stattic_runtime_routes_from_hostname_intent($routeName, $body) : [];
+    _stattic_runtime_require_hostname_versions_complete($privateRoot, $spaceId, $intentRoutes, [
+        'route_name' => $routeName,
+        'version_id' => $versionId,
+    ]);
     $intentChanged = $storeIntent
         && _stattic_runtime_hostname_intent_changed($previousIntent, $intentRoutes);
     $operationId = is_string($claims['operation_id'] ?? null)
@@ -2246,8 +2494,8 @@ function _stattic_runtime_store_unified_access_from_config(string $privateRoot, 
     }
 }
 
-// root.json is the LAST byte a finalize writes, which is what makes it the
-// finalized marker: a version root without one is mid-finalize or never was.
+// The native compiler publishes root.json with the immutable version. The
+// management finalize route separately commits its PHP artifacts.
 function _stattic_runtime_version_finalized(string $versionRoot): bool
 {
     return is_file($versionRoot . '/' . STATTIC_RUNTIME_VERSION_ROOT_POINTER_FILE);

@@ -2,7 +2,7 @@
   "format": "spacefast.wordpress-components",
   "version": 1,
   "platformRelease": "source-tree",
-  "digest": "sha256:b16c3684695b9c755bae8c12840a98d7794ddf9842ac3308d596b5a29962e6b4",
+  "digest": "sha256:5f6722981a8a29854a4397bb77ce56f2ac228f06ed871eaf3a942f1869277806",
   "components": [
     {
       "id": "spacefast-identity",
@@ -59,6 +59,8 @@
         "runtime.publish.generated-files.v1",
         "runtime.health.serving.v1",
         "runtime.injection.plan.v1",
+        "runtime.injection.profiles.v1",
+        "runtime.sdk.version-part.v1",
         "runtime.comments.mention-search.v1",
         "runtime.box-sync.v1",
         "runtime.site-metadata.v1",
@@ -81,6 +83,7 @@
         "runtime.spacepress.v1",
         "runtime.spacepress.unclaimed.v1",
         "runtime.spacepress.previews.v1",
+        "runtime.spacepress.promotion.v2",
         "runtime.spacepress.legacy-upgrade.v1"
       ],
       "activation": "always"

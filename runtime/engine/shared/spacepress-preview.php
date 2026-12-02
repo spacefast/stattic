@@ -10,37 +10,33 @@ declare(strict_types=1);
 // One directory per preview version, next to the immutable version:
 //
 //   spaces/<space>/previews/<version>/
+//     state.json         the preview's phase (spacepress-lifecycle-machine.php):
+//                        unseeded, seeding, ready, failed or pruning
 //     scope              random token; with the version it names the table
 //                        prefix and object-cache scope, new for every seed
 //     database.sqlite*   the preview's database (plus -wal, -shm, .lock files)
 //     manifest.json      the version's manifest as the seed read it: the build
 //                        the preview loads, though promote may compile the
 //                        version again and point the version at a newer one
-//     ready.json         the preview's ready marker, written after the seed
+//     ready.json         the ready marker older engines read, written with state.json
 //     store/             the version's SpacePress store, with its own ready/
 //     content-media/     the preview's uploads
-//     .seed.lock         held by the one request that seeds
+//     .preview.lock      shared by every request that serves it, exclusive
+//                        for the one request that seeds, repairs or prunes it
+//     .seed.lock         the seed lock older engines take, held with it
 
 require_once __DIR__ . '/storage.php';
 require_once __DIR__ . '/spacepress.php';
+require_once __DIR__ . '/preview.php';
+require_once __DIR__ . '/spacepress-lifecycle-machine.php';
 
 const STATTIC_SPACEPRESS_PREVIEW_DATABASE = 'database.sqlite';
 const STATTIC_SPACEPRESS_PREVIEW_PLUGIN = 'sqlite-database-integration';
+const STATTIC_SPACEPRESS_PREVIEW_LOCKS = ['.preview.lock', '.seed.lock'];
 
 function _stattic_spacepress_preview_dir(string $privateRoot, string $spaceId, string $versionId): string
 {
     return $privateRoot . '/spaces/' . $spaceId . '/previews/' . $versionId;
-}
-
-/** The version the production route selects, from the Space's overlay. */
-function _stattic_spacepress_production_version(string $privateRoot, string $spaceId): ?string
-{
-    require_once __DIR__ . '/artifacts.php';
-    $pointer = _stattic_runtime_read_json($privateRoot . '/spaces/' . $spaceId . '/space.json');
-    $overlay = is_array($pointer) ? _stattic_v4_overlay($privateRoot, $spaceId, $pointer) : null;
-    $versions = is_array($overlay) ? ($overlay['versions'] ?? null) : null;
-    $version = is_array($versions) ? ($versions['production'] ?? null) : null;
-    return is_string($version) && _stattic_id_valid($version) ? $version : null;
 }
 
 /** The version's compiled SpacePress root (`.spacepress-compiled`, or `.zero-compiled` before the rename). */
@@ -50,23 +46,144 @@ function _stattic_spacepress_preview_compiled(string $privateRoot, string $space
 }
 
 /**
- * Whether this request binds the version as a preview. Only a version or
- * branch hostname can, and only while the production route selects another
- * version: a link to the live version always serves the live site.
+ * Whether this request binds a SpacePress version as a preview: the version is
+ * SpacePress and the serving lane (preview.php) says preview. An unreadable
+ * live route is no evidence the version is live, so it binds as a preview and
+ * never touches the live tables.
  */
 function _stattic_spacepress_is_preview(string $privateRoot, string $spaceId, string $versionId, array $serving): bool
 {
-    $routeName = is_string($serving['route_name'] ?? null) ? $serving['route_name'] : '';
-    $previewHost = !empty($serving['immutable']) || !in_array($routeName, ['', 'production', 'live'], true);
-    if (!$previewHost) return false;
     if (_stattic_spacepress_preview_compiled($privateRoot, $spaceId, $versionId) === null) return false;
-    return _stattic_spacepress_production_version($privateRoot, $spaceId) !== $versionId;
+    try {
+        return _stattic_spacepress_serving_lane($privateRoot, $spaceId, $versionId, $serving) === 'preview';
+    } catch (RuntimeException) {
+        return true;
+    }
 }
 
 /** Whether a SpacePress version finished its finalize, with or without a database. */
 function _stattic_spacepress_finalized(string $compiledRoot): bool
 {
-    return is_file($compiledRoot . '/finalized.json') || is_file($compiledRoot . '/ready.json');
+    return _sf_sp_version_finalized(_stattic_spacepress_version_state($compiledRoot, basename(dirname($compiledRoot))));
+}
+
+/** What is on disk for one preview, for `_sf_sp_preview_read_state`. */
+function _stattic_spacepress_preview_snapshot(string $dir, string $versionId, ?array $versionManifest): array
+{
+    clearstatcache();
+    $scope = @file_get_contents($dir . '/scope');
+    $store = $dir . '/store';
+    $pinned = _stattic_spacepress_manifest($dir);
+    $readMarker = static function (string $path) use ($versionId): ?array {
+        if (!is_file($path)) return null;
+        $marker = _stattic_runtime_read_json($path);
+        if (!is_array($marker)) return null;
+        if (($marker['version_id'] ?? $versionId) !== $versionId) {
+            throw new RuntimeException('The SpacePress preview marker belongs to another version.');
+        }
+        $marker['build'] = _stattic_spacepress_preview_build($marker);
+        return $marker;
+    };
+    $database = $dir . '/' . STATTIC_SPACEPRESS_PREVIEW_DATABASE;
+    $pinnedBuild = _stattic_spacepress_preview_build($pinned);
+    $receipts = is_file($dir . '/ready.json') ? [] : (glob($store . '/ready/*.json') ?: []);
+    $receiptBuild = null;
+    if ($pinnedBuild !== null && $receipts === [$store . '/ready/' . $pinnedBuild . '.json'] && !is_link($receipts[0])) {
+        $receipt = _stattic_runtime_read_json($receipts[0]);
+        $receiptBuild = is_array($receipt) ? _stattic_spacepress_preview_build($receipt) : null;
+    }
+    return [
+        'state' => $readMarker($dir . '/state.json'),
+        'ready' => $readMarker($dir . '/ready.json'),
+        'ready_marker' => file_exists($dir . '/ready.json') || is_link($dir . '/ready.json'),
+        'pinned_build' => $pinnedBuild,
+        'pinned_manifest' => $pinned,
+        'version_build' => _stattic_spacepress_preview_build($versionManifest),
+        'scope' => is_string($scope) && preg_match('/\A[0-9a-f]{32}\z/D', $scope) === 1,
+        'database' => is_file($database) && !is_link($database),
+        'database_files' => array_filter(
+            ['', '-wal', '-shm', '-journal'],
+            static fn (string $suffix): bool => file_exists($database . $suffix) || is_link($database . $suffix)
+        ) !== [],
+        'store_receipt' => $receipts !== [],
+        'receipt_build' => $receiptBuild,
+        'database_corrupt' => is_string($scope) && is_file($dir . '/database-corrupt')
+            && @file_get_contents($dir . '/database-corrupt') === $scope,
+        'store' => is_dir($store . '/ready') && is_dir($store . '/runtime') && is_dir($store . '/app') && is_dir($store . '/build'),
+    ];
+}
+
+/** Whether SQLite itself finds the seeded database sound. */
+function _stattic_spacepress_preview_database_sound(string $path): bool
+{
+    try {
+        $database = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $verdict = $database->query('PRAGMA quick_check')->fetchAll(PDO::FETCH_COLUMN);
+        return $verdict === ['ok'];
+    } catch (Throwable) {
+        return false;
+    } finally {
+        $database = null;
+    }
+}
+
+/** Whether a preview is seeded and whole, without taking its lock: cron asks this. */
+function _stattic_spacepress_preview_ready(string $privateRoot, string $spaceId, string $versionId): bool
+{
+    $dir = _stattic_spacepress_preview_dir($privateRoot, $spaceId, $versionId);
+    if (!is_dir($dir)) return false;
+    $compiled = _stattic_spacepress_preview_compiled($privateRoot, $spaceId, $versionId);
+    try {
+        $state = _sf_sp_preview_read_state(_stattic_spacepress_preview_snapshot($dir, $versionId, $compiled === null ? null : _stattic_spacepress_manifest($compiled)));
+        return $state['intact'];
+    } catch (RuntimeException) {
+        return false;
+    }
+}
+
+/** Store the preview's phase, and keep the markers an older engine reads in step with it. */
+function _stattic_spacepress_preview_store_state(string $dir, string $versionId, array $state): void
+{
+    if ($state['phase'] !== 'ready') @unlink($dir . '/ready.json');
+    else _stattic_runtime_write_json_atomic($dir . '/ready.json', ['version_id' => $versionId, 'build' => $state['build']], true);
+    _stattic_runtime_write_json_atomic($dir . '/state.json', ['version_id' => $versionId] + $state, true);
+}
+
+/**
+ * Open one of the preview's lock files and lock it without waiting. Returns
+ * the handle, or null when another request holds it or the file was replaced
+ * (a prune removed the directory after this request opened it).
+ *
+ * @return resource|null
+ */
+function _stattic_spacepress_preview_lock_open(string $path, int $operation)
+{
+    $handle = @fopen($path, 'c');
+    if ($handle === false) return null;
+    if (!flock($handle, $operation | LOCK_NB) || !_stattic_spacepress_preview_lock_current($handle, $path)) {
+        fclose($handle);
+        return null;
+    }
+    return $handle;
+}
+
+/** @param resource $handle */
+function _stattic_spacepress_preview_lock_current($handle, string $path): bool
+{
+    clearstatcache(true, $path);
+    $held = fstat($handle);
+    $named = @stat($path);
+    return is_array($held) && is_array($named) && $held['ino'] === $named['ino'] && $held['dev'] === $named['dev'];
+}
+
+/** @param list<resource> $locks */
+function _stattic_spacepress_preview_unlock(array $locks): void
+{
+    foreach ($locks as $lock) {
+        if (!is_resource($lock)) continue;
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
 }
 
 /**
@@ -74,9 +191,11 @@ function _stattic_spacepress_finalized(string $compiledRoot): bool
  * binding the database opener, the binder and the mount read from
  * $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW'].
  *
- * A request for an unready preview that does not get the seed lock is answered
- * here, before WordPress or the provider's page cache run, so the answer is
- * never stored as a page and holds no PHP worker.
+ * Every request that serves the preview holds `.preview.lock` shared until it
+ * ends. The one that seeds or repairs it holds it exclusive, with the older
+ * engines' `.seed.lock`. A request that cannot have the lock it needs is
+ * answered here, before WordPress or the provider's page cache run, so the
+ * answer is never stored as a page and holds no PHP worker.
  */
 function _stattic_spacepress_preview_bind(string $privateRoot, string $spaceId, string $versionId): array
 {
@@ -101,42 +220,76 @@ function _stattic_spacepress_preview_bind(string $privateRoot, string $spaceId, 
         'store' => $dir . '/store',
         'seeding' => false,
     ];
-    $pin = _stattic_spacepress_preview_read_pin($dir);
-    if ($pin !== null) return _stattic_spacepress_preview_pinned($binding, $pin);
-    $lock = fopen($dir . '/.seed.lock', 'c');
-    if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
-        if (is_resource($lock)) fclose($lock);
-        _stattic_spacepress_preview_preparing();
-    }
-    // Under the lock: another request may have finished the seed meanwhile.
-    clearstatcache();
-    // A preview seeded before builds were pinned has no manifest.json, but its
-    // ready marker names the build it seeded. While the version still serves
-    // that build, the version's manifest is that pin and the database stays;
-    // after a recompile it seeds again rather than guess.
-    if (is_file($dir . '/ready.json') && !is_file($dir . '/manifest.json')) {
-        $ready = _stattic_runtime_read_json($dir . '/ready.json');
-        if (is_array($ready) && ($ready['build'] ?? null) === $manifest['build']) {
-            _stattic_runtime_write_json_atomic($dir . '/manifest.json', $manifest, true);
+    $lock = _stattic_spacepress_preview_lock_open($dir . '/.preview.lock', LOCK_SH);
+    if ($lock === null) _stattic_spacepress_preview_preparing();
+    $locks = [$lock];
+    $mode = 'shared';
+    for (;;) {
+        $snapshot = _stattic_spacepress_preview_snapshot($dir, $versionId, $manifest);
+        $state = _sf_sp_preview_read_state($snapshot);
+        $step = _sf_sp_preview_transition($state, ['type' => 'request', 'lock' => $mode, 'now' => time()]);
+        switch ($step['decision']) {
+            case 'serve':
+                $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_LOCK'] = $locks;
+                return _stattic_spacepress_preview_pinned($binding, _stattic_spacepress_preview_selected_manifest($snapshot, $state, $manifest));
+            case 'repair_metadata':
+                if ($snapshot['pinned_build'] === null) {
+                    _stattic_runtime_write_json_atomic($dir . '/manifest.json', $manifest, true);
+                }
+                _stattic_spacepress_preview_store($compiled . '/store', $binding['store']);
+                _stattic_spacepress_preview_store_state($dir, $versionId, [
+                    'phase' => 'ready', 'build' => $state['build'], 'failures' => 0, 'retry_after' => null,
+                ]);
+                break;
+            case 'unavailable':
+                _stattic_spacepress_preview_unlock($locks);
+                throw new RuntimeException('The SpacePress preview database or its ownership metadata is unavailable.');
+            case 'escalate':
+                // Converting a lock drops it first: whoever wins meanwhile works on it.
+                $seedLock = flock($lock, LOCK_EX | LOCK_NB) && _stattic_spacepress_preview_lock_current($lock, $dir . '/.preview.lock')
+                    ? _stattic_spacepress_preview_lock_open($dir . '/.seed.lock', LOCK_EX)
+                    : null;
+                if ($seedLock === null) {
+                    _stattic_spacepress_preview_unlock($locks);
+                    _stattic_spacepress_preview_preparing();
+                }
+                $locks[] = $seedLock;
+                $mode = 'exclusive';
+                break;
+            case 'preparing':
+                _stattic_spacepress_preview_unlock($locks);
+                _stattic_spacepress_preview_preparing();
+            case 'backoff':
+                _stattic_spacepress_preview_unlock($locks);
+                _stattic_spacepress_preview_seed_failed_response((int) $step['retry_after']);
+            case 'finish_seed':
+            case 'seed':
+                $recovering = $step['decision'] === 'finish_seed';
+                if ($snapshot['database_corrupt']) {
+                    _stattic_spacepress_preview_preserve_corrupt_database($binding);
+                }
+                $seedManifest = _stattic_spacepress_preview_selected_manifest($snapshot, $state, $manifest);
+                // The ready marker goes first so an older engine never
+                // serves the database while the replacement seed starts.
+                if (!$recovering) _stattic_spacepress_preview_store_state($dir, $versionId, $step['state']);
+                $binding['manifest'] = $seedManifest;
+                $binding['build'] = $seedManifest['build'];
+                $binding['seeding'] = !$recovering;
+                $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW'] = $binding;
+                $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_LOCK'] = $locks;
+                $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_SEED'] = ['state' => $step['state'], 'started' => false, 'recovering' => $recovering];
+                register_shutdown_function('_stattic_spacepress_preview_seed_shutdown');
+                if (!$recovering) {
+                    _stattic_spacepress_preview_reset($dir);
+                    _stattic_runtime_write_private_string($dir . '/scope', bin2hex(random_bytes(16)), true);
+                    _stattic_runtime_write_json_atomic($dir . '/manifest.json', $seedManifest, true);
+                }
+                _stattic_spacepress_preview_store($compiled . '/store', $binding['store']);
+                return _stattic_spacepress_preview_scoped($binding);
+            default:
+                throw new LogicException('Unexpected SpacePress preview decision: ' . $step['decision']);
         }
     }
-    $pin = _stattic_spacepress_preview_read_pin($dir);
-    if ($pin !== null) {
-        flock($lock, LOCK_UN);
-        fclose($lock);
-        return _stattic_spacepress_preview_pinned($binding, $pin);
-    }
-    // A database without a ready marker is a seed that died. Start again from
-    // nothing, under a new scope so no cache entry of the old one is read.
-    _stattic_spacepress_preview_reset($dir);
-    _stattic_runtime_write_private_string($dir . '/scope', bin2hex(random_bytes(16)), true);
-    _stattic_runtime_write_json_atomic($dir . '/manifest.json', $manifest, true);
-    _stattic_spacepress_preview_store($compiled . '/store', $binding['store']);
-    $binding['manifest'] = $manifest;
-    $binding['build'] = $manifest['build'];
-    $binding['seeding'] = true;
-    $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_LOCK'] = $lock;
-    return _stattic_spacepress_preview_scoped($binding);
 }
 
 /** What a box needs to give a version a preview database of its own. */
@@ -172,16 +325,21 @@ function _stattic_spacepress_preview_hook_database(): void
     $GLOBALS['wp_filter']['enable_loading_object_cache_dropin'][PHP_INT_MIN][] = ['function' => $open, 'accepted_args' => 1];
 }
 
-/** A ready preview's pinned build, if the seed already wrote one. Reads only. */
-function _stattic_spacepress_preview_read_pin(string $dir): ?array
+/** The manifest a serving request will bind after any metadata repair or seed. */
+function _stattic_spacepress_preview_selected_manifest(array $snapshot, array $state, ?array $versionManifest): ?array
 {
-    if (!is_file($dir . '/ready.json') || !is_file($dir . '/manifest.json')) return null;
-    $manifest = _stattic_spacepress_manifest($dir);
-    if ($manifest === null || !is_string($manifest['build'] ?? null)
-        || preg_match('/\A[0-9a-f]{64}\z/D', $manifest['build']) !== 1) {
-        throw new RuntimeException('The SpacePress preview has no valid pinned build.');
+    $usePreview = $state['intact'] || $state['repair_metadata'] || $state['finish_seed'];
+    if ($usePreview || !$state['protected']) {
+        $usePin = $snapshot['pinned_build'] !== null && ($usePreview || $snapshot['database_corrupt']);
+        return $usePin ? $snapshot['pinned_manifest'] : $versionManifest;
     }
-    return $manifest;
+    throw new RuntimeException('The SpacePress preview database or its ownership metadata is unavailable.');
+}
+
+function _stattic_spacepress_preview_build(?array $manifest): ?string
+{
+    $build = $manifest['build'] ?? null;
+    return is_string($build) && preg_match('/\A[0-9a-f]{64}\z/D', $build) === 1 ? $build : null;
 }
 
 /** A seeded preview loads the build it seeded, whatever the version names now. */
@@ -199,16 +357,59 @@ function _stattic_spacepress_preview_scoped(array $binding): array
     if (!is_string($token) || preg_match('/\A[0-9a-f]{32}\z/D', $token) !== 1) {
         throw new RuntimeException('The SpacePress preview has no cache scope.');
     }
+    $binding['scope'] = $token;
     $binding['prefix'] = 'sfp' . substr(hash('sha256', $binding['version_id'] . ':' . $token), 0, 12) . '_';
     return $binding;
 }
 
-/** Remove everything a seed wrote, keeping only the directory and its lock. */
+/** A ready preview's driver reported SQLITE_CORRUPT or SQLITE_NOTADB. */
+function _stattic_spacepress_preview_database_error(Throwable $error, string $path): void
+{
+    $preview = $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW'] ?? null;
+    if (!is_array($preview) || $preview['seeding'] || $path !== $preview['database']) return;
+    for ($cause = $error; $cause !== null; $cause = $cause->getPrevious()) {
+        if (!$cause instanceof PDOException || !is_int($cause->errorInfo[1] ?? null)) continue;
+        // Extended SQLite codes carry the primary code in their low byte.
+        if (!in_array($cause->errorInfo[1] & 0xff, [11, 26], true)) continue;
+        _stattic_runtime_write_private_string($preview['dir'] . '/database-corrupt', $preview['scope'], true);
+        _stattic_spacepress_preview_preparing();
+    }
+}
+
+/** Keep the damaged database for recovery before resetting the preview. Both locks are held. */
+function _stattic_spacepress_preview_preserve_corrupt_database(array $binding): void
+{
+    $scope = _stattic_spacepress_preview_scoped($binding)['scope'];
+    $recovery = dirname($binding['dir'], 2) . '/preview-recovery/' . $binding['version_id'] . '/' . $scope;
+    _stattic_runtime_mkdir($recovery);
+    foreach (['', '-wal', '-shm', '-journal'] as $suffix) {
+        $source = $binding['database'] . $suffix;
+        $destination = $recovery . '/' . STATTIC_SPACEPRESS_PREVIEW_DATABASE . $suffix;
+        if (!is_file($source) && !is_link($source)) continue;
+        if (!is_file($source) || is_link($source)) {
+            throw new RuntimeException('Cannot preserve the damaged SpacePress preview database.');
+        }
+        if (!is_file($destination) && @link($source, $destination)) continue;
+        $original = @stat($source);
+        $preserved = @stat($destination);
+        if (is_link($destination) || !is_array($original) || !is_array($preserved)
+            || $original['dev'] !== $preserved['dev'] || $original['ino'] !== $preserved['ino']) {
+            throw new RuntimeException('Cannot preserve the damaged SpacePress preview database.');
+        }
+    }
+}
+
+/** Reset the seed while keeping the directory, locks, state and user uploads. */
 function _stattic_spacepress_preview_reset(string $dir): void
 {
-    foreach (scandir($dir) ?: [] as $entry) {
-        if ($entry === '.' || $entry === '..' || $entry === '.seed.lock') continue;
+    foreach (['scope', 'manifest.json', 'store', 'database-corrupt'] as $entry) {
         _stattic_runtime_rm_recursive($dir . '/' . $entry);
+    }
+    foreach (['', '-wal', '-shm', '-journal', '.lock'] as $suffix) {
+        $path = $dir . '/' . STATTIC_SPACEPRESS_PREVIEW_DATABASE . $suffix;
+        if (!@unlink($path) && (file_exists($path) || is_link($path))) {
+            throw new RuntimeException('Cannot reset the SpacePress preview database.');
+        }
     }
 }
 
@@ -223,7 +424,9 @@ function _stattic_spacepress_preview_store(string $versionStore, string $preview
     _stattic_runtime_mkdir($previewStore . '/ready');
     foreach (['runtime', 'app', 'build'] as $entry) {
         $target = realpath($versionStore . '/' . $entry);
-        if (!is_string($target) || !symlink($target, $previewStore . '/' . $entry)) {
+        $link = $previewStore . '/' . $entry;
+        if (is_dir($link)) continue;
+        if (!is_string($target) || !is_dir($target) || !@symlink($target, $link)) {
             throw new RuntimeException('Cannot prepare the SpacePress preview store.');
         }
     }
@@ -254,39 +457,88 @@ function _stattic_spacepress_preview_plugin_root(string $privateRoot): string
 /**
  * The seeding request, once WordPress has loaded: install the app and run its
  * seed into the preview database, then mark the preview ready. A failed seed
- * leaves nothing behind, and the next request tries again.
+ * leaves nothing behind, and the next request tries again after a backoff.
  */
 function _stattic_spacepress_preview_seed(): void
 {
     $binding = $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW'] ?? null;
-    if (!is_array($binding) || $binding['seeding'] !== true) return;
-    $binding['seeding'] = false;
-    $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW'] = $binding;
+    $seed = $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_SEED'] ?? null;
+    if (!is_array($binding) || !is_array($seed) || $seed['started']) return;
+    $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_SEED']['started'] = true;
     try {
-        $loader = _stattic_spacepress_loader_class();
-        $loader::initialize($binding['store'], $binding['build']);
+        if (!$seed['recovering']) {
+            $loader = _stattic_spacepress_loader_class();
+            $loader::initialize($binding['store'], $binding['build']);
+        }
         // A seeded preview schedules core's update checks. Previews never
         // call wordpress.org.
         foreach (['wp_version_check', 'wp_update_plugins', 'wp_update_themes'] as $hook) wp_clear_scheduled_hook($hook);
-        _stattic_runtime_write_json_atomic($binding['dir'] . '/ready.json', ['version_id' => $binding['version_id'], 'build' => $binding['build']], true);
+        if (!_stattic_spacepress_preview_database_sound($binding['database'])) {
+            throw new RuntimeException('The seeded preview database failed its integrity check.');
+        }
+        $step = _sf_sp_preview_transition($seed['state'], ['type' => 'seed_succeeded', 'build' => $binding['build']]);
+        _stattic_spacepress_preview_store_state($binding['dir'], $binding['version_id'], $step['state']);
     } catch (Throwable $failure) {
-        if (isset($GLOBALS['wpdb']) && method_exists($GLOBALS['wpdb'], 'close')) $GLOBALS['wpdb']->close();
-        _stattic_spacepress_preview_reset($binding['dir']);
-        _stattic_spacepress_preview_release();
         error_log('SpacePress preview seed failed: ' . $failure->getMessage());
-        _stattic_problem_response(503, 'spacepress_preview_seed_failed', 'This preview could not be prepared. Reload to try again.', [], ['Retry-After' => '5', 'Cache-Control' => 'no-store']);
+        $retryAfter = _stattic_spacepress_preview_seed_abandon();
+        _stattic_spacepress_preview_seed_failed_response($retryAfter);
     }
-    _stattic_spacepress_preview_release();
+    unset($GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_SEED']);
+    $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW']['seeding'] = false;
+    // The rest of the request serves the preview it seeded, as a reader. On
+    // Linux the change is not atomic; a prune that wins the gap removes a
+    // preview no route serves.
+    $locks = $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_LOCK'] ?? [];
+    if (isset($locks[0]) && is_resource($locks[0])) flock($locks[0], LOCK_SH);
+    _stattic_spacepress_preview_unlock(array_slice($locks, 1));
+    $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_LOCK'] = array_slice($locks, 0, 1);
 }
 
-function _stattic_spacepress_preview_release(): void
+/**
+ * A seed that did not record its outcome: remove what it wrote, and record a
+ * failure that waits out a backoff. That holds whether the seed itself failed
+ * or the request ended earlier, while WordPress booted (a plugin that exits,
+ * a fatal error). Returns the seconds until the next seed may run.
+ */
+function _stattic_spacepress_preview_seed_abandon(): int
 {
-    $lock = $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_LOCK'] ?? null;
-    unset($GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_LOCK']);
-    if (is_resource($lock)) {
-        flock($lock, LOCK_UN);
-        fclose($lock);
+    $binding = $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW'] ?? null;
+    $seed = $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_SEED'] ?? null;
+    unset($GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_SEED']);
+    if (!is_array($binding) || !is_array($seed)) return 0;
+    $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW']['seeding'] = false;
+    if (isset($GLOBALS['wpdb']) && is_object($GLOBALS['wpdb']) && method_exists($GLOBALS['wpdb'], 'close')) $GLOBALS['wpdb']->close();
+    $now = time();
+    try {
+        // Keep the existing database and receipt if this repair was interrupted too.
+        if ($seed['recovering']) return SF_SP_PREVIEW_RETRY_BASE_SECONDS;
+        $state = _sf_sp_preview_transition($seed['state'], ['type' => 'seed_failed', 'now' => $now])['state'];
+        _stattic_spacepress_preview_reset($binding['dir']);
+        _stattic_spacepress_preview_store_state($binding['dir'], $binding['version_id'], $state);
+    } finally {
+        _stattic_spacepress_preview_unlock($GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_LOCK'] ?? []);
+        unset($GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_LOCK']);
     }
+    return is_int($state['retry_after']) ? max(1, $state['retry_after'] - $now) : 0;
+}
+
+/** Registered while a request seeds: a fatal error or an exit() mid-seed still records it. */
+function _stattic_spacepress_preview_seed_shutdown(): void
+{
+    $seed = $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW_SEED'] ?? null;
+    if (!is_array($seed)) return;
+    $error = error_get_last();
+    error_log(($seed['started'] ? 'SpacePress preview seed stopped before it finished' : 'SpacePress preview request ended before its seed began')
+        . (is_array($error) ? ': ' . $error['message'] : '.'));
+    _stattic_spacepress_preview_seed_abandon();
+}
+
+function _stattic_spacepress_preview_seed_failed_response(int $retryAfter): never
+{
+    _stattic_problem_response(503, 'spacepress_preview_seed_failed', 'This preview could not be prepared. Reload to try again.', [], [
+        'Retry-After' => (string) max(1, $retryAfter),
+        'Cache-Control' => 'no-store',
+    ]);
 }
 
 /**
@@ -313,14 +565,15 @@ function _stattic_spacepress_preview_box_plugins(string $boxPrefix): array
  * serves any more. Runs after every routing change; a version's preview goes
  * with its last hostname.
  */
-function _stattic_spacepress_preview_prune(string $privateRoot, string $spaceId): void
+function _stattic_spacepress_preview_prune(string $privateRoot, string $spaceId, array $publishedVersions): void
 {
     $previews = $privateRoot . '/spaces/' . $spaceId . '/previews';
     if (!is_dir($previews)) return;
     $spaceRoot = _stattic_space_root($privateRoot, $spaceId);
     $intent = _stattic_runtime_space_routing_doc($spaceRoot, 'intent') ?? ['routes' => []];
     $tombstones = array_fill_keys(array_filter((_stattic_runtime_space_routing_doc($spaceRoot, 'tombstones') ?? [])['hostnames'] ?? [], 'is_string'), true);
-    $served = [];
+    // A source pointer may have moved while the published route is on hold.
+    $served = array_fill_keys(array_filter($publishedVersions, 'is_string'), true);
     foreach ($intent['routes'] as $route) {
         $target = is_array($route) && is_array($route['target'] ?? null) ? $route['target'] : [];
         if (($target['type'] ?? null) === 'version' && is_string($target['version_id'] ?? null)
@@ -335,17 +588,46 @@ function _stattic_spacepress_preview_prune(string $privateRoot, string $spaceId)
         if (!is_array($route) || !is_string($route['version_id'] ?? null)) return;
         $served[$route['version_id']] = true;
     }
-    foreach (scandir($previews) ?: [] as $versionId) {
-        if ($versionId === '.' || $versionId === '..' || isset($served[$versionId])) continue;
-        $dir = $previews . '/' . $versionId;
-        // A request still seeding this preview holds its lock; it goes next time.
-        $lock = @fopen($dir . '/.seed.lock', 'c');
-        if ($lock !== false && !flock($lock, LOCK_EX | LOCK_NB)) {
-            fclose($lock);
+    foreach (scandir($previews) ?: [] as $entry) {
+        if ($entry === '.' || $entry === '..') continue;
+        // What a prune that died mid-removal left.
+        if (str_starts_with($entry, '.pruned-')) {
+            _stattic_runtime_rm_recursive($previews . '/' . $entry);
             continue;
         }
-        _stattic_runtime_rm_recursive($dir);
-        if (is_resource($lock)) fclose($lock);
+        if (isset($served[$entry]) || !_stattic_id_valid($entry)) continue;
+        _stattic_spacepress_preview_prune_one($previews, $entry);
+    }
+}
+
+/**
+ * Remove one preview no route serves, unless a request still serves or seeds
+ * it: each holds `.preview.lock` (and an older engine's seed `.seed.lock`), so
+ * it goes next time. The directory moves aside before it is removed, so a
+ * request that arrives meanwhile starts a new preview rather than reading a
+ * half-removed one.
+ */
+function _stattic_spacepress_preview_prune_one(string $previews, string $versionId): void
+{
+    $dir = $previews . '/' . $versionId;
+    $locks = [];
+    foreach (STATTIC_SPACEPRESS_PREVIEW_LOCKS as $name) {
+        $lock = _stattic_spacepress_preview_lock_open($dir . '/' . $name, LOCK_EX);
+        if ($lock === null) break;
+        $locks[] = $lock;
+    }
+    try {
+        $step = _sf_sp_preview_transition(
+            ['phase' => 'unseeded'],
+            ['type' => 'prune', 'lock' => count($locks) === count(STATTIC_SPACEPRESS_PREVIEW_LOCKS) ? 'exclusive' : 'busy'],
+        );
+        if ($step['decision'] !== 'prune') return;
+        _stattic_spacepress_preview_store_state($dir, $versionId, $step['state']);
+        $aside = $previews . '/.pruned-' . $versionId . '-' . bin2hex(random_bytes(4));
+        if (!@rename($dir, $aside)) return;
+        _stattic_runtime_rm_recursive($aside);
+    } finally {
+        _stattic_spacepress_preview_unlock($locks);
     }
 }
 

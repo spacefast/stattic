@@ -1,7 +1,7 @@
 {
-  "revision": "4fb5a3dfa69766fdf71d6be40d7222e650521d0f",
-  "sourceHash": "a25e48b53af7e05567a321a4aad5d04bd7931b44ad5aab67359cc1d320aba032",
-  "manifestSha256": "13f629faa846efdb9b0a596c12e493d247b6f33ece6df25f0a26d7043b1746a5",
+  "revision": "d152f608d01469662c3866b1ae1ac18d99add235",
+  "sourceHash": "c057654115dab4d1a5e2f4417166b0ffba149d69281b3e669904b040992f2afd",
+  "manifestSha256": "11083babff6ff1d286cc5485f9774ff1fcb71ebac7e15ae758bd8ac4a4f463f5",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "dcbd005d6e93e2cac86c7d46b5dbd2f1d2add0d5f1ff83b2f10c845f729a69b5"
+      "sha256": "e3ec2c4fb0a50a2c5c715569d7e991f3eca96778dceac52dad0dffa02a079a87"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "c6ca9b45feafe2a59c9cab4e90081092085042c87ac326e787fb111dd98a2cc3"
+      "sha256": "2fd1a280e66ab9c8eca6cf3793c21946cccae7986d5d33484304ad2d1031cefd"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30185,7 +30185,7 @@
     },
     {
       "path": "runtime/engine/runtime/access-rules.php",
-      "sha256": "f9dc4c1cf98eafee2c667da54549f3228e90010d3d12eb8295f9b461a8bfd822"
+      "sha256": "aa7f7908ed49ff3ee3ea61fcd5e51fa944b4218f4008344a0e15bd2cffd71d53"
     },
     {
       "path": "runtime/engine/runtime/cli-invoke.php",
@@ -30257,7 +30257,7 @@
     },
     {
       "path": "runtime/engine/runtime/share-oauth.php",
-      "sha256": "dfc68d14164a19f191d77d157de7f52e3c7b8bc4679062d44f08687bbe6be022"
+      "sha256": "49ccb0e32a5c5cb5bfea107be05b2876930b00f59879f844781e3cd65963de3c"
     },
     {
       "path": "runtime/engine/runtime/space-bar.php",
@@ -30265,7 +30265,7 @@
     },
     {
       "path": "runtime/engine/runtime/space-client/sdk.js",
-      "sha256": "59bb47ac6013d37770afc7b4fa5ba4a8075fe64457bd6030d42f7a0d7dce94ac"
+      "sha256": "025e2a0dbd3729f5e12cea05bee375ebe779966bc5c69e490f4e587f1234d8af"
     },
     {
       "path": "runtime/engine/runtime/space-users.php",

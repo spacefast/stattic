@@ -4053,7 +4053,7 @@ function _stattic_render_access_gate(array $serving, string $requestHost, array 
     $principal = _stattic_access_identity_principal($identity);
     $identityCheckedAt = _stattic_access_identity_checked_at($identity);
     if (
-        $status === ''
+        in_array($status, ['', 'link-expired', 'open-used'], true)
         && $emailContinuation === null
         && ($options['allowRedirect'] ?? true) === true
         && _stattic_request_is_document_navigation()
@@ -4084,7 +4084,10 @@ function _stattic_render_access_gate(array $serving, string $requestHost, array 
                 // The proof's page is cleaned once, with the authorize return.
                 !isset($options['return']) && _stattic_request_is_user_navigation()
                     ? (string) ($_SERVER['REQUEST_URI'] ?? '/')
-                    : null
+                    : null,
+                null,
+                null,
+                $status !== '' ? $status : null
             );
         }
     }

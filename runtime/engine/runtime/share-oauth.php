@@ -284,7 +284,7 @@ function _stattic_sign_in_return(string $page): string
     return '/';
 }
 
-function _stattic_share_oauth_begin(array $serving, string $host, string $returnPath, bool $silent, bool $expired = false, ?string $deniedResource = null, ?int $desktopPort = null, ?string $mobileTarget = null): never
+function _stattic_share_oauth_begin(array $serving, string $host, string $returnPath, bool $silent, bool $expired = false, ?string $deniedResource = null, ?int $desktopPort = null, ?string $mobileTarget = null, ?string $fallbackStatus = null): never
 {
     header('Referrer-Policy: no-referrer');
     $url = _stattic_share_oauth_url($serving);
@@ -313,6 +313,7 @@ function _stattic_share_oauth_begin(array $serving, string $host, string $return
         ...($invite !== null ? ['invite' => $invite] : []),
         ...($silent ? ['silent' => true] : []),
         ...($silent && $expired ? ['expired' => true] : []),
+        ...($silent && $fallbackStatus !== null ? ['status' => $fallbackStatus] : []),
         'expiresAt' => _stattic_access_session_now() + 600,
     ];
     _stattic_share_oauth_set_pending($serving, $host, $pending);
@@ -421,6 +422,10 @@ function _stattic_share_oauth_callback(array $serving, string $requestHost): nev
     $code = is_string($_GET['code'] ?? null) ? $_GET['code'] : '';
     if ($code === '' || strlen($code) > 512) {
         if (($record['silent'] ?? false) === true) {
+            $fallbackStatus = is_string($record['status'] ?? null) ? $record['status'] : null;
+            if (in_array($fallbackStatus, ['link-expired', 'open-used'], true)) {
+                _stattic_access_gate_after_post($serving, $host, $returnPath, $fallbackStatus);
+            }
             if (($record['expired'] ?? false) === true) {
                 _stattic_access_gate_after_post($serving, $host, $returnPath, 'session-expired');
             }

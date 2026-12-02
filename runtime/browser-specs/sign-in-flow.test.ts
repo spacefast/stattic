@@ -270,6 +270,27 @@ async function continueOnDoor(page: Page, button: RegExp) {
   expect((await door).status()).toBe(303);
 }
 
+/** Opens the Share panel so the bar frame acquires its own OAuth token. */
+async function ensureBarToken(page: Page, spaceId: string) {
+  const frame = await barFrame(page);
+  const openPages = page.context().pages().length;
+  const [exchange] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url() === `${fixture.apiOrigin}/v1/auth/oauth2/token` &&
+        response.request().method() === "POST",
+    ),
+    frame.getByRole("button", { name: /^(?:.*— )?Share(?: & access)?$/ }).click(),
+  ]);
+  expect(exchange.status()).toBe(200);
+  await expectUi.poll(() => page.context().pages().length).toBe(openPages);
+  await expectUi
+    .poll(() =>
+      frame.evaluate((id) => sessionStorage.getItem(`spacefast:bar:session:${id}`), spaceId),
+    )
+    .not.toBeNull();
+}
+
 /** Opens the account menu without forcing sign-in, then loads account details on demand. */
 async function openAccountMenu(page: Page) {
   const frame = await barFrame(page);
@@ -573,6 +594,7 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
     async () => {
       const departing = await context.newPage();
       await departing.goto(docsUrl());
+      await ensureBarToken(departing, fixture.docs.spaceId);
       const menu = await openAccountMenu(departing);
       await expectUi(menu.getByText("Signed in as Sam Second")).toBeVisible();
 
@@ -603,6 +625,7 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
         await fresh.goto(docsUrl("/__spacefast/sign-in?return=%2Fdocs%2F&prompt=select_account"));
         await continueOnDoor(fresh, /Sam Second/);
         await fresh.waitForURL(docsUrl());
+        await ensureBarToken(fresh, fixture.docs.spaceId);
         const account = await openAccountMenu(fresh);
         await expectUi(account.getByText("Signed in as Sam Second")).toBeVisible();
         const frame = await barFrame(fresh);
@@ -647,7 +670,7 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
   await checkpoint("6 Sign Out of This Space", async () => {
     const page = await context.newPage();
     await page.goto(docsUrl());
-    // Sam manages this Space: the bar holds a token and names him.
+    // Sam manages this Space: the menu names him from the Space session without a bar token.
     const menu = await openAccountMenu(page);
     await expectUi(menu.getByText("Signed in as Sam Second")).toBeVisible();
     // The sign-out lands back on the page, whose gate asks silently, and is

@@ -184,6 +184,7 @@ function handoffToken(
     principal?: string;
     profile?: Record<string, string>;
     browserState?: string;
+    spaceRole?: string;
   } = {},
 ): string {
   const now = Math.floor(Date.now() / 1000);
@@ -1141,6 +1142,8 @@ test("/__spacefast/session reads the session and DELETE signs out of this Space"
   const signedIn = await get(runtime, LANES_HOST, "/__spacefast/session", { headers: { cookie } });
   const first = (await signedIn.json()).data;
   expect(first.state).toBe("authenticated");
+  expect(first.displayName).toBe("Returning Editor");
+  expect(first.canManage).toBeUndefined();
   expect(first.revision).toMatch(/^[a-f0-9]{64}$/);
   expect(returningAccountSetCookie(signedIn)).toBe("");
 
@@ -1234,6 +1237,37 @@ test("/__spacefast/session reads the session and DELETE signs out of this Space"
   const legacy = await get(runtime, LANES_HOST, RUNTIME_ACCESS_SESSION_PATH, { method: "DELETE" });
   expect(legacy.status).toBe(405);
 });
+
+test.each([
+  { role: "viewer", canManage: false },
+  { role: "manager", canManage: true },
+])(
+  "/__spacefast/session exposes only the bar hints for a signed $role",
+  async ({ role, canManage }) => {
+    const entered = await landHandoff(
+      runtime,
+      LANES_HOST,
+      handoffToken(LANES_HOST, LANES_SPACE, ["link:lnk_page_share"], {
+        principal: "account:usr_bar_hint",
+        profile: { name: "Signed Name", email: "private@example.test" },
+        spaceRole: role,
+      }),
+      "/docs/",
+    );
+    const session = await get(runtime, LANES_HOST, "/__spacefast/session", {
+      headers: { cookie: sessionCookie(entered) },
+    });
+    expect(await session.json()).toEqual({
+      data: {
+        state: "authenticated",
+        principal: "account:usr_bar_hint",
+        displayName: "Signed Name",
+        revision: expect.stringMatching(/^[a-f0-9]{64}$/),
+        canManage,
+      },
+    });
+  },
+);
 
 test("peer session verification observes the cookie without replacing it", async () => {
   const verify = (cookie: string) =>

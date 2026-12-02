@@ -1031,12 +1031,16 @@ function _stattic_access_session_create(
                 $inherit['principalExpiresAt'],
                 $inherit['identity'],
                 $inherit['profile'],
+                $inherit['spaceRole'],
                 $inherit['authProvider'],
                 $inherit['vp'],
             );
         }
     }
     $profile = _stattic_access_public_profile($names ? ($claims['profile'] ?? null) : ($inherit['profile'] ?? null));
+    // The handoff can describe the account's role before the Space-origin capability ceiling.
+    // This signed hint is only for the bar's presentation.
+    $spaceRole = $names ? ($claims['spaceRole'] ?? null) : ($inherit['spaceRole'] ?? null);
     $authProvider = $names ? ($claims['authProvider'] ?? null) : ($inherit['authProvider'] ?? null);
     $session = [
         'v' => STATTIC_ACCESS_SESSION_CLAIM_VERSION,
@@ -1057,6 +1061,7 @@ function _stattic_access_session_create(
         'iat' => $now,
         'exp' => $now + STATTIC_ACCESS_SESSION_CLAIM_TTL_SECONDS,
         ...($profile !== null ? ['profile' => $profile] : []),
+        ...(in_array($spaceRole, ['viewer', 'commenter', 'editor', 'manager'], true) ? ['spaceRole' => $spaceRole] : []),
         ...(in_array($authProvider, ['google', 'gravatar'], true) ? ['authProvider' => $authProvider] : []),
         ..._stattic_access_session_carried_identity($inherit),
     ];
@@ -1128,6 +1133,7 @@ function _stattic_access_session_inheritable(?array $identity): array
         'identity' => $record['identity'] ?? null,
         'vp' => $record['vp'] ?? null,
         'profile' => $record['profile'] ?? null,
+        'spaceRole' => $record['spaceRole'] ?? null,
         'authProvider' => $record['authProvider'] ?? null,
         'anonymousId' => $record['anonymousId'] ?? null,
         'identityCheckedAt' => $record['identityCheckedAt'] ?? null,
@@ -3072,7 +3078,7 @@ function _stattic_access_session_verify(
         && $claims['principalExpiresAt'] <= $now;
     if ($principalExpired) {
         $claims['principal'] = STATTIC_SESSION_PRINCIPAL_ANONYMOUS;
-        unset($claims['principalExpiresAt'], $claims['identity'], $claims['profile'], $claims['authProvider'], $claims['vp']);
+        unset($claims['principalExpiresAt'], $claims['identity'], $claims['profile'], $claims['spaceRole'], $claims['authProvider'], $claims['vp']);
     }
     // An ended session (or an authority an ended session acquired) is gone
     // now, not when the claim set ages out.
@@ -3102,7 +3108,7 @@ function _stattic_access_session_verify(
         }
         if (!$hasAccountAuthority) {
             $claims['principal'] = STATTIC_SESSION_PRINCIPAL_ANONYMOUS;
-            unset($claims['principalExpiresAt'], $claims['identity'], $claims['profile'], $claims['authProvider'], $claims['vp']);
+            unset($claims['principalExpiresAt'], $claims['identity'], $claims['profile'], $claims['spaceRole'], $claims['authProvider'], $claims['vp']);
         }
     }
     $retained = _stattic_access_session_retained_authority_entries($claims['authorities'], $now);
@@ -6149,6 +6155,10 @@ function _stattic_access_handle_session(array $serving, string $requestHost): ne
         ];
         if ($canonical && _stattic_is_sha256_hex($identity['sessionId'] ?? null)) {
             $session['revision'] = _stattic_access_session_revision($identity['sessionId']);
+        }
+        $role = _stattic_access_identity_record($identity)['spaceRole'] ?? null;
+        if ($canonical && in_array($role, ['viewer', 'commenter', 'editor', 'manager'], true)) {
+            $session['canManage'] = $role === 'manager';
         }
         // Whether this session gets the Space bar, decided here from what the
         // session holds and never by page script. Said only where the control

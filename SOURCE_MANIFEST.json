@@ -1,7 +1,7 @@
 {
-  "revision": "0ee34671ae27bfe94183ce188bcd8330eea0b50e",
-  "sourceHash": "ab300d1be63109fbd024a847e0f4b99f7c642bfdadf31e0bbac13f8f6b2718c5",
-  "manifestSha256": "acca3ffdfce967fe91d6ef77d1bd27b285503900cc6098c29374d8899f416dff",
+  "revision": "ecacdd13606424fb3e36d7272669e61d95916971",
+  "sourceHash": "e03162721613b1e3b54e4fd6fb658ffa567389ebdffd697d2662356c479edb2b",
+  "manifestSha256": "684b83d5e2f05c2cfc8d71d262be17c3f8498704066e4e2bb7ad73abb8787864",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "5ee76e4bd5118ce4d1ea2ae8ad9445a56ba997030302bf006edf6b6f39b538b0"
+      "sha256": "aa144003a853997aa7376f8568896c8afefdf417ecb91af281c4f101240ae18a"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "db558afe56ebcbb7ac52f353e967c797f505a9e3d2eb786f33353f45d816620a"
+      "sha256": "65f7b2a0f3cba335b230bde6bba3b514b8165b289bcd0bb635e3407cd837a7e4"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30005,7 +30005,7 @@
     },
     {
       "path": "runtime/engine-manifest.json",
-      "sha256": "ef769ac0012db1f3fdc087179ae7b33f5c6f483b2b20045d47588720294b7d95"
+      "sha256": "5f11f9815fe90fec93e8d54f4dacfea41f205d6a22e779d31ddf4165c2a7a42d"
     },
     {
       "path": "runtime/engine/admin/api.php",
@@ -30348,6 +30348,10 @@
       "sha256": "b3f67c883fdfe02932b48cb58a19270dbdffaf1aa650a864707ebd7ec1911884"
     },
     {
+      "path": "runtime/engine/runtime/privacy.php",
+      "sha256": "017d2d8257a904d5d8e63fd0d7224f26e3bcece83f51e1635324cdfc391fc027"
+    },
+    {
       "path": "runtime/engine/runtime/proxy.php",
       "sha256": "05d5a66a3ff5701d009b2b3dd6065bbe1fbc244788b89cc0d250d6c081075fc9"
     },
@@ -30365,7 +30369,7 @@
     },
     {
       "path": "runtime/engine/runtime/sell-client.js",
-      "sha256": "28ae754c63f0a3cae9d4fec937a821217def675bb06619736df4a892001c68f7"
+      "sha256": "2b04ad71dff3c086a546cabade98d28ef9011221bb1b29897794bc05e3f23e9e"
     },
     {
       "path": "runtime/engine/runtime/sell.php",
@@ -30373,7 +30377,7 @@
     },
     {
       "path": "runtime/engine/runtime/serve.php",
-      "sha256": "a2c003e6c0e99869dbd9bc259485b096034af0a9cba2cfa1e5b5c61b50969e9a"
+      "sha256": "972fa1657ff728b86d046eb1028d37dc709e964718c922810b03758e0212fe47"
     },
     {
       "path": "runtime/engine/runtime/share-oauth.php",
@@ -30382,6 +30386,10 @@
     {
       "path": "runtime/engine/runtime/space-bar.php",
       "sha256": "38fc71bf46868027f43efdc3e143ccb6a66fda8db39565bbf4b4e0a659821889"
+    },
+    {
+      "path": "runtime/engine/runtime/space-client/consent.js",
+      "sha256": "0b258b5b4ae12230b656d8f0849724fb6f269a38db4f4cff80947e521354fb22"
     },
     {
       "path": "runtime/engine/runtime/space-client/sdk.js",
@@ -30393,7 +30401,7 @@
     },
     {
       "path": "runtime/engine/runtime/spacefast-sdk.php",
-      "sha256": "deb433d4bf0be33ab59417d442fb50d1fe37a072dc33c5a70b9cd10279692d90"
+      "sha256": "f963109a8ec3430d40ac1037d0bc3438b835f768b4d6deed132e41267acec74f"
     },
     {
       "path": "runtime/engine/runtime/storage.php",
@@ -30401,7 +30409,7 @@
     },
     {
       "path": "runtime/engine/runtime/tracker.php",
-      "sha256": "aed1658476e6d934661fc2d7bcd46eee8b4cf4530ae209dc821ec0ce76211f3e"
+      "sha256": "cfd5bbfc9113f657659b46203333967faef9310412bd9fe8f0a6ce559e99a3dc"
     },
     {
       "path": "runtime/engine/shared/admin-embed.php",
@@ -30465,11 +30473,11 @@
     },
     {
       "path": "runtime/engine/shared/context.php",
-      "sha256": "057bb0b6e29e2f534670ed327ea89ece1e1288ee196f6e1f98bced6ba9d07f29"
+      "sha256": "e8c41111823c0c236430ff1662dc431e6eaaec926684240e5886594e4ce18f04"
     },
     {
       "path": "runtime/engine/shared/control-paths.php",
-      "sha256": "fd371ab32824e0fe634aad21a3c927cb520096a82bbd5f27d514efcfdbee24b6"
+      "sha256": "9365e13ac3e85600a4a8ac9af85d51d0493336df8ef3a92104d6656d3bcb8696"
     },
     {
       "path": "runtime/engine/shared/d1-broker.php",
@@ -30497,7 +30505,7 @@
     },
     {
       "path": "runtime/engine/shared/errors.php",
-      "sha256": "4615c9ecf7dd3feeae454a2f76c89d5b592821de55f72365d92a2728a515500a"
+      "sha256": "25a5f7b24f7d22d77ddae9067e6617956f9aa0bde85846388ceeb725d224ce94"
     },
     {
       "path": "runtime/engine/shared/finalizer-protocol.generated.php",
@@ -30804,6 +30812,10 @@
       "sha256": "4e10bcb363e4f5591f71d119dbfa05a30dbb68dd601232dab8ce714da59a4450"
     },
     {
+      "path": "runtime/tests/consent-exempt.test.ts",
+      "sha256": "938c72ea9bee2ac4e9fcc8741befa659cae45826d86e1b8142d5dd5d2d9ce858"
+    },
+    {
       "path": "runtime/tests/content-access.test.ts",
       "sha256": "fe0ece828bb37416183b8b7d1e80452e4aba8fb8f0f62d959cef49361ba7ac3d"
     },
@@ -31085,7 +31097,7 @@
     },
     {
       "path": "runtime/tests/html-inject.test.ts",
-      "sha256": "cf6d3053eb029d77310b03222f1d18a0f7be3cc15aeb4cacd6c7809d3ca51b2e"
+      "sha256": "c2b81a2efc6ad498b1835923e1fd6d0305b3855e222a28d44fbc780d6a99e8f7"
     },
     {
       "path": "runtime/tests/injection-differential.test.ts",
@@ -31168,6 +31180,10 @@
       "sha256": "8539d389c3297da5abad733def63f823d0c208a025225aecc1d093595e10d4cc"
     },
     {
+      "path": "runtime/tests/privacy-page.test.ts",
+      "sha256": "de14df82ebe4cd66b6d0958488188950021718a6cc22932672d07a7d10ee989d"
+    },
+    {
       "path": "runtime/tests/provenance-serving.test.ts",
       "sha256": "4cb32cb5f4a9385530eb432de3924cf81f7b07bf505b45dca4e6e584c271c66d"
     },
@@ -31233,7 +31249,7 @@
     },
     {
       "path": "runtime/tests/space-client-drift.test.ts",
-      "sha256": "4d0aa7087528b62661cda586ed0fa5b2d001a38334ce4f78c79168b6764f299b"
+      "sha256": "b29476fdf63861346a54f3171829355bf367db91f6b77893cc1ea28cec5f63fa"
     },
     {
       "path": "runtime/tests/space-db-wordpress.test.ts",
@@ -31265,7 +31281,7 @@
     },
     {
       "path": "runtime/tests/spacefast-sdk.test.ts",
-      "sha256": "af8c69d43fc3d8f42c5df6a4119ab7bf32fc64f593b69d20f96011f3f38cf9a5"
+      "sha256": "62f0e57d456d7012fc893e95aaf549dbec967162f77e6334d487356ed8aad113"
     },
     {
       "path": "runtime/tests/spacepress-admin-embed.test.ts",
@@ -31296,6 +31312,10 @@
       "sha256": "492b54e0b337d9bbc82d956dcfa00b57696a8e346604a4309d02f231d1db8e5b"
     },
     {
+      "path": "runtime/tests/stats-csp.test.ts",
+      "sha256": "285ed0de03e9a030243fa641d33e737024d5524d030bd227fcefe46717001a8c"
+    },
+    {
       "path": "runtime/tests/storage.test.ts",
       "sha256": "e9fcd5d79cc087867521725236e13e38c8527229155ca7201b9d6b6e004b9978"
     },
@@ -31317,7 +31337,7 @@
     },
     {
       "path": "runtime/tests/unit.php",
-      "sha256": "51eba4801dd947529f4d58781b906988a6a75f1657fa0caae3b68c36a73d5b58"
+      "sha256": "ead98a36e808194b3d68f6c50addd732184cbcd6142f8568e4f2dd09fb0cf1ea"
     },
     {
       "path": "runtime/tests/uploads.test.ts",

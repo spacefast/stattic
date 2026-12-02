@@ -669,6 +669,7 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
     // The SDK, the collaboration manifest and its theme tokens all vary by
     // Space and version: content, not public infrastructure.
     if ($requestPath === STATTIC_SPACEFAST_SDK_PATH
+        || $requestPath === STATTIC_SPACEFAST_CONSENT_PATH
         || $requestPath === STATTIC_SPACEFAST_COLLAB_MANIFEST_PATH
         || $requestPath === STATTIC_SPACEFAST_COLLAB_THEME_PATH) {
         require_once __DIR__ . '/../shared/bootstrap-config.php';
@@ -679,7 +680,8 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
             $requestHost,
             $requestMethod,
             $privateCache,
-            $requestPath
+            $requestPath,
+            $open
         );
     }
     // Whether a Space has analytics is the Space's own business, so t.js waits
@@ -688,6 +690,12 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
     if ($requestPath === STATTIC_SPACEFAST_TRACKER_PATH) {
         require_once __DIR__ . '/spacefast-sdk.php';
         _stattic_serve_spacefast_tracker($privateRoot, $serving, $privateCache);
+    }
+    // The Stats privacy page: after the access check too, so a private Space's
+    // page is for the people who may open the Space.
+    if ($requestPath === STATTIC_SPACEFAST_PRIVACY_PATH) {
+        require_once __DIR__ . '/privacy.php';
+        _stattic_serve_spacefast_privacy($serving, $requestHost, $open);
     }
 
     // Whether an anonymous visitor (a link unfurler) reads this exact URL,
@@ -1471,6 +1479,19 @@ function _stattic_v4_platform_response_headers(array $context, array $headers, b
             $headers
         );
     }
+    // An author's policy written before Stats set its origins at publish
+    // still lets the consent script and the tracker connect.
+    foreach (array_keys($headers) as $name) {
+        if (strtolower((string) $name) === 'content-security-policy') {
+            require_once __DIR__ . '/tracker.php';
+            $headers = _stattic_spacefast_stats_csp_headers(
+                is_array($context['serving'] ?? null) ? $context['serving'] : [],
+                (string) ($context['host'] ?? ''),
+                $headers
+            );
+            break;
+        }
+    }
     $headers['x-content-type-options'] = 'nosniff';
     if (!empty($context['host_entry']['noindex'])) {
         $headers['x-robots-tag'] = 'noindex, nofollow';
@@ -2160,7 +2181,7 @@ function _stattic_render_method_declined_405_if_any(): void
 function _stattic_spacefast_sdk_access_dests(string $requestPath): array
 {
     return match ($requestPath) {
-        STATTIC_SPACEFAST_SDK_PATH, STATTIC_SPACEFAST_TRACKER_PATH => ['script'],
+        STATTIC_SPACEFAST_SDK_PATH, STATTIC_SPACEFAST_CONSENT_PATH, STATTIC_SPACEFAST_TRACKER_PATH => ['script'],
         STATTIC_SPACEFAST_COLLAB_THEME_PATH => ['style', 'empty'],
         STATTIC_SPACEFAST_COLLAB_MANIFEST_PATH => ['empty'],
         default => [],

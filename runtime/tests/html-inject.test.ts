@@ -845,8 +845,10 @@ function get_post_meta($id, $key, $single) { return ${JSON.stringify(SPACE)}; }
     }
     const sdkOn = await read(LIVE, "/__spacefast/sdk.js");
     expect(sdkOn.body).toContain(TAG_BODY);
-    // The tracker is in the config sdk.js boots from.
-    expect(sdkOn.body).toMatch(/window\.Spacefast\.boot\(\{[^\n]*"tracker":\{/);
+    // The tracker starts through the consent script in the config sdk.js boots from.
+    expect(sdkOn.body).toMatch(
+      /window\.Spacefast\.boot\(\{[^\n]*"src":"\/__spacefast\/consent\.js"/,
+    );
     expect((await read(LIVE, RUNTIME_TRACKER_SCRIPT_PATH)).body).toBe(beaconBody);
 
     const retainedOn = await get(off, VERSION_HOST, "/");

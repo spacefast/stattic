@@ -5,6 +5,89 @@ require_once __DIR__ . '/../shared/response.php';
 require_once __DIR__ . '/../shared/injection-plan.php';
 require_once __DIR__ . '/space-bar.php';
 
+// Hosts that ask for consent with their own banner, so the Space consent
+// script never runs there: spacefast.com, whose cookie banner
+// (spacefast.com/cookie-banner.js) shares its choice across the domain and
+// its subdomains.
+function _stattic_spacefast_consent_exempt_host(string $host): bool
+{
+    return $host === 'spacefast.com' || str_ends_with($host, '.spacefast.com');
+}
+
+// The origins the consent script and the tracker reach: WordPress.com's geo
+// lookup (packages/space-client/src/consent/geo.ts) and the Space's Beacon.
+const STATTIC_SPACEFAST_GEO_ORIGIN = 'https://public-api.wordpress.com';
+
+/**
+ * An author's Content-Security-Policy with the Stats origins added to
+ * `connect-src`, as the page is served. A version published since Stats set
+ * these at finalize already has them; one published earlier would block the
+ * country lookup and Beacon. Same rule as the finalizer's merge
+ * (crates/stattic-runtime-core/src/csp.rs): extend `connect-src`, or start one
+ * from the `default-src` it would inherit, and add nothing where neither
+ * restricts connections. Only on a Space whose tracker is on, and never on a
+ * host that asks for consent with its own banner.
+ */
+function _stattic_spacefast_stats_csp_headers(array $serving, string $host, array $headers): array
+{
+    if (_stattic_spacefast_consent_exempt_host(_stattic_normalize_hostname($host))) {
+        return $headers;
+    }
+    $sources = null;
+    foreach ($headers as $name => $value) {
+        if (strtolower((string) $name) !== 'content-security-policy' || !is_string($value)) {
+            continue;
+        }
+        if ($sources === null) {
+            $tracker = _stattic_spacefast_tracker_config($serving);
+            if ($tracker === null) {
+                return $headers;
+            }
+            $sources = [STATTIC_SPACEFAST_GEO_ORIGIN, $tracker['endpoint']];
+        }
+        $headers[$name] = implode(', ', array_map(
+            static fn (string $policy): string => _stattic_spacefast_csp_with_connect(trim($policy), $sources),
+            explode(',', $value)
+        ));
+    }
+    return $headers;
+}
+
+/** One policy with `$sources` merged into the directive that governs connections. */
+function _stattic_spacefast_csp_with_connect(string $policy, array $sources): string
+{
+    $parts = array_values(array_filter(array_map('trim', explode(';', $policy)), static fn (string $part): bool => $part !== ''));
+    $connect = null;
+    $default = null;
+    foreach ($parts as $index => $part) {
+        $name = strtolower((string) preg_split('/\s+/', $part)[0]);
+        if ($name === 'connect-src' && $connect === null) {
+            $connect = $index;
+        } elseif ($name === 'default-src' && $default === null) {
+            $default = $index;
+        }
+    }
+    $from = $connect ?? $default;
+    if ($from === null) {
+        return $policy;
+    }
+    $tokens = array_slice(preg_split('/\s+/', $parts[$from]), 1);
+    // 'none' can't share a list with sources.
+    $tokens = array_values(array_filter($tokens, static fn (string $token): bool => strtolower($token) !== "'none'"));
+    foreach ($sources as $source) {
+        if (!in_array($source, $tokens, true)) {
+            $tokens[] = $source;
+        }
+    }
+    $merged = 'connect-src ' . implode(' ', $tokens);
+    if ($connect !== null) {
+        $parts[$connect] = $merged;
+    } else {
+        $parts[] = $merged;
+    }
+    return implode('; ', $parts);
+}
+
 // Beacon's own lifetime for t.js, so a new tracker reaches pages as fast
 // through this copy as it does from Beacon. It is how long the edge keeps a
 // fresh copy, and how long a box keeps its copy before asking Beacon again.
@@ -21,8 +104,10 @@ const STATTIC_SPACEFAST_TRACKER_EMPTY = "/* No Spacefast analytics here. */\n";
  * The tracker this Space's pages load, as the control plane projected it, or
  * null when they load none: the Space has analytics off, or the deployment has
  * no Beacon. `src` is a path on this host (or a platform URL), `endpoint` is
- * Beacon's origin, `key` is the tracker's `data-site`, and `wait` says the
- * tracker sends nothing until the visitor agrees in the page's consent banner.
+ * Beacon's origin, `key` is the tracker's `data-site`, `wait` says the
+ * tracker sends nothing until the visitor agrees in the page's consent banner,
+ * and `banner` is the owner's privacy banner mode (`gdpr` when the control
+ * plane sent none, or one this engine doesn't know).
  */
 function _stattic_spacefast_tracker_config(array $serving): ?array
 {
@@ -49,7 +134,32 @@ function _stattic_spacefast_tracker_config(array $serving): ?array
         'endpoint' => $endpoint,
         'key' => $key,
         'wait' => ($tracker['consent'] ?? null) === 'wait',
+        'banner' => in_array($tracker['banner'] ?? null, ['gdpr', 'gdpr_notice', 'everyone', 'never'], true)
+            ? $tracker['banner']
+            : 'gdpr',
+        // Staging's control plane allows `?sf-consent-banner=` previews.
+        'preview' => ($tracker['banner_preview'] ?? false) === true,
     ];
+}
+
+/**
+ * Whether anyone may open the Space's home page: the consent banner and the
+ * privacy page treat a Space whose home page needs an invitation as private.
+ * Any Public Grant that lets an anonymous visitor open `/` counts, constrained
+ * (expiry, country, user agent) or not: its visitors are the public a banner is
+ * for. A constrained one already keeps sdk.js out of shared caches, so a
+ * per-visitor answer is safe. `$open` is serve.php's open-Space flag.
+ */
+function _stattic_spacefast_space_is_public(array $serving, string $host, bool $open): bool
+{
+    if ($open) {
+        return true;
+    }
+    require_once __DIR__ . '/access-rules.php';
+    $home = _stattic_scoped_admission_context($serving, $host, '/');
+    return ($home['error'] ?? null) === null
+        && ($home['projection']['fence'] ?? 'none') === 'none'
+        && in_array('page.view', (array) ($home['anonymous']['capabilities'] ?? []), true);
 }
 
 // The tracker this page view counts with, or null: only a visitor's view of

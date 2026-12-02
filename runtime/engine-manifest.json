@@ -47,6 +47,8 @@
     "engine/runtime/collab-exchange.php",
     "engine/runtime/connectors.php",
     "engine/runtime/space-client/sdk.js",
+    "engine/runtime/space-client/consent.js",
+    "engine/runtime/privacy.php",
     "engine/runtime/crons.php",
     "engine/runtime/functions-artifacts.php",
     "engine/runtime/functions-dispatch.php",

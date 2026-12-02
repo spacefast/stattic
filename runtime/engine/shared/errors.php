@@ -160,6 +160,8 @@ const STATTIC_PLATFORM_PAGE_COPY = [
     'access-route-not-found' => ['That link doesn’t work here', ''],
     'sign-in-restart' => ['Sign-in didn’t finish', 'This sign-in began in another browser or timed out. Start sign-in again in this browser.'],
     'sign-out' => ['Sign out of this Space?', 'You’ll need to sign in again to open its private pages.'],
+    // Spacefast Stats on this Space, and the visitor's choice (runtime/privacy.php).
+    'stats-privacy' => ['Visitor statistics on this site', ''],
 ];
 
 function _stattic_platform_page_html(string $pageId, string $message, string $fragment = '', string $titleOverride = ''): string
@@ -176,7 +178,7 @@ function _stattic_platform_page_html(string $pageId, string $message, string $fr
     $sitePage = in_array($pageId, ['404', 'denied', 'access', 'index', 'preview'], true);
     // The listing and the viewer lead with their subject, so their title sits a
     // tier down; every other page leads with the message itself.
-    $layout = in_array($pageId, ['index', 'preview'], true) ? 'content' : 'message';
+    $layout = in_array($pageId, ['index', 'preview', 'stats-privacy'], true) ? 'content' : 'message';
     if ($pageId === '404') {
         $description = '<p class="sf-copy">Nothing is published at this address. It may have been renamed or removed.</p><div class="sf-actions"><a class="sf-button" href="/">Go to index</a></div>';
     }
@@ -184,7 +186,7 @@ function _stattic_platform_page_html(string $pageId, string $message, string $fr
     if ($pageId === 'access-route-not-found') {
         $description = '<p class="sf-copy">' . _stattic_html_escape(trim($message) !== '' ? trim($message) : 'This link may have expired or already been used.')
             . '</p><div class="sf-actions"><a class="sf-button" href="/">Go to the Space</a></div>';
-    } elseif ($pageId === 'sign-out') {
+    } elseif ($pageId === 'sign-out' || $pageId === 'stats-privacy') {
         $description .= $fragment;
     } elseif ($pageId === 'sign-in-restart') {
         $description .= '<div class="sf-actions"><a class="sf-button" href="' . _stattic_html_escape(STATTIC_SHARE_OAUTH_START_PATH) . '?return=%2F">Sign In Again</a></div>';

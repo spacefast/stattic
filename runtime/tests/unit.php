@@ -4881,6 +4881,12 @@ check(
 // the record get none, and nothing is read to find out.
 // Analytics on, so the page has something for sdk.js to do.
 $trackedSdk = ['config' => ['tracker' => ['src' => '/__spacefast/t.js', 'endpoint' => 'https://beacon.test', 'key' => 'pk']]];
+// The owner's privacy banner rides with the tracker; anything unknown is the default.
+require_once __DIR__ . '/../engine/runtime/tracker.php';
+$bannerFor = static fn (array $tracker): ?string => _stattic_spacefast_tracker_config(['sdk' => ['config' => ['tracker' => $tracker]]])['banner'] ?? null;
+check($bannerFor($trackedSdk['config']['tracker']) === 'gdpr', 'a tracker without a banner mode defaults to europe');
+check($bannerFor($trackedSdk['config']['tracker'] + ['banner' => 'never']) === 'never', 'the owner\'s banner mode is carried');
+check($bannerFor($trackedSdk['config']['tracker'] + ['banner' => 'eu']) === 'gdpr', 'an unknown banner mode is europe');
 $recorded = ['sdk' => $trackedSdk, 'inject' => ['undecorated' => [str_repeat('a', 64)]]];
 check(_stattic_static_page_sdk_tag($recorded, null, str_repeat('a', 64)) === $sdkTag, 'a page finalize could not decorate gets the engine SDK tag');
 check(_stattic_static_page_sdk_tag($recorded, null, str_repeat('b', 64)) === '', 'a decorated page gets no engine SDK tag');

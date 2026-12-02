@@ -53,6 +53,8 @@ const SPACEFAST_CONTROL_PATHS = [
     // Answered after the access check, beside sdk.js: whether a Space has
     // analytics is not for a visitor who may not view it.
     ['path' => STATTIC_SPACEFAST_TRACKER_PATH, 'match' => 'exact', 'visitor' => true, 'tenant' => false, 'stage' => 'sdk', 'handler' => 'tracker'],
+    ['path' => STATTIC_SPACEFAST_CONSENT_PATH, 'match' => 'exact', 'visitor' => true, 'tenant' => false, 'stage' => 'sdk', 'handler' => 'sdk'],
+    ['path' => STATTIC_SPACEFAST_PRIVACY_PATH, 'match' => 'exact', 'visitor' => true, 'tenant' => false, 'stage' => 'sdk', 'handler' => 'privacy'],
     // Canonical runtime object storage under `/__spacefast/storage/*`.
     // Keyed public reads (`/__spacefast/storage/u/<id>?k=...`) precede the
     // authenticated `/__spacefast/storage` namespace; both dispatch in

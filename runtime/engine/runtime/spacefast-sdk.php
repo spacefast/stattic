@@ -12,6 +12,9 @@ require_once __DIR__ . '/collab-exchange.php';
 
 // sdk.js with nothing on for this version: valid JavaScript that does nothing.
 const STATTIC_SPACEFAST_SDK_OFF = "/* spacefast: injection off */\n";
+// A bundle without consent.js: nothing runs, so the tracker isn't started.
+const STATTIC_SPACEFAST_CONSENT_OFF = "/* spacefast: no consent script */\n";
+
 const STATTIC_SPACEFAST_SDK_MODULES_FILE = __DIR__ . '/sdk-modules.json';
 
 /**
@@ -26,7 +29,8 @@ function _stattic_serve_spacefast_sdk(
     string $requestHost,
     string $requestMethod,
     bool $privateCache,
-    string $requestPath
+    string $requestPath,
+    bool $open = false
 ): void
 {
     if (!$privateCache) {
@@ -43,7 +47,7 @@ function _stattic_serve_spacefast_sdk(
         // refusal. The two fetched documents take the ordinary problem shape.
         _stattic_method_not_allowed(
             'GET, HEAD, OPTIONS',
-            $requestPath === STATTIC_SPACEFAST_SDK_PATH ? [
+            in_array($requestPath, [STATTIC_SPACEFAST_SDK_PATH, STATTIC_SPACEFAST_CONSENT_PATH], true) ? [
                 'body' => "window.Spacefast=window.Spacefast||{error:'method_not_allowed'};",
                 'media_type' => 'application/javascript; charset=utf-8',
             ] : [
@@ -67,10 +71,16 @@ function _stattic_serve_spacefast_sdk(
             'text/css; charset=utf-8',
         ],
         STATTIC_SPACEFAST_SDK_PATH => [
-            _stattic_spacefast_sdk_bootstrap($privateRoot, $serving, $requestHost, $previewToken),
+            _stattic_spacefast_sdk_bootstrap($privateRoot, $serving, $requestHost, $previewToken, $open),
             'application/javascript; charset=utf-8',
         ],
-        // serve.php admits exactly the three paths above. Anything else reached
+        // The consent script (packages/space-client/src/consent): the same bytes
+        // on every Space, its payload rides in sdk.js's config.
+        STATTIC_SPACEFAST_CONSENT_PATH => [
+            (string) (@file_get_contents(__DIR__ . '/space-client/consent.js') ?: STATTIC_SPACEFAST_CONSENT_OFF),
+            'application/javascript; charset=utf-8',
+        ],
+        // serve.php admits exactly the four paths above. Anything else reached
         // this function by mistake and must not be answered with one of their
         // bodies — a wrong guess here would serve a Space's manifest under some
         // other URL.
@@ -103,7 +113,8 @@ function _stattic_spacefast_sdk_bootstrap(
     string $privateRoot,
     array $serving,
     string $requestHost,
-    ?string $previewToken = null
+    ?string $previewToken = null,
+    bool $open = false
 ): string {
     // An OPEN Space reaches this lane without the serve path having loaded any
     // access code (D34), so this route requires access-rules.php itself rather
@@ -117,7 +128,7 @@ function _stattic_spacefast_sdk_bootstrap(
         error_log('spacefast sdk_modules_unreadable path=' . STATTIC_SPACEFAST_SDK_MODULES_FILE);
         return STATTIC_SPACEFAST_SDK_OFF;
     }
-    $config = _stattic_spacefast_sdk_page_config($privateRoot, $serving, $requestHost, $previewToken, $modules);
+    $config = _stattic_spacefast_sdk_page_config($privateRoot, $serving, $requestHost, $previewToken, $modules, $open);
     $embeddedTagBody = $config['tagBody'];
     unset($config['tagBody']);
     // Nothing to do at all (only the context for modules that aren't there):
@@ -175,7 +186,8 @@ function _stattic_spacefast_sdk_page_config(
     array $serving,
     string $requestHost,
     ?string $previewToken,
-    array $modules
+    array $modules,
+    bool $open = false
 ): array {
     $on = static fn (string $item): bool => _stattic_injection_on($serving, $item);
     $sdkConfig = _stattic_spacefast_sdk_config($serving);
@@ -234,18 +246,43 @@ function _stattic_spacefast_sdk_page_config(
             'json' => ['id' => 'sf-visual-review', 'text' => (string) json_encode($review, JSON_UNESCAPED_SLASHES)],
         ];
     }
-    if ($scripts !== []) {
-        $config['scripts'] = $scripts;
-    }
-
+    // The tracker starts through the consent script, not sdk.js: it reads the
+    // visitor's stored choice and region, shows the owner's privacy banner, and
+    // injects t.js with the consent that follows (packages/space-client/src/consent).
+    // `private` is Space-level (no anonymous visitor may open the home page), so
+    // these bytes stay the same for every visitor of the host.
     $tracker = _stattic_spacefast_tracker_for_page($serving, $previewToken);
-    if ($tracker !== null) {
+    if ($tracker !== null && _stattic_spacefast_consent_exempt_host($pageHost)) {
+        // spacefast.com asks with its own cookie banner, which shares its
+        // choice across spacefast.com and its subdomains: no Space banner
+        // there, and sdk.js starts the tracker directly, as before.
         $config['tracker'] = [
             'src' => $tracker['src'],
             'site' => $tracker['key'],
             'endpoint' => $tracker['endpoint'],
             ...($tracker['wait'] ? ['wait' => true] : []),
         ];
+    } elseif ($tracker !== null) {
+        $public = _stattic_spacefast_space_is_public($serving, $pageHost, $open);
+        $scripts[] = [
+            'src' => STATTIC_SPACEFAST_CONSENT_PATH,
+            'json' => [
+                'id' => 'sf-consent',
+                'text' => (string) json_encode([
+                    'src' => $tracker['src'],
+                    'site' => $tracker['key'],
+                    'endpoint' => $tracker['endpoint'],
+                    ...($tracker['wait'] ? ['wait' => true] : []),
+                    'banner' => $tracker['banner'],
+                    'private' => !$public,
+                    'privacy' => STATTIC_SPACEFAST_PRIVACY_PATH,
+                    ...($tracker['preview'] ? ['preview' => true] : []),
+                ], JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP),
+            ],
+        ];
+    }
+    if ($scripts !== []) {
+        $config['scripts'] = $scripts;
     }
 
     $surface = _stattic_spacefast_surface($serving);

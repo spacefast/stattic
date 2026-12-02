@@ -28,6 +28,7 @@ import {
   RUNTIME_SELL_CHECKOUT_PATH,
   RUNTIME_SELL_PRODUCT_PATH,
   RUNTIME_SELL_CLIENT_PATH,
+  RUNTIME_CONSENT_SCRIPT_PATH,
   RUNTIME_STATS_SESSION_PATH,
   RUNTIME_TRACKER_SCRIPT_PATH,
 } from "../../packages/common/src/utils/runtime-paths.ts";
@@ -249,6 +250,30 @@ function bootConfig(body: string) {
   return call ? bootConfigSchema.parse(JSON.parse(call[1] ?? "{}")) : null;
 }
 
+const consentPayloadSchema = z
+  .object({
+    src: z.string(),
+    site: z.string(),
+    endpoint: z.string(),
+    wait: z.literal(true).optional(),
+    banner: z.enum(["gdpr", "gdpr_notice", "everyone", "never"]),
+    private: z.boolean(),
+    privacy: z.literal("/__spacefast/privacy"),
+  })
+  .strict();
+// The tracker's settings now ride in the consent script's payload, which sdk.js
+// loads in the tracker's place.
+function consentPayload(config: ReturnType<typeof bootConfig>) {
+  const script = config?.scripts?.find(({ src }) => src === "/__spacefast/consent.js");
+  if (!script) return undefined;
+  const { json } = z
+    .object({ json: z.object({ id: z.string(), text: z.string() }) })
+    .loose()
+    .parse(script);
+  expect(json.id).toBe("sf-consent");
+  return consentPayloadSchema.parse(JSON.parse(json.text));
+}
+
 function sessionRecords(runtime: Runtime, spaceId: string): string[] {
   const directory = path.join(spaceRoot(runtime, spaceId), "sessions");
   return existsSync(directory)
@@ -384,16 +409,29 @@ test("same-host Spacefast SDK route boots tags without exposing a Comments surfa
   ]);
   expect(assigned.every((url) => new URL(url).origin === browser.origin)).toBe(true);
   expect(JSON.stringify(fakeWindow.Spacefast)).not.toContain("test-private-client-secret");
+  // sdk.js starts the consent script, with the tracker's settings beside it;
+  // the consent script injects t.js once it knows the visitor's consent.
   expect(appended).toEqual([
     {
-      async: true,
-      dataset: {
+      async: false,
+      dataset: {},
+      id: "sf-consent",
+      src: "",
+      textContent: JSON.stringify({
+        src: RUNTIME_TRACKER_SCRIPT_PATH,
         site: "pk_sdk",
         endpoint: "https://beacon.example.test",
-        consent: "wait",
-        injected: "",
-      },
-      src: RUNTIME_TRACKER_SCRIPT_PATH,
+        wait: true,
+        banner: "gdpr",
+        private: false,
+        privacy: "/__spacefast/privacy",
+      }),
+      type: "application/json",
+    },
+    {
+      async: true,
+      dataset: {},
+      src: "/__spacefast/consent.js",
       type: "",
     },
   ]);
@@ -446,7 +484,14 @@ test("same-host Spacefast SDK route boots tags without exposing a Comments surfa
   expect(preview.status).toBe(200);
   expect(preview.headers.get("cache-control")).toBe("private, no-store");
   const previewSdk = await preview.text();
-  expect(bootConfig(previewSdk)?.tracker).toBeUndefined();
+  expect(consentPayload(bootConfig(previewSdk))).toBeUndefined();
+  // The consent script is the committed bundle, served like sdk.js.
+  const consentScript = await get(runtime, SITE, "/__spacefast/consent.js");
+  expect(consentScript.status).toBe(200);
+  expect(consentScript.headers.get("content-type")).toBe("application/javascript; charset=utf-8");
+  expect(await consentScript.text()).toBe(
+    await Bun.file(path.join(import.meta.dir, "../engine/runtime/space-client/consent.js")).text(),
+  );
   const whitespaceWindow = { location: { search: "?spacefast_tag_preview=%20" } };
   Function("window", "document", body)(whitespaceWindow, fakeDocument);
   expect(Object.hasOwn(whitespaceWindow, "__embeddedTagRuns")).toBe(true);
@@ -2084,6 +2129,7 @@ test("private SDK bytes require admission before any body", async () => {
     [RUNTIME_COLLAB_THEME_PATH, "style", "text/css"],
     [RUNTIME_COLLAB_THEME_PATH, "empty", "text/css"],
     [RUNTIME_TRACKER_SCRIPT_PATH, "script", "application/javascript"],
+    [RUNTIME_CONSENT_SCRIPT_PATH, "script", "application/javascript"],
   ] as const) {
     const publicSubresource = await get(runtime, host, subresourcePath, {
       headers: {
@@ -2470,7 +2516,12 @@ test("sdk.js loads the Space bar only where the bar is projected and the Space i
   await activate("private", false);
   expect((await get(runtime, "bar.site.test", "/")).status).not.toBe(200);
   const today = await sdk();
-  expect(today?.tracker?.src).toBe(RUNTIME_TRACKER_SCRIPT_PATH);
+  expect(today?.tracker).toBeUndefined();
+  expect(consentPayload(today)).toMatchObject({
+    src: RUNTIME_TRACKER_SCRIPT_PATH,
+    banner: "gdpr",
+    private: true,
+  });
   expect(today?.collab?.module).toBe("https://cast.example.test/sdk/v2/collab.js");
   expect(today?.bar).toBeUndefined();
 
@@ -2481,13 +2532,15 @@ test("sdk.js loads the Space bar only where the bar is projected and the Space i
     dashboard: bar.dashboard_url,
     module: "https://cast.example.test/sdk/v2/bar.js",
   });
-  expect(withBar?.tracker?.site).toBe("pk_bar");
+  expect(consentPayload(withBar)?.site).toBe("pk_bar");
   expect(withBar?.collab?.module).toBe("https://cast.example.test/sdk/v2/collab.js");
 
   await activate("public", true);
   const open = await sdk();
   expect(open?.bar).toBeUndefined();
   expect(open?.collab?.module).toBe("https://cast.example.test/sdk/v2/collab.js");
+  // A public Space's visitors can get the privacy bar; a private one's never do.
+  expect(consentPayload(open)?.private).toBe(false);
 
   // The engine's sdk-modules.json names both module paths; runtime promotion
   // probes Cast for the same list.
@@ -2745,8 +2798,9 @@ test("on a public Space the bar loads only behind the sign-in marker, and only a
 
   const strangerPage = await page(stranger.documentCookie, stranger.cookie);
   expect(strangerPage.sessionReads).toBe(1);
+  // The consent script starts the tracker (t.js) once it knows the consent.
   expect(strangerPage.added).toEqual([
-    `https://${host}${RUNTIME_TRACKER_SCRIPT_PATH}`,
+    `https://${host}/__spacefast/consent.js`,
     "https://cast.example.test/sdk/v2/collab.js",
   ]);
   expect(strangerPage.barState).toBeNull();
@@ -2937,12 +2991,12 @@ test("sdk.js and t.js carry each module only while the plan has it on, per versi
   );
   const live = await sdk(host);
   expect(live).toContain(TAG_BODY);
-  expect(bootConfig(live)?.tracker?.site).toBe("pk_plan");
+  expect(consentPayload(bootConfig(live))?.site).toBe("pk_plan");
   expect(bootConfig(live)?.reload).toBeUndefined();
   expect(bootConfig(await sdk(host, "?preview=tok_plan"))?.scripts).toBeUndefined();
   const version = await sdk(versionHost);
   expect(version).toContain(TAG_BODY);
-  expect(bootConfig(version)?.tracker).toBeUndefined();
+  expect(consentPayload(bootConfig(version))).toBeUndefined();
 
   await putRoute(
     runtime,
@@ -2967,7 +3021,7 @@ test("sdk.js and t.js carry each module only while the plan has it on, per versi
   await putRoute(runtime, "spc_plan", "production", routeBody(undefined));
   const legacy = await sdk(host);
   expect(legacy).toContain(TAG_BODY);
-  expect(bootConfig(legacy)?.tracker?.site).toBe("pk_plan");
+  expect(consentPayload(bootConfig(legacy))?.site).toBe("pk_plan");
   expect(bootConfig(legacy)?.reload).toEqual({ preview: "spacefast_tag_preview" });
   expect(bootConfig(await sdk(versionHost))?.reload).toEqual({
     preview: "spacefast_tag_preview",
@@ -3038,7 +3092,8 @@ test("a default public live Space gets 0 bytes of Spacefast JavaScript", async (
   const tracked = await (await get(runtime, host, "/")).text();
   expect(tracked).toContain('src="/__spacefast/sdk.js"');
   expect(
-    bootConfig(await (await get(runtime, host, "/__spacefast/sdk.js")).text())?.tracker?.site,
+    consentPayload(bootConfig(await (await get(runtime, host, "/__spacefast/sdk.js")).text()))
+      ?.site,
   ).toBe("pk_zero");
 });
 

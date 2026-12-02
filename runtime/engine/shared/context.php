@@ -80,6 +80,11 @@ const STATTIC_SPACEFAST_SDK_PATH = STATTIC_RUNTIME_NAMESPACE_PATH . '/sdk.js';
 // the Space has analytics on. The TS mirror is
 // RUNTIME_TRACKER_SCRIPT_PATH in packages/common/src/utils/runtime-paths.ts.
 const STATTIC_SPACEFAST_TRACKER_PATH = STATTIC_RUNTIME_NAMESPACE_PATH . '/t.js';
+// The consent script sdk.js loads in the tracker's place: it decides the
+// tracker's consent and shows the privacy bar. And the Stats privacy page. The
+// TS mirrors are RUNTIME_CONSENT_SCRIPT_PATH and RUNTIME_PRIVACY_PAGE_PATH.
+const STATTIC_SPACEFAST_CONSENT_PATH = STATTIC_RUNTIME_NAMESPACE_PATH . '/consent.js';
+const STATTIC_SPACEFAST_PRIVACY_PATH = STATTIC_RUNTIME_NAMESPACE_PATH . '/privacy';
 // The two documents any collaboration client boots from — Spacefast's own
 // overlay bundle or a UI somebody built themselves. The manifest says what this
 // surface is and where to join it; the stylesheet is the Space's customization,

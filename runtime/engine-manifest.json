@@ -75,6 +75,7 @@
     "engine/shared/byte-range.php",
     "engine/shared/canonical-json.php",
     "engine/shared/content-access.php",
+    "engine/shared/admin-embed.php",
     "engine/shared/content-admin.php",
     "engine/shared/wordpress-rest.php",
     "engine/shared/request-origin.php",

@@ -7,14 +7,22 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { z } from "zod";
 
 import { prepareZeroV2SourcePublish } from "../../packages/cli/src/zero-v2-source-publish.ts";
-import { deploy, get, initializeSpacePress, putRoute, startRuntime } from "./harness.ts";
+import {
+  deploy,
+  get,
+  initializeSpacePress,
+  putRoute,
+  RUNTIME_INSTANCE_ID,
+  runtimeJwks as harnessJwks,
+  startRuntime,
+} from "./harness.ts";
 import { MYSQL_SETUP_TIMEOUT_MS, startMysqlContainer } from "./mysql-container.ts";
 import { downloadPinnedPlugin, installWordpress } from "./zero-wordpress.ts";
 
@@ -31,12 +39,14 @@ process.env.WP_CLOUD_API_TOKEN = "runtime-typedpress-role-test-token";
 process.env.WP_CLOUD_CLIENT_NAME = "runtime-typedpress-role-test";
 // The account issuer a sign-in names is the API the box is configured against.
 process.env.SPACEFAST_API_URL = "https://api.spacefast.com";
-const [{ mintAuthorityToken }, { runtimeJwks }] = await Promise.all([
-  import("../../apps/control-plane/src/access/authorize.ts"),
-  import("../../apps/control-plane/src/runtime/auth.ts"),
-]);
+const [{ mintAuthorityToken }, { runtimeJwks }, { signRuntimeContentAdminLaunch }] =
+  await Promise.all([
+    import("../../apps/control-plane/src/access/authorize.ts"),
+    import("../../apps/control-plane/src/runtime/auth.ts"),
+    import("../../apps/control-plane/src/runtime/runtime-api-client.ts"),
+  ]);
 
-const SPACE = "spc_tp_role";
+const SPACE = "spc_tprole";
 const VERSION = "ver_tp_role";
 const HOST = "tp-role.test";
 const ROLE_CAPABILITIES = {
@@ -76,9 +86,18 @@ test(
         rootPassword: "disposable-zero-v2-proof",
         flavor: "mariadb",
       });
-      rt = await startRuntime({ env: { SPACEFAST_ZERO_DATABASE_URL: db.url } });
+      rt = await startRuntime({
+        visitorScheme: "https",
+        env: { SPACEFAST_ZERO_DATABASE_URL: db.url },
+        atomicData: {
+          SPACEFAST_RUNTIME_JWKS_B64: Buffer.from(
+            JSON.stringify({ keys: [...harnessJwks().keys, ...runtimeJwks().keys] }),
+          ).toString("base64"),
+        },
+      });
       const runtime = rt;
       const wp = await installWordpress(runtime, work, db, HOST);
+      symlinkSync(path.join(runtime.root, "__wp__/wp-admin"), path.join(runtime.root, "wp-admin"));
       // As a TypedPress box has it (typedpress-publish.test.ts pins the bytes).
       wp(
         "plugin",
@@ -109,6 +128,18 @@ test(
       writeFileSync(
         path.join(runtime.root, "wp-content/mu-plugins/tp-role-proof.php"),
         `<?php
+add_action('admin_head', static function () {
+  if (!isset($GLOBALS['SPACEFAST_ADMIN_EMBED_ORIGIN'])) return;
+  echo '<meta name="test-app-authority" content="' . esc_attr(wp_json_encode([
+    'role' => \\SpacePress\\Wp\\WpAuth::current()['role'] ?? null,
+    'bundleEmbed' => sp_admin_get_boot_context()['embed'],
+    'options' => current_user_can('manage_options'),
+    'install' => current_user_can('install_plugins'),
+    'export' => current_user_can('export'),
+    'users' => current_user_can('edit_users'),
+    'html' => current_user_can('unfiltered_html'),
+  ])) . '">';
+});
 add_action('rest_api_init', static function () {
   register_rest_route('tp-role-proof/v1', '/who', [
     'methods' => ['GET', 'POST'], 'permission_callback' => '__return_true',
@@ -143,7 +174,7 @@ add_action('rest_api_init', static function () {
       mkdirSync(path.join(project, "sp/app"), { recursive: true });
       writeFileSync(
         path.join(project, "spacepress.config.ts"),
-        'import {defineConfig, extend, f} from "spacepress"; export const members = extend("users", { fields: { name: f.text().max(80) }, access: { read: "self", update: "self", create: "anyone", delete: "admin" } }); export default defineConfig({name:"roles",admin:false});',
+        'import {defineConfig, extend, f} from "spacepress"; export const members = extend("users", { fields: { name: f.text().max(80) }, access: { read: "self", update: "self", create: "anyone", delete: "admin" } }); export default defineConfig({name:"roles",admin:true});',
       );
       writeFileSync(
         path.join(project, "sp/app/page.tsx"),
@@ -336,6 +367,66 @@ add_action('rest_api_init', static function () {
         assert.equal(response.headers.get("cache-control"), "private, no-store");
         return z.object({ role: z.string().nullable() }).parse(await response.json()).role;
       };
+
+      // WordPress and the bundled WpAuth evaluate the dashboard session on its own,
+      // with no visitor cookie or lent Space role.
+      for (const role of ["manager", "editor"] as const) {
+        const launch = await signRuntimeContentAdminLaunch({
+          baseUrl: "http://management.test",
+          publicOrigin: `http://${HOST}`,
+          frameOrigin: "https://my.spacefast.test",
+          runtimeInstanceId: RUNTIME_INSTANCE_ID,
+          operationId: `op_embed_${role}`,
+          spaceId: SPACE,
+          accessGeneration: 1,
+          sessionVersion: 1,
+          principalActor: {
+            kind: "user",
+            id: role,
+            issuer: "https://api.spacefast.com/v1/auth",
+            subject: role,
+          },
+          grantCapabilities: ROLE_CAPABILITIES[role],
+          access: { surface: "wordpress", path: "/wp-admin/new/?embed=1", embedded: true },
+        });
+        const response = await get(runtime, HOST, launch.path);
+        assert.equal(response.status, 303, await response.clone().text());
+        const cookie = response.headers
+          .getSetCookie()
+          .map((entry) => entry.split(";", 1)[0])
+          .join("; ");
+        const landing = new URL(response.headers.get("location") ?? "", launch.url);
+        const pretty = await get(runtime, landing.host, landing.pathname + landing.search, {
+          headers: { cookie },
+        });
+        assert.equal(pretty.status, 302);
+        const classic = new URL(pretty.headers.get("location") ?? "", landing);
+        assert.equal(classic.host, HOST);
+        const page = await get(runtime, classic.host, classic.pathname + classic.search, {
+          headers: { cookie },
+        });
+        const html = await page.text();
+        assert.equal(
+          page.status,
+          200,
+          page.headers.get("location")?.split("?", 1)[0] ?? html.slice(0, 1000),
+        );
+        assert.equal(
+          page.headers.get("content-security-policy"),
+          "frame-ancestors 'self' https://my.spacefast.test",
+        );
+        const authority = /<meta name="test-app-authority" content="([^"]+)">/.exec(html)?.[1];
+        assert.ok(authority, `the real admin must run admin_head: ${html.slice(0, 500)}`);
+        assert.deepEqual(JSON.parse(authority.replaceAll("&quot;", '"')), {
+          role: role === "manager" ? "admin" : "editor",
+          bundleEmbed: false,
+          options: role === "manager",
+          install: false,
+          export: false,
+          users: false,
+          html: false,
+        });
+      }
 
       const cookies = {
         manager: await signIn("manager"),

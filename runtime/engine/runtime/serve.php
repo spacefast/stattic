@@ -552,8 +552,14 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
     // The ONE protected-space enforcement call on the serve path; an open Space
     // loads no access code at all. BOTH paths are passed: a rewrite must not
     // launder a URL whose own Grants are narrower than the effective path's.
-    //
-    if (!$open) {
+    // SpacePress Admin and its files run as a verified editor session instead,
+    // the one a dashboard frame holds (shared/admin-embed.php).
+    $editorSession = false;
+    if ($isSpacepressVersion && $requestPath === $originalRequestPath) {
+        require_once __DIR__ . '/../shared/admin-embed.php';
+        $editorSession = _stattic_admin_embed_enter($privateRoot, $spaceId, $requestHost, _stattic_request_uri_path($originalRequestUri), $requestPath, $requestMethod);
+    }
+    if (!$open && !$editorSession) {
         require_once __DIR__ . '/access-rules.php';
         // The SDK, the collaboration manifest, its theme and the tracker the SDK
         // loads are subresources of the page that embedded them and own no
@@ -678,8 +684,11 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
     // Whether an anonymous visitor (a link unfurler) reads this exact URL,
     // independent of who is asking: every requester then gets the same page,
     // so the shared-cache copy agrees with what a scraper is served.
+    // An editor session's page is never one; and on a protected Space that
+    // lane never loaded the access engine to ask.
     $sharePreviewPublic = $open || (
-        _stattic_access_unfenced($serving, $requestHost, $requestPath)
+        !$editorSession
+        && _stattic_access_unfenced($serving, $requestHost, $requestPath)
         && _stattic_access_anonymous_admits($serving, $requestHost, $requestPath)
         && ($originalRequestPath === $requestPath
             || _stattic_access_anonymous_admits($serving, $requestHost, $originalRequestPath))
@@ -715,6 +724,17 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
         'client_path' => $originalRequestPath,
         'functions_assets_request' => $assetsRequest !== null,
     ];
+
+    // The editor session was let past the visitor check for SpacePress Admin
+    // and its files alone, so they answer it, never whatever else the version
+    // published or routes at the same path. Every lane above answers only its
+    // own reserved path, which the embedded lane never admits.
+    if ($editorSession) {
+        if (_stattic_v4_dispatch_spacepress($sendContext, $privateRoot, $requestMethod, $requestUri, $requestPath, $requestHost)) {
+            return;
+        }
+        _stattic_send_platform_404(true, $requestPath, false);
+    }
 
     // `?spacefast_view=1` selects the finalized preview document for this
     // committed path. The pointer is version-scoped in the Space overlay and
@@ -835,15 +855,9 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
 
     // SpacePress claimed paths (`/wp-json/spacepress/v1/*`, `/wp-json/spacepress-identity/v1/*`,
     // `/__spacefast/auth/*`, `/wp-admin/new/*`, `SP_ASSETS_URL`) + declared pages/routes.
-    if ($isSpacepressVersion) {
-        require_once __DIR__ . '/../shared/spacepress.php';
-        if (_stattic_spacepress_try_serve($sendContext, $requestPath, $requestMethod)) {
-            $GLOBALS['SPACEFAST_RUNTIME_DEFERRED_REQUEST'] = [
-                'private_root' => $privateRoot, 'method' => $requestMethod, 'uri' => $requestUri,
-                'path' => $requestPath, 'host' => $requestHost,
-            ];
-            return;
-        }
+    if ($isSpacepressVersion
+        && _stattic_v4_dispatch_spacepress($sendContext, $privateRoot, $requestMethod, $requestUri, $requestPath, $requestHost)) {
+        return;
     }
 
     // Cloudflare Functions worker routes (after static assets and SpacePress).
@@ -894,6 +908,26 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
     }
 
     _stattic_send_platform_404($privateCache, $requestPath, $conditionalRewrite || $conditionalCandidate);
+}
+
+/** SpacePress's claimed paths for a SpacePress version; true when it answered. */
+function _stattic_v4_dispatch_spacepress(
+    array $sendContext,
+    string $privateRoot,
+    string $requestMethod,
+    string $requestUri,
+    string $requestPath,
+    string $requestHost
+): bool {
+    require_once __DIR__ . '/../shared/spacepress.php';
+    if (!_stattic_spacepress_try_serve($sendContext, $requestPath, $requestMethod)) {
+        return false;
+    }
+    $GLOBALS['SPACEFAST_RUNTIME_DEFERRED_REQUEST'] = [
+        'private_root' => $privateRoot, 'method' => $requestMethod, 'uri' => $requestUri,
+        'path' => $requestPath, 'host' => $requestHost,
+    ];
+    return true;
 }
 
 // ---- version root + response tables ---------------------------------------

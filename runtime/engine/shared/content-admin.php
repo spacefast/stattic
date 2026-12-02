@@ -68,8 +68,12 @@ function _stattic_content_admin_access(mixed $value): ?array
     $surface = $value['surface'] ?? null;
     if ($surface === 'wordpress') {
         $path = $value['path'] ?? null;
+        $embedded = $value['embedded'] ?? null;
+        if ($embedded !== null && $embedded !== true) {
+            return null;
+        }
         if ($path === null) {
-            return ['surface' => 'wordpress'];
+            return $embedded === true ? null : ['surface' => 'wordpress'];
         }
         if (!is_string($path) || strlen($path) > 4096 || preg_match('/[\\\\#\x00-\x20]/', $path)
             || ($path !== '/wp-admin' && !str_starts_with($path, '/wp-admin/'))) {
@@ -81,6 +85,13 @@ function _stattic_content_admin_access(mixed $value): ?array
         }
         if (preg_match('#(?:^|/)\.\.?(?:/|$)#', $pathname) || preg_match('/[\\\\#\x00-\x20]/', $pathname)) {
             return null;
+        }
+        // Signed by the control plane for the dashboard's launch only; never
+        // inferred from the path's own query (see _stattic_content_admin_embedded).
+        if ($embedded === true) {
+            return _stattic_content_admin_is_spacepress_admin($pathname)
+                ? ['surface' => 'wordpress', 'path' => $path, 'embedded' => true]
+                : null;
         }
         return ['surface' => 'wordpress', 'path' => $path];
     }
@@ -503,7 +514,7 @@ function _stattic_content_admin_landing(array $access): string
 {
     if (is_string($access['path'] ?? null)) {
         $path = $access['path'];
-        if ($path === '/wp-admin/new' || str_starts_with($path, '/wp-admin/new/')) {
+        if (_stattic_content_admin_is_spacepress_admin(explode('?', $path, 2)[0])) {
             return $path;
         }
         return $path . (str_contains($path, '?') ? '&' : '?') . 'classic=1';
@@ -512,6 +523,24 @@ function _stattic_content_admin_landing(array $access): string
         return '/zero-admin' . ($access['initial_screen'] === 'users' ? '/users' : '/collections');
     }
     return '/wp-admin/index.php?classic=1';
+}
+
+/** Whether a pathname is SpacePress Admin: exactly `/wp-admin/new` or below it. */
+function _stattic_content_admin_is_spacepress_admin(string $pathname): bool
+{
+    return $pathname === '/wp-admin/new' || str_starts_with($pathname, '/wp-admin/new/');
+}
+
+/**
+ * Whether an editor session renders the embedded admin (shared/admin-embed.php):
+ * its signed launch says so. The control plane signs that only for the
+ * dashboard's own launch. It is never read from the landing's or a request's
+ * query, which a Space bar launch or a sign-in link can spell however PHP and
+ * the control plane happen to parse differently.
+ */
+function _stattic_content_admin_embedded(array $access): bool
+{
+    return ($access['embedded'] ?? false) === true;
 }
 
 function _stattic_content_admin_session_secret(string $privateRoot): ?string
@@ -655,7 +684,7 @@ function _stattic_content_admin_verify_session(
  */
 function _stattic_content_admin_request_path(string $path, array $query = []): bool
 {
-    $isSpacepressAdmin = $path === '/wp-admin/new' || str_starts_with($path, '/wp-admin/new/');
+    $isSpacepressAdmin = _stattic_content_admin_is_spacepress_admin($path);
     return $path === '/zero-admin'
         || str_starts_with($path, '/zero-admin/')
         || $path === '/wp-login.php'

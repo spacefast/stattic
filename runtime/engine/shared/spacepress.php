@@ -1134,7 +1134,8 @@ function _stattic_spacepress_try_serve_asset(array $context, string $root, array
     // and a public-docroot copy is exactly what that check cannot cover.
     $resolved = null;
     $assetsDir = realpath(_stattic_spacepress_assets_dir((string) $context['private_root'], (string) $context['space_id']));
-    if (is_string($assetsDir)) {
+    $embedded = !empty($GLOBALS['SPACEFAST_ADMIN_EMBED_SESSION']);
+    if (!$embedded && is_string($assetsDir)) {
         $candidate = realpath($assetsDir . '/' . $relative);
         if (is_string($candidate) && str_starts_with($candidate, $assetsDir . '/') && is_file($candidate)) {
             $resolved = $candidate;
@@ -1160,7 +1161,8 @@ function _stattic_spacepress_try_serve_asset(array $context, string $root, array
                 || ($runtimeRev !== '' && str_starts_with($relative, 'runtime/' . $runtimeRev . '/'));
         }
         if ($allowed && is_string($store) && is_string($candidate)
-            && str_starts_with($candidate, $store . '/') && is_file($candidate)) {
+            && str_starts_with($candidate, $store . '/') && is_file($candidate)
+            && (!$embedded || $candidate === $store . '/' . $relative)) {
             $resolved = $candidate;
         }
     }

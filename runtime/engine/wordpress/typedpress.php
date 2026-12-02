@@ -401,6 +401,13 @@ function spacefast_tp_projected_rest_guard(mixed $response, mixed $handler, mixe
 function spacefast_tp_installation_ceiling(array $capabilities, array $required = [], array $arguments = [], mixed $user = null): array
 {
     $userId = is_object($user) ? (int) ($user->ID ?? 0) : 0;
+    // The projected principal filter grants spacefast_manage_content only to
+    // this session's own administrator. SpacePress reads manage_options to
+    // recognise that person as an administrator of the app.
+    $embeddedManager = isset($GLOBALS['SPACEFAST_ADMIN_EMBED_ORIGIN'])
+        && spacefast_content_principal_role() === 'administrator'
+        && $userId > 0 && $userId === ($GLOBALS['SPACEFAST_CONTENT_ADMIN_USER_ID'] ?? null)
+        && ($capabilities['spacefast_manage_content'] ?? false) === true;
     $appAdministrator = ($capabilities['manage_options'] ?? false) === true
         && (spacefast_space_role_lent($userId) === 'manager' || (!spacefast_tp_is_projected($userId) && $userId > 0));
     $capabilities = spacefast_content_principal_scope_capabilities($capabilities);
@@ -410,7 +417,7 @@ function spacefast_tp_installation_ceiling(array $capabilities, array $required 
         $capabilities['edit_files'] = false;
         $capabilities['unfiltered_upload'] = false;
     }
-    if ($appAdministrator) $capabilities['manage_options'] = true;
+    if ($appAdministrator || $embeddedManager) $capabilities['manage_options'] = true;
     return $capabilities;
 }
 

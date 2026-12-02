@@ -398,6 +398,20 @@ return static function (array $loader): void {
             $restCookieAllowed = !$isRestRequest || ($hasRestCookieBoundary
                 ? _stattic_wordpress_rest_cookie_allowed($host) : $restOriginAllowed && !$platformCredentialPresented);
             $session = $restCookieAllowed ? _stattic_content_admin_verify_session($privateRoot, $token, $host) : null;
+            // An embedded session's cookie is `SameSite=None` so the dashboard's
+            // frame can carry it; an unsafe method on it must come from this
+            // Space's own pages, as the serve.php lane requires
+            // (shared/admin-embed.php).
+            if (
+                $session !== null
+                && _stattic_content_admin_embedded($session['access'])
+                && !in_array(strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')), ['GET', 'HEAD', 'OPTIONS'], true)
+            ) {
+                require_once $releaseRoot . '/engine/shared/request-origin.php';
+                if (!_stattic_access_same_origin_post($host)) {
+                    _stattic_problem_response(403, 'content_admin_cross_origin', 'Use this Space from its own origin.');
+                }
+            }
             if ($session !== null) {
                 $GLOBALS['SPACEFAST_CONTENT_ADMIN_USER_ID'] = $session['user_id'];
                 $GLOBALS['SPACEFAST_CONTENT_ADMIN_SESSION_EXPIRES_AT'] = $session['expires_at'];
@@ -410,6 +424,14 @@ return static function (array $loader): void {
                     $session['access'],
                     $session['public_origin']
                 );
+                // SpacePress Admin renders here on a box: its pretty
+                // `/wp-admin/new/<route>` redirects to wp-admin's
+                // `admin.php?page=spacepress-admin`. An embedded session keeps
+                // the dashboard's frame, chrome and reporter on that page too.
+                if (_stattic_content_admin_embedded($session['access'])) {
+                    require_once $releaseRoot . '/engine/shared/admin-embed.php';
+                    _stattic_admin_embed_begin($session['frame_origin']);
+                }
             } else {
                 // THE WP API door. WordPress's REST API is reached as the
                 // principal a Space credential resolves to, and the decision to

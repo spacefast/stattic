@@ -896,13 +896,19 @@ function _stattic_access_session_issue(array $serving, string $host, array &$cla
 
 // The revocation record. Absent means revoked (or never created), which is a
 // denial. It never means "admit anyway".
-function _stattic_access_session_record_read(string $privateRoot, string $sessionId): ?array
-{
+function _stattic_access_session_record_read(
+    string $privateRoot,
+    string $sessionId,
+    ?bool &$unavailable = null
+): ?array {
     $store = _stattic_access_session_store($privateRoot);
+    $unavailable = $store === null;
     if ($store === null || !_stattic_is_sha256_hex($sessionId)) {
         return null;
     }
-    $record = _stattic_record_store_get($store, $sessionId);
+    $read = _stattic_record_store_read($store, $sessionId);
+    $unavailable = $read['state'] === 'unavailable';
+    $record = $read['record'];
     if (
         !is_array($record)
         || !is_string($record['spaceId'] ?? null)
@@ -3045,7 +3051,8 @@ function _stattic_access_session_verify(
     string $credential,
     array $serving,
     string $host,
-    ?string &$failure = null
+    ?string &$failure = null,
+    bool $readOnly = false
 ): ?array {
     $failure = 'invalid';
     $claims = _stattic_access_session_decode($serving, $host, $credential);
@@ -3073,6 +3080,9 @@ function _stattic_access_session_verify(
     $ended = count($unended) !== count($claims['authorities']);
     $claims['authorities'] = $unended;
     if ($unended === []) {
+        if ($readOnly) {
+            return null;
+        }
         $privateRoot = _stattic_access_private_root();
         if ($privateRoot !== '') {
             _stattic_access_session_record_delete($privateRoot, $claims['sid']);
@@ -3106,10 +3116,14 @@ function _stattic_access_session_verify(
             $failure = 'unavailable';
             return null;
         }
-        $record = _stattic_access_session_record_read($privateRoot, $claims['sid']);
+        $record = _stattic_access_session_record_read($privateRoot, $claims['sid'], $recordUnavailable);
+        if ($readOnly && $recordUnavailable) {
+            $failure = 'unavailable';
+            return null;
+        }
         if ($record === null) {
             // Revoked, aged out, or never landed: exactly this session ends.
-            return _stattic_access_session_degrade($serving, $host, $claims, $credential);
+            return $readOnly ? null : _stattic_access_session_degrade($serving, $host, $claims, $credential);
         }
         // A gen moved, so the generation hashes the cookie carries are re-checked
         // against the compiled index. An authority whose Grant was edited or
@@ -3120,18 +3134,23 @@ function _stattic_access_session_verify(
             $now
         );
         if ($matching === []) {
+            if ($readOnly) {
+                return null;
+            }
             _stattic_access_session_record_delete($privateRoot, $claims['sid']);
             return _stattic_access_session_degrade($serving, $host, $claims, $credential);
         }
-        $claims['authorities'] = $matching;
-        $claims['accessGeneration'] = $accessGeneration;
-        $claims['iat'] = $now;
-        $claims['exp'] = $now + STATTIC_ACCESS_SESSION_CLAIM_TTL_SECONDS;
-        if (!_stattic_access_session_issue($serving, $host, $claims)) {
-            $failure = 'unavailable';
-            return null;
+        if (!$readOnly) {
+            $claims['authorities'] = $matching;
+            $claims['accessGeneration'] = $accessGeneration;
+            $claims['iat'] = $now;
+            $claims['exp'] = $now + STATTIC_ACCESS_SESSION_CLAIM_TTL_SECONDS;
+            if (!_stattic_access_session_issue($serving, $host, $claims)) {
+                $failure = 'unavailable';
+                return null;
+            }
+            _stattic_access_session_touch_record($privateRoot, $claims['sid'], $now, $record);
         }
-        _stattic_access_session_touch_record($privateRoot, $claims['sid'], $now, $record);
         $retained = $matching;
     }
 
@@ -5997,6 +6016,38 @@ function _stattic_access_logout_request_allowed(string $method, string $requestH
     return $allowed;
 }
 
+// A public comparison value, never the session id or its cookie. A cookie
+// refresh keeps the revision, a fresh handoff (even for the same person) does not.
+function _stattic_access_session_revision(string $sessionId): string
+{
+    return hash('sha256', 'spacefast:bar:session:' . $sessionId);
+}
+
+// A delayed peer check must never overwrite cookies from a later sign-in.
+// This route only observes the browser credential and returns its comparison value.
+function _stattic_access_handle_session_verify(array $serving, string $requestHost): never
+{
+    $headers = _stattic_private_content_response_headers(['Cache-Control' => 'private, no-store']);
+    $method = _stattic_runtime_request_method();
+    if ($method !== 'GET' && $method !== 'HEAD') {
+        _stattic_method_not_allowed('GET, HEAD', ['headers' => $headers]);
+    }
+    $identity = _stattic_access_session_verify(
+        _stattic_visitor_cookie_from_request(),
+        $serving,
+        $requestHost,
+        $failure,
+        readOnly: true
+    );
+    if ($failure === 'unavailable') {
+        _stattic_problem_response(503, 'space_identity_unavailable', 'Could not verify this Space session.', [], $headers);
+    }
+    $session = _stattic_access_principal_is_identified(_stattic_access_identity_principal($identity))
+        ? ['state' => 'authenticated', 'revision' => _stattic_access_session_revision($identity['sessionId'])]
+        : ['state' => 'anonymous'];
+    _stattic_json_response(200, ['data' => $session], 'application/json', $headers);
+}
+
 function _stattic_access_handle_session(array $serving, string $requestHost): never
 {
     $method = _stattic_runtime_request_method();
@@ -6036,6 +6087,9 @@ function _stattic_access_handle_session(array $serving, string $requestHost): ne
             'principal' => $principal,
             'displayName' => $profile['name'] ?? null,
         ];
+        if ($canonical && _stattic_is_sha256_hex($identity['sessionId'] ?? null)) {
+            $session['revision'] = _stattic_access_session_revision($identity['sessionId']);
+        }
         // Whether this session gets the Space bar, decided here from what the
         // session holds and never by page script. Said only where the control
         // plane projected a bar (its box declares the capability).
@@ -6078,6 +6132,18 @@ function _stattic_access_handle_session_delete(array $serving, string $requestHo
 {
     if (!_stattic_access_same_origin_post($requestHost)) {
         _stattic_render_json_or_deny('access_origin_invalid', 'Cross-origin sign-out is not accepted.');
+    }
+    $expected = $_SERVER['HTTP_X_SPACEFAST_SESSION_REVISION'] ?? null;
+    if ($expected !== null) {
+        // A session that lost its grants can still own Comments under the same id.
+        $sid = _stattic_access_presented_session_id() ?? _stattic_anonymous_session_decode(
+            $serving,
+            $requestHost,
+            _stattic_visitor_cookie_from_request()
+        )['sid'] ?? null;
+        if ($sid !== null && $expected !== _stattic_access_session_revision($sid)) {
+            _stattic_problem_response(412, 'precondition_failed', 'This Space session has changed.', [], $headers);
+        }
     }
     $returnTo = _stattic_safe_return_path(is_string($_GET['return'] ?? null) ? (string) $_GET['return'] : '/') ?? '/';
     $clearUrl = _stattic_access_end_session($serving, $requestHost, $returnTo);

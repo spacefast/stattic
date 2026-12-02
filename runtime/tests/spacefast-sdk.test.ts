@@ -87,7 +87,6 @@ function sessionPayload(cookie: string): Record<string, unknown> {
 
 type FakeElement = {
   async: boolean;
-  attributes: Record<string, string>;
   dataset: Record<string, string>;
   href: string;
   id: string;
@@ -95,7 +94,6 @@ type FakeElement = {
   onerror?: () => void;
   rel: string;
   remove: () => void;
-  setAttribute: (name: string, value: string) => void;
   src: string;
   style: { cssText: string };
   tagName: string;
@@ -162,15 +160,11 @@ function runSdk(
       }
       const element: FakeElement = {
         async: false,
-        attributes: {},
         dataset: {},
         href: "",
         id: "",
         innerHTML: "",
         rel: "",
-        setAttribute: (name: string, value: string) => {
-          element.attributes[name] = value;
-        },
         src: "",
         style: { cssText: "" },
         tagName,
@@ -1023,7 +1017,7 @@ test("same-host Spacefast SDK route restores the in-page Comments module", async
     src: "https://cast.example.test/sdk/v2/collab.js",
     type: "module",
   });
-  expect(run.head[1]?.attributes["data-sf-config"]).toBe(RUNTIME_COLLAB_MANIFEST_PATH);
+  expect(run.head[1]?.dataset["sfConfig"]).toBe(RUNTIME_COLLAB_MANIFEST_PATH);
 
   expect(run.body).toHaveLength(1);
   const placeholderOrb = run.body[0];
@@ -1055,7 +1049,7 @@ test("same-host Spacefast SDK route restores the in-page Comments module", async
   expect(previewRun.head.find((node) => node.rel === "stylesheet")?.href).toBe(
     `${RUNTIME_COLLAB_THEME_PATH}?preview=tok_draft`,
   );
-  expect(previewRun.head.find((node) => node.type === "module")?.attributes["data-sf-config"]).toBe(
+  expect(previewRun.head.find((node) => node.type === "module")?.dataset["sfConfig"]).toBe(
     `${RUNTIME_COLLAB_MANIFEST_PATH}?preview=tok_draft`,
   );
 

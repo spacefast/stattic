@@ -1756,6 +1756,7 @@ function _stattic_dispatch_control_path(array $serving, string $requestPath, str
         'access_client_script' => _stattic_access_handle_client_script(),
         'access_account_start' => _stattic_access_handle_account_start($serving, $requestHost),
         'access_session' => _stattic_access_handle_session($serving, $requestHost),
+        'access_session_verify' => _stattic_access_handle_session_verify($serving, $requestHost),
         'access_logout' => _stattic_access_handle_logout($requestHost),
         'access_password' => _stattic_access_handle_password($serving, $requestHost, $privateRoot),
         'access_unlock' => _stattic_access_handle_unlock($serving, $requestHost, $privateRoot),

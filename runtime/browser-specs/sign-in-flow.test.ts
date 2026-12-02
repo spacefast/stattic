@@ -279,6 +279,7 @@ async function openAccountMenu(page: Page) {
   const showAccount = menu.getByRole("menuitem", { name: "Show My Account" });
   if (await showAccount.isVisible()) {
     // The sign-in window can open and close before Playwright reports it as a page.
+    const openPages = page.context().pages().length;
     const [exchange] = await Promise.all([
       page.waitForResponse(
         (response) =>
@@ -288,7 +289,7 @@ async function openAccountMenu(page: Page) {
       showAccount.click(),
     ]);
     expect(exchange.status()).toBe(200);
-    await expectUi.poll(() => page.context().pages().length).toBe(1);
+    await expectUi.poll(() => page.context().pages().length).toBe(openPages);
   }
   return menu;
 }
@@ -566,6 +567,80 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
     expect(await principalOn(page)).toBe(robinOnNotes);
     await page.close();
   });
+
+  await checkpoint(
+    "a delayed bar sign-out preserves a later sign-in on the same Space",
+    async () => {
+      const departing = await context.newPage();
+      await departing.goto(docsUrl());
+      const menu = await openAccountMenu(departing);
+      await expectUi(menu.getByText("Signed in as Sam Second")).toBeVisible();
+
+      const signOutUrl = `${fixture.apiOrigin}/v1/spaces/${fixture.docs.spaceId}/sign-out`;
+      const leavingFrame = await barFrame(departing);
+      // The control plane completes revocation. Hold only delivery of its
+      // response to the frame, leaving both tabs' HTTP traffic real.
+      await leavingFrame.evaluate((url) => {
+        const fetch = window.fetch.bind(window);
+        const release = new Promise<void>((resolve) =>
+          window.addEventListener("release-sign-out", () => resolve(), { once: true }),
+        );
+        window.fetch = async (...args) => {
+          const response = await fetch(...args);
+          if (response.url === url) await release;
+          return response;
+        };
+      }, signOutUrl);
+      const release = () =>
+        leavingFrame.evaluate(() => window.dispatchEvent(new Event("release-sign-out")));
+      const fresh = await context.newPage();
+      try {
+        const revoked = departing.waitForResponse(
+          (response) => response.url() === signOutUrl && response.request().method() === "POST",
+        );
+        await menu.getByRole("menuitem", { name: "Sign Out of This Space" }).click();
+        expect((await revoked).status()).toBe(204);
+        await fresh.goto(docsUrl("/__spacefast/sign-in?return=%2Fdocs%2F&prompt=select_account"));
+        await continueOnDoor(fresh, /Sam Second/);
+        await fresh.waitForURL(docsUrl());
+        const account = await openAccountMenu(fresh);
+        await expectUi(account.getByText("Signed in as Sam Second")).toBeVisible();
+        const frame = await barFrame(fresh);
+        const comments = frame.getByRole("button", { name: "Comments", exact: true });
+        await comments.click();
+        const dock = fresh.locator("spacefast-collab .sf-bar-dock");
+        await expectUi(dock).toBeVisible();
+
+        const stillHasToken = await frame.evaluateHandle((spaceId) => {
+          const key = `spacefast:bar:session:${spaceId}`;
+          const before = sessionStorage.getItem(key);
+          return () => before !== null && sessionStorage.getItem(key) === before;
+        }, fixture.docs.spaceId);
+        const authorized = fresh.waitForResponse(
+          (response) =>
+            response
+              .url()
+              .startsWith(`${fixture.apiOrigin}/v1/spaces/${fixture.docs.spaceId}/share/me?`) &&
+            response.request().method() === "GET",
+        );
+        const deleted = departing.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === "/__spacefast/session" &&
+            response.request().method() === "DELETE",
+        );
+        await release();
+        expect((await deleted).status()).toBe(412);
+        expect((await authorized).status()).toBe(200);
+        expect(await stillHasToken.evaluate((check) => check())).toBe(true);
+        await expectUi(dock).toBeVisible();
+        await expectUi(comments).toHaveAttribute("aria-pressed", "true");
+        await signedInAs(fresh, fixture.docs.spaceId, fixture.sam);
+      } finally {
+        await fresh.close();
+        await departing.close();
+      }
+    },
+  );
 
   // 6. Sign Out of This Space ends only the docs Space's session, and the
   //    gate does not sign it back in.

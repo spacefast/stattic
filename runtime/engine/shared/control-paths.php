@@ -30,6 +30,7 @@ const SPACEFAST_CONTROL_PATHS = [
     ['path' => STATTIC_ACCESS_UNLOCK_PATH, 'match' => 'exact', 'visitor' => true, 'tenant' => false, 'stage' => 'entry', 'handler' => 'access_unlock'],
     // Canonical: who is signed in here (GET), and signing out of this Space (DELETE).
     ['path' => STATTIC_SPACE_SESSION_PATH, 'match' => 'exact', 'visitor' => true, 'tenant' => false, 'stage' => 'entry', 'handler' => 'access_session'],
+    ['path' => STATTIC_SPACE_SESSION_PATH . '/verify', 'match' => 'exact', 'visitor' => true, 'tenant' => false, 'stage' => 'entry', 'handler' => 'access_session_verify'],
     // Canonical: the share-link trampoline. `/__` alone; `/__/<token>` below
     // is the older path form.
     ['path' => STATTIC_ACCESS_LINK_TRAMPOLINE_PATH, 'match' => 'exact', 'visitor' => true, 'tenant' => false, 'stage' => 'entry', 'handler' => 'access_link_trampoline'],

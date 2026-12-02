@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, renameSync } from "node:fs";
 import path from "node:path";
 
 import { eq } from "drizzle-orm";
@@ -1139,7 +1139,9 @@ test("/__spacefast/session reads the session and DELETE signs out of this Space"
   );
   const cookie = sessionCookie(entered);
   const signedIn = await get(runtime, LANES_HOST, "/__spacefast/session", { headers: { cookie } });
-  expect((await signedIn.json()).data.state).toBe("authenticated");
+  const first = (await signedIn.json()).data;
+  expect(first.state).toBe("authenticated");
+  expect(first.revision).toMatch(/^[a-f0-9]{64}$/);
   expect(returningAccountSetCookie(signedIn)).toBe("");
 
   const crossSite = await get(runtime, LANES_HOST, "/__spacefast/session", {
@@ -1151,14 +1153,152 @@ test("/__spacefast/session reads the session and DELETE signs out of this Space"
 
   const deleted = await get(runtime, LANES_HOST, "/__spacefast/session?return=%2Fdocs%2F", {
     method: "DELETE",
-    headers: { cookie, origin: `https://${LANES_HOST}`, accept: "application/json" },
+    headers: {
+      cookie: `${cookie}; ${RETURNING_MARKER}=1`,
+      origin: `https://${LANES_HOST}`,
+      accept: "application/json",
+      "x-spacefast-session-revision": first.revision,
+    },
   });
   expect(deleted.status).toBe(200);
   expect(await deleted.json()).toEqual({ data: { state: "anonymous", next: "/docs/" } });
   expect(sessionCookie(deleted)).toBe("__Host-spacefast_session=");
+  expect(returningAccountSetCookie(deleted)).toContain("Max-Age=0");
   expect(existsSync(sessionRecordPath(LANES_SPACE, cookie))).toBe(false);
+
+  const invalidCookie = cookie.slice(0, -1) + (cookie.endsWith("0") ? "1" : "0");
+  for (const remaining of [RETURNING_MARKER + "=1", `${invalidCookie}; ${RETURNING_MARKER}=1`]) {
+    const expired = await get(runtime, LANES_HOST, "/__spacefast/session", {
+      method: "DELETE",
+      headers: {
+        cookie: remaining,
+        origin: `https://${LANES_HOST}`,
+        "x-spacefast-session-revision": first.revision,
+      },
+    });
+    expect(expired.status).toBe(200);
+    expect((await expired.json()).data.state).toBe("anonymous");
+    const visitorCookies = expired.headers
+      .getSetCookie()
+      .filter((v) => v.startsWith("__Host-spacefast_session="));
+    expect(visitorCookies.at(-1)).toContain("Max-Age=0");
+    expect(returningAccountSetCookie(expired)).toContain("Max-Age=0");
+    expect(systemViewCookie(expired)).toBe("__Host-spacefast_system_view=");
+    expect(frameSessionSetCookie(expired)).toContain("Max-Age=0");
+  }
+
+  const replacement = await landHandoff(
+    runtime,
+    LANES_HOST,
+    accountHandoff(LANES_HOST, LANES_SPACE, "link:lnk_page_share"),
+    "/docs/",
+  );
+  const newCookie = sessionCookie(replacement);
+  const readReplacement = () =>
+    get(runtime, LANES_HOST, "/__spacefast/session", { headers: { cookie: newCookie } });
+  const current = (await (await readReplacement()).json()).data;
+  expect(current.principal).toBe(first.principal);
+  expect(current.revision).toMatch(/^[a-f0-9]{64}$/);
+  expect(current.revision).not.toBe(first.revision);
+  const stale = await get(runtime, LANES_HOST, "/__spacefast/session", {
+    method: "DELETE",
+    headers: {
+      cookie: newCookie,
+      origin: `https://${LANES_HOST}`,
+      "x-spacefast-session-revision": first.revision,
+    },
+  });
+  expect(stale.status).toBe(412);
+  expect(stale.headers.getSetCookie()).toEqual([]);
+  expect((await (await readReplacement()).json()).data).toEqual(current);
+  expect(existsSync(sessionRecordPath(LANES_SPACE, newCookie))).toBe(true);
+
+  // A DELETE already accepted with the old cookie can deliver its expiry
+  // header after the replacement cookie. Browsers apply it by name and path.
+  const afterLateExpiry = await get(runtime, LANES_HOST, "/__spacefast/session", {
+    headers: { cookie: sessionCookie(deleted) },
+  });
+  expect((await afterLateExpiry.json()).data.state).toBe("anonymous");
+  expect((await (await readReplacement()).json()).data).toEqual(current);
+
+  const unversioned = await get(runtime, LANES_HOST, "/__spacefast/session", {
+    method: "DELETE",
+    headers: {
+      cookie: newCookie,
+      origin: `https://${LANES_HOST}`,
+    },
+  });
+  expect(unversioned.status).toBe(200);
+  expect(sessionCookie(unversioned)).toBe("__Host-spacefast_session=");
+  expect(existsSync(sessionRecordPath(LANES_SPACE, newCookie))).toBe(false);
   const legacy = await get(runtime, LANES_HOST, RUNTIME_ACCESS_SESSION_PATH, { method: "DELETE" });
   expect(legacy.status).toBe(405);
+});
+
+test("peer session verification observes the cookie without replacing it", async () => {
+  const verify = (cookie: string) =>
+    get(runtime, LANES_HOST, "/__spacefast/session/verify", { headers: { cookie } });
+  for (const cookie of [
+    `${RETURNING_MARKER}=1`,
+    `__Host-spacefast_session=invalid; ${RETURNING_MARKER}=1`,
+    `__Host-spacefast_session=${STATELESS_SESSION_PREFIX}invalid; ${RETURNING_MARKER}=1`,
+  ]) {
+    const response = await verify(cookie);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ data: { state: "anonymous" } });
+  }
+
+  const entered = await landHandoff(
+    runtime,
+    LANES_HOST,
+    accountHandoff(LANES_HOST, LANES_SPACE, "link:lnk_page_share"),
+    "/docs/",
+  );
+  const cookie = sessionCookie(entered);
+  const read = () => get(runtime, LANES_HOST, "/__spacefast/session", { headers: { cookie } });
+  const session = (await (await read()).json()).data;
+  expect(session.state).toBe("authenticated");
+  expect(session.revision).toMatch(/^[a-f0-9]{64}$/);
+  const changeProjection = (generation: number) =>
+    putRoute(runtime, LANES_SPACE, "production", {
+      version_id: LANES_VERSION,
+      config: accessConfig({
+        spaceId: LANES_SPACE,
+        grants: lanesGrants(),
+        generation,
+        accessPage: lanesAccessPage(),
+      }),
+    });
+  await changeProjection(1);
+  try {
+    const record = sessionRecordPath(LANES_SPACE, cookie);
+    const saved = record + ".saved";
+    renameSync(record, saved);
+    try {
+      const missing = await verify(cookie);
+      expect(missing.headers.getSetCookie()).toEqual([]);
+      expect(await missing.json()).toEqual({ data: { state: "anonymous" } });
+      await Bun.write(record, "{");
+      const unavailable = await verify(cookie);
+      expect(unavailable.status).toBe(503);
+      expect(unavailable.headers.getSetCookie()).toEqual([]);
+      expect((await unavailable.json()).code).toBe("space_identity_unavailable");
+    } finally {
+      renameSync(saved, record);
+    }
+    const verified = await verify(cookie);
+    expect(verified.headers.getSetCookie()).toEqual([]);
+    expect(verified.headers.get("cache-control")).toContain("no-store");
+    expect(await verified.json()).toEqual({
+      data: { state: "authenticated", revision: session.revision },
+    });
+    const refreshed = await read();
+    expect((await refreshed.json()).data).toEqual(session);
+    expect(sessionPayload(sessionCookie(refreshed)).accessGeneration).toBe(1);
+  } finally {
+    await changeProjection(0);
+  }
 });
 
 test("a known link unfurler gets a public-face card for a private page, everyone else the 403", async () => {
@@ -2597,12 +2737,28 @@ test("revoking the Grant behind a link closes the sessions it opened", async () 
     }),
   });
   try {
+    const probe = await get(runtime, LANES_HOST, "/__spacefast/session/verify", {
+      headers: { cookie },
+    });
+    expect(await probe.json()).toEqual({ data: { state: "anonymous" } });
+    expect(probe.headers.getSetCookie()).toEqual([]);
+    expect(existsSync(recordPath)).toBe(true);
     const denied = await get(runtime, LANES_HOST, "/docs/", { headers: { cookie } });
     expect(denied.status).toBe(403);
     expect(existsSync(recordPath)).toBe(false);
     const replacement = sessionCookie(denied);
     expect(replacement).toStartWith(`__Host-spacefast_session=${STATELESS_SESSION_PREFIX}`);
     expect(sessionPayload(replacement).sid).toBe(opened.sid);
+    const staleLogout = await get(runtime, LANES_HOST, "/__spacefast/session", {
+      method: "DELETE",
+      headers: {
+        cookie: replacement,
+        origin: `https://${LANES_HOST}`,
+        "x-spacefast-session-revision": "0".repeat(64),
+      },
+    });
+    expect(staleLogout.status).toBe(412);
+    expect(staleLogout.headers.getSetCookie()).toEqual([]);
     expect(
       (await get(runtime, LANES_HOST, "/docs/", { headers: { cookie: replacement } })).status,
     ).toBe(403);

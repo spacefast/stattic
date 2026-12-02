@@ -206,10 +206,9 @@ const STATTIC_ACCESS_QUERY_TOKEN_FRAME_SESSION_PREFIX = 'sff_';
 // redirects to the clean landing path, so no secret stays in the URL.
 const STATTIC_ACCESS_IN_PREFIX = STATTIC_RUNTIME_NAMESPACE_PATH . '/in/';
 // Where a control plane older than `runtime.access.in.v1` sends the same
-// handoff (`?sf_token=<handoff>&return=<path>`). Older control-plane images
-// can reach this engine during a deploy, and the current one sends long
-// handoffs here for an engine without short links, so this stays a thin alias
-// of the handoff half of `/__spacefast/in/`.
+// handoff (`?sf_token=<handoff>&return=<path>`). Older control-plane images,
+// including production's `1a4bc192f5`, can reach this engine during a deploy,
+// so this stays a thin alias of the handoff half of `/__spacefast/in/`.
 const STATTIC_ACCESS_LEGACY_REDEEM_PATH = '/__sf/redeem';
 // The six canonical Space-host paths: `/__spacefast/sign-in`, `/callback`,
 // `/unlock`, `/session`, `/sdk.js`, and the `/__` share-link trampoline (the

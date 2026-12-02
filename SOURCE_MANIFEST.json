@@ -1,7 +1,7 @@
 {
-  "revision": "ee1f135a0b1c41b05ee52b2ba2dec2d47b37f9a2",
-  "sourceHash": "b2f3a9222d0e62126c2a085e8f9bcddb06291acfc3dfcb31626261e52f8331c7",
-  "manifestSha256": "6d3cace4b69492d074cc6a6f9b9aed9565bd28621416a24730fdc0a1652bbf4e",
+  "revision": "af0e8b5bfc78beccb20e9777548e12ff1651df07",
+  "sourceHash": "f72da5157e03b7f1469cbb40f1a77d1c2c4b6e86a3a16fa1539af85ba39feec4",
+  "manifestSha256": "cf8bcc62de083785c13890d2c40f7b7c61fe4b051917651f817ebb65544548a6",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "e4c998e0968a03149d39214cae7ee4a038bcd98c941bdb4ae03468ed21b3fc93"
+      "sha256": "78a85634ec9883cd61ab639ae8fb5eb34212ccf37c34604080a0c02b164c0d5b"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "9887286a15fc21399544a72774f4acb55832dd94f32a4467230effaf7476aa7d"
+      "sha256": "b20f75fc55bdeacda208699a660a0dd1ca7b4c201ada2bf3bd73018240824abe"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -16745,7 +16745,7 @@
     },
     {
       "path": "crates/zero/SOURCE.json",
-      "sha256": "943877c7111a76b0b613584abe215470827f07ab957cc9bb648bbb02b76fc59b"
+      "sha256": "b58ffcb7fd84aa6102abd3d3ed8345f9e44781e5203f6f842e53f496a56659cc"
     },
     {
       "path": "crates/zero/build.rs",
@@ -16829,7 +16829,7 @@
     },
     {
       "path": "crates/zero/runtime/Zero/FetchHeaders.php",
-      "sha256": "3a9570752b7630f1573ee86360f47325db630e1522d0cde0f57eda271bb53106"
+      "sha256": "41d8eec18e1e89325dcd346c182e1868e041d2447e8373354d7d34cb27d46c80"
     },
     {
       "path": "crates/zero/runtime/Zero/FetchResponse.php",
@@ -16865,7 +16865,7 @@
     },
     {
       "path": "crates/zero/runtime/Zero/Jobs/Receipts.php",
-      "sha256": "69f5e6bc0df6f386b2a40abc127e5c833011947ca8194cc33d74edf2d9e1fa12"
+      "sha256": "485ceef05bfbfa85992a6868f61003eba917955d355caf034d39b0813e5faab2"
     },
     {
       "path": "crates/zero/runtime/Zero/Jobs/Runner.php",
@@ -16881,7 +16881,7 @@
     },
     {
       "path": "crates/zero/runtime/Zero/Js.php",
-      "sha256": "7b51417c124f9d9ebbe0ed013790619912563bf72cacfed579440bc8ec1c456b"
+      "sha256": "6baece593aed32842d0a324f90442cebf9664b2a7b978ec63b8d6a88d80ef0d0"
     },
     {
       "path": "crates/zero/runtime/Zero/JsAbortController.php",
@@ -16921,7 +16921,7 @@
     },
     {
       "path": "crates/zero/runtime/Zero/JsDynamic.php",
-      "sha256": "dba2edaf2a7844d8b502a83498f0101baeae192a9959191d461213f88495a5b2"
+      "sha256": "7f21f7a71a5ff7c4de353716db489c0928b70f517e3063f9c7bb614c19858867"
     },
     {
       "path": "crates/zero/runtime/Zero/JsError.php",
@@ -17109,7 +17109,7 @@
     },
     {
       "path": "crates/zero/runtime/Zero/Services/Module.php",
-      "sha256": "221ed04703cfc4142f4184a8ac3404095b761b35412537b033401e98cf4d750f"
+      "sha256": "29d5c51245ad9b39fd1a594738e1d524ffc8443c5210efc61ede976b882432ac"
     },
     {
       "path": "crates/zero/runtime/Zero/Services/Payments.php",
@@ -29429,7 +29429,7 @@
     },
     {
       "path": "crates/zero/src/compile.rs",
-      "sha256": "0f673f42cc8790a2250d980ab56ce432f2486127f8d91282b64709a6c35c937e"
+      "sha256": "ba8abf4729e504917ba9765bf8ef2c28a28884186aea9ab087f04d3f80d48226"
     },
     {
       "path": "crates/zero/src/compile/annotations.rs",

@@ -4289,7 +4289,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             return err(e.span, format!("expected a function, got {}", v.ty.describe()));
         };
         check_callback_parameters(params, declared, e.span)?;
-        Ok(v)
+        Ok(checked_function(v))
     }
 
     /// A function's type from its annotations alone: every parameter and the result annotated,
@@ -6866,7 +6866,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let argv = argv.join(", ");
         let php = match &f.helper {
             Some(name) => format!("{name}({argv})"),
-            None => format!("({})({argv})", f.php),
+            None => format!("{}({argv})", checked_function(f).php),
         };
         Ok(Out::new(
             php,
@@ -7744,7 +7744,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let rep = self.expr(rep_e)?;
                 if let Ty::Fn(declared, _) = &rep.ty {
                     check_callback_parameters(&parameters(declared.len()), declared, rep_e.span)?;
-                    Out::atom(format!("\\Closure::fromCallable({})", rep.php), rep.ty)
+                    checked_function(rep)
                 } else if !rep.ty.is_str() {
                     return err(rep_e.span, "a replacement must be a string or a function");
                 } else {
@@ -9240,6 +9240,14 @@ fn check_parameter_argument(given: &Ty, declared: &Ty, span: Span) -> Result<()>
         );
     }
     Ok(())
+}
+
+/// A function value the compiler did not build itself, checked to be a JavaScript function before
+/// it is called. The type checker says it is a function, but a type assertion or parsed JSON can
+/// make it a string or an array at run time, and PHP would call the PHP function a string names
+/// with the arguments the program passes.
+fn checked_function(f: Out) -> Out {
+    Out::atom(format!("\\Zero\\Js::callback({})", f.php), f.ty)
 }
 
 fn check_callback_parameters(given: &[Ty], declared: &[Ty], span: Span) -> Result<()> {

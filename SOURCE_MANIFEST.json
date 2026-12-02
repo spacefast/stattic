@@ -1,7 +1,7 @@
 {
-  "revision": "94e803b62415a49fa78f059672aae5333d6c0ec9",
-  "sourceHash": "ed8da4495ccf50946e1cc5088d77d3224a6ea964e6ee110249cbbb1e0f7e7e60",
-  "manifestSha256": "c4b9ca84d1cf6b085e2e7c766abd515c7e5a249205fa0616e8893acba922abae",
+  "revision": "1358b9cb74999680affb5c88ed4d97881c6e3dcb",
+  "sourceHash": "ab300d1be63109fbd024a847e0f4b99f7c642bfdadf31e0bbac13f8f6b2718c5",
+  "manifestSha256": "721bb06c6a106b604e9952da8526251f4cd2844a42871f8d1472c059600bcb81",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "baa6bfd69b55a6ee0c621c5430a2b60c515f6f021fa528556d20551cc9e37818"
+      "sha256": "4bf8478c758ca4217a93b668839070ec17f8853c45117338322172d846e62b19"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "a874b29d2f4bf7a0283382aa142597112ebc6bb717ae68a09061591f43e8cdbb"
+      "sha256": "511fb3482382a02961ee3e4c8df7e904943d3f9dddf8cb47b4fac8fe1e86f2d0"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -16453,7 +16453,7 @@
     },
     {
       "path": "crates/stattic-runtime-core/src/access.rs",
-      "sha256": "db6cac75a3b437b9efe5a1bd7002ad9ffc1a5f9c181bac4f8faa30e248441f9b"
+      "sha256": "09a675ca794b3aed1918000281b313c215973aeac28cfe13710078b086971ee6"
     },
     {
       "path": "crates/stattic-runtime-core/src/artifacts.rs",
@@ -16541,7 +16541,7 @@
     },
     {
       "path": "crates/stattic-runtime-core/src/csp.rs",
-      "sha256": "3180fc387d84f267b687d37a4a9d3e1c7f8de9c2b77255dd46edbeea8ce6c626"
+      "sha256": "ae20f5bc63a09049eb01e94878bd85344c0a1ac6ccd4d5654ee9a7facbb42160"
     },
     {
       "path": "crates/stattic-runtime-core/src/decompression.rs",

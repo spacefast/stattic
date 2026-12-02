@@ -468,6 +468,33 @@ mod tests {
         }));
     }
 
+    #[test]
+    fn platform_csp_only_extends_enforced_policies() {
+        let compiled = compile_conventions(
+            &json!({
+                "headers": "/page\n  Content-Security-Policy: frame-src 'none', child-src 'self'\n  Content-Security-Policy-Report-Only: frame-src 'none'\n/asset\n  X-Test: ok"
+            }),
+            None,
+            None,
+            &ConventionCompileInput {
+                platform_csp_sources: PlatformCspSources::from([(
+                    "frame-src".into(), vec!["https://frame.test".into()],
+                )]),
+                ..ConventionCompileInput::default()
+            },
+            &mut Vec::new(),
+        ).unwrap();
+        let rules = compiled.headers_exact.unwrap();
+        assert_eq!(
+            rules["/page"][0]["headers"],
+            json!({
+                "Content-Security-Policy": "frame-src https://frame.test, child-src 'self'; frame-src 'self' https://frame.test",
+                "Content-Security-Policy-Report-Only": "frame-src 'none'"
+            })
+        );
+        assert_eq!(rules["/asset"][0]["headers"], json!({"X-Test": "ok"}));
+    }
+
     /// One policy pass over both grammars: a CSP written in `_headers` and a CSP
     /// written as a config rule both end up able to reach the platform origins,
     /// and a proxy rule carries the entitlement key the origin checks at serve

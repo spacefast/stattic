@@ -16,13 +16,21 @@ use std::collections::BTreeMap;
 
 /// Directive names platform sources may be merged into, in the order a newly
 /// created directive is appended to the policy.
-const PLATFORM_DIRECTIVES: [&str; 4] = ["script-src", "script-src-elem", "connect-src", "img-src"];
+const PLATFORM_DIRECTIVES: [&str; 6] = [
+    "script-src",
+    "script-src-elem",
+    "connect-src",
+    "img-src",
+    "frame-src",
+    "font-src",
+];
 
 /// Directives a missing one inherits from, highest precedence first — the same
 /// walk a browser performs.
 fn directive_fallbacks(name: &str) -> &'static [&'static str] {
     match name {
         "script-src-elem" => &["script-src", "default-src"],
+        "frame-src" => &["child-src", "default-src"],
         _ => &["default-src"],
     }
 }
@@ -37,46 +45,20 @@ struct Directive {
     tokens: Vec<String>,
 }
 
-fn unique_tokens(tokens: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut seen = Vec::new();
-    let mut out = Vec::new();
-    for token in tokens {
-        if token.is_empty() {
-            continue;
-        }
-        let key = token.to_ascii_lowercase();
-        if seen.contains(&key) {
-            continue;
-        }
-        seen.push(key);
-        out.push(token);
-    }
-    out
-}
-
-fn tokens_without_none(tokens: &[String]) -> Vec<String> {
-    tokens
-        .iter()
-        .filter(|token| !token.eq_ignore_ascii_case("'none'"))
-        .cloned()
-        .collect()
-}
-
-fn base_tokens(directives: &BTreeMap<String, Directive>, name: &str) -> Option<Vec<String>> {
-    for fallback in directive_fallbacks(name) {
-        if let Some(directive) = directives.get(*fallback) {
-            return Some(tokens_without_none(&directive.tokens));
-        }
-    }
-    None
-}
-
-/// Merges the platform's sources into one policy value, preserving directive
-/// order, spelling, and every token the publisher wrote.
+/// Each comma-separated policy is enforced independently. A directive in one
+/// policy must never become the fallback for a directive in another.
 pub fn merge_platform_csp_value(value: &str, sources: &PlatformCspSources) -> String {
+    value
+        .split(',')
+        .map(|policy| merge_policy(policy, sources))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn merge_policy(policy: &str, sources: &PlatformCspSources) -> String {
     let mut order: Vec<String> = Vec::new();
     let mut directives: BTreeMap<String, Directive> = BTreeMap::new();
-    for part in value.split(';') {
+    for part in policy.split(';') {
         let part = part.trim();
         if part.is_empty() {
             continue;
@@ -86,9 +68,11 @@ pub fn merge_platform_csp_value(value: &str, sources: &PlatformCspSources) -> St
             continue;
         };
         let key = raw_name.to_ascii_lowercase();
-        if !directives.contains_key(&key) {
-            order.push(key.clone());
+        // CSP uses the first declaration of a directive.
+        if directives.contains_key(&key) {
+            continue;
         }
+        order.push(key.clone());
         directives.insert(
             key,
             Directive {
@@ -102,26 +86,35 @@ pub fn merge_platform_csp_value(value: &str, sources: &PlatformCspSources) -> St
         let Some(additions) = sources.get(name).filter(|additions| !additions.is_empty()) else {
             continue;
         };
-        let existed = directives.contains_key(name);
-        let base = match directives.get(name) {
-            Some(directive) => Some(tokens_without_none(&directive.tokens)),
-            None => base_tokens(&directives, name),
-        };
-        let Some(base) = base else {
-            continue;
-        };
-        let spelling = directives
-            .get(name)
-            .map_or_else(|| name.to_string(), |directive| directive.name.clone());
-        directives.insert(
-            name.to_string(),
-            Directive {
-                name: spelling,
-                tokens: unique_tokens(base.into_iter().chain(additions.iter().cloned())),
-            },
-        );
-        if !existed {
+        if !directives.contains_key(name) {
+            let Some(base) = directive_fallbacks(name)
+                .iter()
+                .find_map(|fallback| directives.get(*fallback))
+            else {
+                continue;
+            };
+            let directive = Directive {
+                name: name.to_string(),
+                tokens: base.tokens.clone(),
+            };
+            directives.insert(name.to_string(), directive);
             order.push(name.to_string());
+        }
+        let directive = directives.get_mut(name).expect("declared or inherited");
+        directive
+            .tokens
+            .retain(|token| !token.eq_ignore_ascii_case("'none'"));
+        // Additions are bare origins or schemes. Publisher paths, nonces and
+        // hashes can be case-sensitive, so never deduplicate publisher tokens.
+        for source in additions {
+            if !source.is_empty()
+                && !directive
+                    .tokens
+                    .iter()
+                    .any(|token| token.eq_ignore_ascii_case(source))
+            {
+                directive.tokens.push(source.clone());
+            }
         }
     }
 
@@ -161,6 +154,11 @@ mod tests {
                 "img-src".to_string(),
                 vec!["https://gravatar.com".to_string()],
             ),
+            (
+                "frame-src".to_string(),
+                vec!["https://api.test".to_string()],
+            ),
+            ("font-src".to_string(), vec!["data:".to_string()]),
         ])
     }
 
@@ -173,7 +171,38 @@ mod tests {
         assert_eq!(
             merged,
             "default-src 'self'; script-src 'self' 'unsafe-inline' https://api.test; \
-connect-src 'self' https://api.test wss://cast.test; img-src 'self' https://gravatar.com"
+connect-src 'self' https://api.test wss://cast.test; img-src 'self' https://gravatar.com; \
+frame-src 'self' https://api.test; font-src 'self' data:"
+        );
+    }
+
+    #[test]
+    fn frame_src_inherits_child_src_before_default_src() {
+        let merged = merge_platform_csp_value(
+            "default-src 'self'; child-src https://embeds.example",
+            &sources(),
+        );
+        assert_eq!(
+            merged,
+            "default-src 'self'; child-src https://embeds.example; \
+script-src 'self' https://api.test; connect-src 'self' https://api.test wss://cast.test; \
+img-src 'self' https://gravatar.com; frame-src https://embeds.example https://api.test; \
+font-src 'self' data:"
+        );
+    }
+
+    #[test]
+    fn each_policy_keeps_its_own_fallbacks_and_case_sensitive_sources() {
+        let sources = PlatformCspSources::from([
+            ("frame-src".into(), vec!["https://frame.test".into()]),
+            ("font-src".into(), vec!["data:".into()]),
+        ]);
+        assert_eq!(
+            merge_platform_csp_value(
+                "child-src https://frame.test/A https://frame.test/a; child-src *; script-src 'nonce-AbC' 'strict-dynamic', default-src 'none'; font-src 'self'; style-src 'sha256-AbC'",
+                &sources,
+            ),
+            "child-src https://frame.test/A https://frame.test/a; script-src 'nonce-AbC' 'strict-dynamic'; frame-src https://frame.test/A https://frame.test/a https://frame.test, default-src 'none'; font-src 'self' data:; style-src 'sha256-AbC'; frame-src https://frame.test"
         );
     }
 

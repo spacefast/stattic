@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import {
   chmodSync,
   cpSync,
@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -165,6 +166,9 @@ beforeAll(async () => {
     },
   });
 });
+// Keep the published files across tests. Give each test its own PHP process
+// so Bun can reap a timed-out request without taking down later tests.
+beforeEach(() => rt.restart());
 afterAll(() => {
   rt?.stop();
   redirectReceiver?.stop(true);
@@ -404,6 +408,9 @@ test("php-like uploads are neither executed nor served as source", async () => {
 
 test("large exact redirect catalogs preserve normalized ordered matching", async () => {
   const host = "redirect-catalog.test";
+  // Longer destinations cross the rule-fragment byte limit with fewer rules.
+  // The compiler suite separately publishes a catalog with 12,000 exact rules.
+  const destination = "archive/".repeat(64);
   await deploy(rt, {
     spaceId: "spc_redirect_catalog",
     versionId: "ver_redirect_catalog",
@@ -413,7 +420,8 @@ test("large exact redirect catalogs preserve normalized ordered matching", async
       _redirects: [
         "/ordered/:slug//* /pattern/:slug 301",
         "/ordered/intro /exact 301",
-        ...Array.from({ length: 12_000 }, (_, index) => `/legacy-${index} /current-${index} 301`),
+        ...Array.from({ length: 1024 }, (_, index) => `/bulk-${index} /${destination}${index} 301`),
+        "/legacy-11999 /current-11999 301",
         "/* /wrong-later-pattern 301",
       ].join("\n"),
     },
@@ -424,6 +432,10 @@ test("large exact redirect catalogs preserve normalized ordered matching", async
       version_hostnames: [],
     },
   });
+  const fragments = readdirSync(
+    versionRoot(rt, "spc_redirect_catalog", "ver_redirect_catalog"),
+  ).filter((name) => name.startsWith("responses-rules-data-"));
+  expect(fragments.length).toBeGreaterThan(1);
   for (const pathname of [
     "/legacy-11999",
     "/legacy-11999/",

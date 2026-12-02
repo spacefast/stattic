@@ -9,7 +9,7 @@
 // header surviving real provider delivery. This fixture runs `php -S`, where
 // every request takes the PHP body fallback. The credential-gated wp.cloud
 // suite owns those provider facts.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import {
   existsSync,
   lstatSync,
@@ -99,6 +99,9 @@ beforeAll(async () => {
   });
 });
 
+// Keep the published files across tests. Give each test its own PHP process
+// so Bun can reap a timed-out request without taking down later tests.
+beforeEach(() => rt.restart());
 afterAll(() => rt?.stop());
 
 type FileRow = {
@@ -479,8 +482,9 @@ test("case-distinct tenant paths are not mistaken for runtime artifacts", async 
   ).toEqual(["Zero/index.html"]);
 });
 
-// Compare content, inode and change times: an identical rewrite is still a
-// mutation. Access times are excluded because the filesystem owns read atime.
+// Track every entry, including the installed release. Its inode and change times
+// expose replacements and identical rewrites without rereading the native binary.
+// Also compare bytes throughout storage, including versions, blobs and local keys.
 function storageSnapshot(root: string) {
   const result = new Map<
     string,
@@ -497,13 +501,17 @@ function storageSnapshot(root: string) {
     for (const name of readdirSync(dir).toSorted()) {
       const filename = path.join(dir, name);
       const stat = lstatSync(filename, { bigint: true });
-      result.set(path.relative(root, filename), {
+      const relative = path.relative(root, filename);
+      result.set(relative, {
         mode: String(stat.mode),
         inode: String(stat.ino),
         size: String(stat.size),
         mtime: String(stat.mtimeNs),
         ctime: String(stat.ctimeNs),
-        digest: stat.isFile() ? sha256(readFileSync(filename)) : null,
+        digest:
+          stat.isFile() && relative.startsWith(`storage${path.sep}`)
+            ? sha256(readFileSync(filename))
+            : null,
       });
       if (stat.isDirectory()) visit(filename);
     }

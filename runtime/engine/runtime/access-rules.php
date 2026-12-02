@@ -298,7 +298,9 @@ function _stattic_access_session_shows_bar(array $serving, ?array $identity, str
     if (!is_array($belonging) || $belonging === []) {
         return false;
     }
-    $entries = is_array($identity['authorityEntries'] ?? null) ? $identity['authorityEntries'] : [];
+    $entries = is_array($identity['authorityEntries'] ?? null)
+        ? $identity['authorityEntries']
+        : (is_array($identity['authorities'] ?? null) ? $identity['authorities'] : []);
     foreach ($entries as $entry) {
         $reference = is_array($entry) && is_string($entry['reference'] ?? null) ? $entry['reference'] : '';
         if ($reference === '') {
@@ -335,7 +337,9 @@ function _stattic_access_session_has_claim_preview(array $serving, ?array $ident
     if ($authorities === []) {
         return false;
     }
-    $entries = is_array($identity['authorityEntries'] ?? null) ? $identity['authorityEntries'] : [];
+    $entries = is_array($identity['authorityEntries'] ?? null)
+        ? $identity['authorityEntries']
+        : (is_array($identity['authorities'] ?? null) ? $identity['authorities'] : []);
     foreach ($entries as $entry) {
         $reference = is_array($entry) && is_string($entry['reference'] ?? null) ? $entry['reference'] : '';
         if (str_starts_with($reference, 'claim-preview:') && isset($authorities[$reference])) {
@@ -2279,7 +2283,10 @@ function _stattic_grant_decision(
     ?array &$matchedGrantIds = null,
     // Per authority reference, the most its Grants may give it here
     // (_stattic_identity_authority_capabilities). Absent: what the Grant says.
-    array $authorityCapabilities = []
+    array $authorityCapabilities = [],
+    // When true, only Grants covering the entire Space (`/**` with no path
+    // exclusions) are considered (used for site-wide Stats, Share, Notices).
+    bool $wholeSpaceOnly = false
 ): array {
     // True means $path already came from _stattic_scope_path or
     // _stattic_artifact_scope_path; raw request paths must leave this false.
@@ -2304,6 +2311,15 @@ function _stattic_grant_decision(
             || (is_int($grant['expiresAt'] ?? null) && $grant['expiresAt'] <= $now)
             || !is_array($grant['target'] ?? null)
             || !_stattic_grant_target_matches($grant['target'], $target)
+        ) {
+            continue;
+        }
+        if (
+            $wholeSpaceOnly
+            && (
+                !in_array(['**'], is_array($grant['include'] ?? null) ? $grant['include'] : [], true)
+                || (is_array($grant['exclude'] ?? null) && $grant['exclude'] !== [])
+            )
         ) {
             continue;
         }
@@ -3535,6 +3551,8 @@ function _stattic_access_page_descriptor(array $serving): ?array
             'commentsTicketUrl',
             'commentsVersionUrlsUrl',
             'commentsMentionableUrl',
+            'statsSessionUrl',
+            'noticesTicketUrl',
             'zeroRealtimeTicketUrl',
             'sellCheckoutUrl',
             'sellProductUrl',
@@ -3668,6 +3686,34 @@ function _stattic_access_remember_returning_account(): void
 
 // Only a browser that holds the marker hears about it: everyone else's
 // response stays exactly what it was.
+function _stattic_access_sync_returning_account_cookie(
+    array $serving,
+    string $host,
+    ?array $identity,
+    string $principal,
+    bool $requireBarTried = false
+): void {
+    if (!_stattic_access_principal_is_account($principal)) {
+        return;
+    }
+    require_once __DIR__ . '/spacefast-sdk.php';
+    $publicAtRoot = _stattic_access_anonymous_admits($serving, _stattic_canonicalize_host($host), '/');
+    if ($requireBarTried && _stattic_spacefast_bar_tried($serving, $host) === null) {
+        if ($publicAtRoot) {
+            _stattic_access_forget_returning_account();
+        }
+        return;
+    }
+    $commentsOn = _stattic_comments_enabled_for_surface($serving);
+    $showsBar = _stattic_access_session_shows_bar($serving, $identity, $principal);
+    $needsMarker = !$publicAtRoot || $commentsOn || $showsBar;
+    if ($needsMarker) {
+        _stattic_access_remember_returning_account();
+    } elseif ($publicAtRoot) {
+        _stattic_access_forget_returning_account();
+    }
+}
+
 function _stattic_access_forget_returning_account(): void
 {
     $name = _stattic_returning_account_cookie_name();
@@ -5533,17 +5579,16 @@ function _stattic_access_handle_in(array $serving, string $requestPath, string $
     }
     _stattic_access_set_session_cookie($credential);
     // The returning-account marker only decides whether the page asks about a
-    // bar, so it is written only where this host's page would try one
-    // (`_stattic_spacefast_bar_tried`, the SDK's own decision): no marker with
-    // the bar switched off, injection off, or on a public host whose
-    // projection doesn't offer the bar there.
+    // bar or comments session, so it is written only where this host's page
+    // would try one and the account actually needs it.
     require_once __DIR__ . '/space-bar.php';
-    if (
-        _stattic_access_principal_is_account($handoffPrincipal ?? '')
-        && _stattic_spacefast_bar_tried($serving, $host) !== null
-    ) {
-        _stattic_access_remember_returning_account();
-    }
+    _stattic_access_sync_returning_account_cookie(
+        $serving,
+        $host,
+        is_array($storedRecord) ? $storedRecord : null,
+        (string) ($handoffPrincipal ?? ''),
+        requireBarTried: true
+    );
     _stattic_access_redirect(
         $requestedReturn ?? '/',
         303,
@@ -6114,6 +6159,146 @@ function _stattic_access_handle_session_verify(array $serving, string $requestHo
     _stattic_json_response(200, ['data' => $session], 'application/json', $headers);
 }
 
+/**
+ * Computes the Space bar's UI capabilities and coarse role locally from the
+ * Space's projected Grants and surface config (zero control-plane roundtrips).
+ *
+ * Every action still enforces real authorization server-side when invoked;
+ * this snapshot eliminates phantom buttons, failing background probes, and
+ * idle overlay downloads for ineligible visitors.
+ *
+ * @return array{surface: string, role: string, capabilities: array{share: bool, comments: bool, stats: bool, content: bool, notices: bool}}
+ */
+function _stattic_access_session_bar_snapshot(
+    array $serving,
+    string $requestHost,
+    ?array $identity,
+    string $principal,
+    string $path,
+    bool $anonymousOwner
+): array {
+    require_once __DIR__ . '/spacefast-sdk.php';
+    $surface = _stattic_spacefast_surface($serving);
+    if ($anonymousOwner) {
+        return [
+            'surface' => $surface,
+            'role' => 'anonymous_owner',
+            'capabilities' => [
+                'share' => true,
+                'comments' => false,
+                'stats' => false,
+                'content' => false,
+                'notices' => false,
+            ],
+        ];
+    }
+    $admission = _stattic_scoped_admission_context($serving, $requestHost, $path);
+    $projection = is_array($admission['projection'] ?? null) ? $admission['projection'] : null;
+    $authorities = is_array($identity) && is_array($identity['authorities'] ?? null)
+        ? $identity['authorities']
+        : [];
+    $verified = is_array($identity) && is_array($identity['emailVerifiedAuthorities'] ?? null)
+        ? $identity['emailVerifiedAuthorities']
+        : [];
+    $country = (string) ($admission['country'] ?? '');
+    $userAgent = (string) ($admission['userAgent'] ?? '');
+    $target = is_array($admission['target'] ?? null) ? $admission['target'] : ['kind' => 'live'];
+    $canonicalPath = is_string($admission['path'] ?? null) ? $admission['path'] : '/';
+
+    $wholeCaps = [];
+    $pathCaps = [];
+    $fenced = $projection !== null && ($projection['fence'] ?? 'none') !== 'none';
+    if ($projection !== null && !$fenced && _stattic_access_principal_is_account($principal)) {
+        if ($authorities !== []) {
+            $wholeDecision = _stattic_grant_decision(
+                $projection,
+                '/',
+                ['kind' => 'live'],
+                $authorities,
+                $verified,
+                $country,
+                $userAgent,
+                false,
+                true,
+                wholeSpaceOnly: true
+            );
+            $wholeCaps = $wholeDecision['capabilities'];
+        }
+
+        $pathDecision = _stattic_grant_decision(
+            $projection,
+            $canonicalPath,
+            $target,
+            $authorities,
+            $verified,
+            $country,
+            $userAgent,
+            false,
+            true
+        );
+        $pathCaps = $pathDecision['capabilities'];
+    }
+
+    $isWholeManager = in_array('page.view', $wholeCaps, true)
+        && in_array('access.manage', $wholeCaps, true);
+    $isWholeEditor = $isWholeManager
+        || (in_array('page.view', $wholeCaps, true) && in_array('content.publish', $wholeCaps, true));
+    $canReadComments = in_array('page.view', $pathCaps, true)
+        && in_array('comments.read', $pathCaps, true);
+    $canWriteComments = $canReadComments && in_array('comments.write', $pathCaps, true);
+
+    $role = match (true) {
+        $isWholeManager => 'manager',
+        $isWholeEditor => 'editor',
+        $canWriteComments => 'commenter',
+        default => 'viewer',
+    };
+
+    $sdkConfig = _stattic_spacefast_sdk_config($serving);
+    $collabBase = _stattic_spacefast_sdk_base_url($sdkConfig);
+    $exchange = _stattic_access_page_exchange($serving);
+    $ticketUrl = is_array($exchange) && is_string($exchange['commentsTicketUrl'] ?? null)
+        ? $exchange['commentsTicketUrl']
+        : null;
+    $commentsAvailable = _stattic_system_view_review() === null
+        && _stattic_comments_enabled_for_surface($serving)
+        && _stattic_spacefast_collab_ui($serving) === 'default'
+        && _stattic_spacefast_sdk_config_string($sdkConfig, 'cast_resource_key') !== null
+        && _stattic_spacefast_sdk_config_string($sdkConfig, 'cast_ws_url') !== null
+        && $collabBase !== null
+        && $ticketUrl !== null
+        && !(
+            _stattic_spacefast_sdk_host_is_local(parse_url($collabBase, PHP_URL_HOST))
+            && !_stattic_spacefast_sdk_host_is_local(parse_url($ticketUrl, PHP_URL_HOST))
+        );
+
+    // Mixed-rollout compatibility: overlays pushed before `statsSessionUrl` /
+    // `noticesTicketUrl` existed still serve Stats and Notices through the
+    // legacy Comments manifest + ticket lane until the Space next syncs.
+    $exchangeHas = static fn (string $key): bool => is_array($exchange)
+        && is_string($exchange[$key] ?? null)
+        && $exchange[$key] !== '';
+    $live = $surface === 'live';
+    $statsAvailable = $live
+        && _stattic_spacefast_tracker_for_page($serving, null) !== null
+        && ($exchangeHas('statsSessionUrl') || $commentsAvailable);
+    $noticesAvailable = $live
+        && $collabBase !== null
+        && ($exchangeHas('noticesTicketUrl') || $commentsAvailable);
+
+    return [
+        'surface' => $surface,
+        'role' => $role,
+        'capabilities' => [
+            'share' => !$fenced && $isWholeManager,
+            'comments' => !$fenced && $canReadComments && $commentsAvailable,
+            'stats' => !$fenced && $isWholeEditor && $statsAvailable,
+            'content' => !$fenced && $isWholeEditor && ($serving['zero_generation'] ?? null) === 'spacepress',
+            'notices' => !$fenced && $isWholeManager && $noticesAvailable,
+        ],
+    ];
+}
+
 function _stattic_access_handle_session(array $serving, string $requestHost): never
 {
     $method = _stattic_runtime_request_method();
@@ -6140,6 +6325,14 @@ function _stattic_access_handle_session(array $serving, string $requestHost): ne
         ]);
     }
 
+    $rawPath = isset($_GET['path']) && is_string($_GET['path']) ? $_GET['path'] : '/';
+    $decodedPath = strlen($rawPath) <= STATTIC_ACCESS_SCOPE_PATH_MAX_BYTES * 3
+        ? _stattic_canonical_request_path($rawPath)
+        : null;
+    $candidatePath = is_string($decodedPath) ? _stattic_scope_path($decodedPath) : null;
+    $sessionPath = $candidatePath !== null && strlen($candidatePath) <= STATTIC_ACCESS_SCOPE_PATH_MAX_BYTES
+        ? $candidatePath
+        : '/';
     $identity = _stattic_current_session_identity($serving, $requestHost);
     $principal = _stattic_access_identity_principal($identity);
     $session = ['state' => 'anonymous'];
@@ -6166,7 +6359,22 @@ function _stattic_access_handle_session(array $serving, string $requestHost): ne
         require_once __DIR__ . '/../shared/bootstrap-config.php';
         require_once __DIR__ . '/space-bar.php';
         if (_stattic_spacefast_bar_projected($serving)) {
-            $session['bar'] = _stattic_access_session_shows_bar($serving, $identity, $principal);
+            $showsBar = _stattic_access_session_shows_bar($serving, $identity, $principal);
+            $session['bar'] = $showsBar;
+            $publicAtRoot = _stattic_access_anonymous_admits($serving, _stattic_canonicalize_host($requestHost), '/');
+            if ($showsBar || (!$publicAtRoot && _stattic_access_principal_is_account($principal))) {
+                $session = [
+                    ...$session,
+                    ..._stattic_access_session_bar_snapshot(
+                        $serving,
+                        $requestHost,
+                        $identity,
+                        $principal,
+                        $sessionPath,
+                        false
+                    ),
+                ];
+            }
         }
     } else {
         require_once __DIR__ . '/../shared/bootstrap-config.php';
@@ -6176,13 +6384,31 @@ function _stattic_access_handle_session(array $serving, string $requestHost): ne
             && _stattic_access_session_has_claim_preview($serving, $identity)
         ) {
             $session['bar'] = true;
+            $session = [
+                ...$session,
+                ..._stattic_access_session_bar_snapshot(
+                    $serving,
+                    $requestHost,
+                    $identity,
+                    $principal,
+                    $sessionPath,
+                    true
+                ),
+            ];
         }
     }
-    // The returning-account marker only says "ask the session". Once the
-    // session says nobody is signed in with an account, asking again on every
-    // page is wasted: the marker goes, and the next account sign-in writes it.
+    // The returning-account marker only says "ask the session". Drop it when
+    // nobody is signed in with an account, OR on a public Space where the
+    // signed-in account neither gets the bar nor has Comments enabled (e.g.
+    // Space Users via provider=spacefast or removed team members).
     if (!_stattic_access_principal_is_account($principal)) {
         _stattic_access_forget_returning_account();
+    } elseif (($session['bar'] ?? null) === false) {
+        require_once __DIR__ . '/spacefast-sdk.php';
+        $publicAtRoot = _stattic_access_anonymous_admits($serving, _stattic_canonicalize_host($requestHost), '/');
+        if ($publicAtRoot && !_stattic_comments_enabled_for_surface($serving)) {
+            _stattic_access_forget_returning_account();
+        }
     }
     _stattic_json_response(
         200,
@@ -6497,10 +6723,9 @@ function _stattic_access_handle_unlock(array $serving, string $requestHost, stri
     // still lands on the card instead of looping through the silent check.
     $asked = ($_GET['method'] ?? null) === 'password' || ($_GET['silent'] ?? null) === 'tried';
     if ($hybrid && !$asked && $status === '' && $method === 'GET' && _stattic_request_is_document_navigation()) {
-        $signIn = STATTIC_SHARE_OAUTH_START_PATH . '?return=' . rawurlencode($returnTo);
-        // A browser an account signed in to before: back to Spacefast, no click.
+        // A browser an account signed in to before: straight to Spacefast OAuth, no extra hop.
         if (isset($_COOKIE[_stattic_returning_account_cookie_name()])) {
-            _stattic_access_redirect($signIn, 302, STATTIC_CACHE_CONTROL_PRIVATE_NO_STORE, true);
+            _stattic_share_oauth_begin($serving, $host, _stattic_leaving_return($returnTo), false);
         }
         // First visit: one silent check whether this browser is already signed
         // in to an account that may open the Space. It falls back here.

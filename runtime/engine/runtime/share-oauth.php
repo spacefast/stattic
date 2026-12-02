@@ -459,10 +459,12 @@ function _stattic_share_oauth_callback(array $serving, string $requestHost): nev
         $session = _stattic_access_consume_handoff_token($serving, $host, $token, $stored, replaceSession: true, expectedNonce: $record['nonce']);
         if ($session !== null) {
             _stattic_access_set_session_cookie($session);
-            // The marker lets the next expiry renew silently instead of at the gate.
-            if (_stattic_access_principal_is_account((string) ($stored['principal'] ?? ''))) {
-                _stattic_access_remember_returning_account();
-            }
+            _stattic_access_sync_returning_account_cookie(
+                $serving,
+                $host,
+                is_array($stored) ? $stored : null,
+                (string) ($stored['principal'] ?? '')
+            );
             _stattic_access_redirect($returnPath, 303);
         }
     }

@@ -62,7 +62,7 @@ function _stattic_spacefast_tracker_for_page(array $serving, ?string $previewTok
         || $previewToken !== null
         || isset($_GET['review'])
         || _stattic_system_view_review() !== null
-        || _stattic_spacefast_preview_surface($serving)
+        || _stattic_spacefast_surface($serving) !== 'live'
     ) {
         return null;
     }

@@ -248,6 +248,8 @@ function _stattic_spacefast_sdk_page_config(
         ];
     }
 
+    $surface = _stattic_spacefast_surface($serving);
+
     // Nothing to join costs the page zero collaboration bytes. `custom` gets
     // the Space's look and nothing else: the page brought its own UI.
     // The Comments and bar modules this sdk.js loads come from the paths in
@@ -291,10 +293,11 @@ function _stattic_spacefast_sdk_page_config(
     if (count($config) > 1 || $config['tagBody'] !== '') {
         require_once __DIR__ . '/../shared/brand.php';
         $config['runtime'] = [
+            'surface' => $surface,
             'live' => $previewToken === null
                 && !isset($_GET['review'])
                 && $review === null
-                && !_stattic_spacefast_preview_surface($serving),
+                && $surface === 'live',
             'brand' => _stattic_brand($serving)['name'],
         ];
     }
@@ -370,26 +373,14 @@ function _stattic_spacefast_sdk_version_part(array $serving): string
     return is_string($part) && $part !== '' ? $part . "\n" : '';
 }
 
-/**
- * Preview surface or live surface: the ONE predicate for every lane on this
- * route. An immutable version host is a preview surface; the live host is not.
- * The host the request arrived on is the proof. A `?preview=` token names a tag
- * release, never a Comments lane, or anyone could consult the preview toggle
- * from the live site by decorating the script URL.
- */
-function _stattic_spacefast_preview_surface(array $serving): bool
-{
-    return !empty($serving['immutable']);
-}
-
-// Whether Comments is on for THIS surface (preview host vs live host). The
-// storage lane's anonymous-commenter admission asks the same question, so the
-// predicate lives once.
+// Whether Comments is on for THIS surface (live vs branch/preview). The
+// storage lane's anonymous-commenter admission and /__spacefast/session ask
+// the same question, so the predicate lives once.
 function _stattic_comments_enabled_for_surface(array $serving): bool
 {
     $sdkConfig = _stattic_spacefast_sdk_config($serving);
     $comments = is_array($sdkConfig['comments'] ?? null) ? $sdkConfig['comments'] : [];
-    $lane = _stattic_spacefast_preview_surface($serving) ? 'preview' : 'live';
+    $lane = _stattic_spacefast_surface($serving) === 'live' ? 'live' : 'preview';
     return ($comments[$lane] ?? null) === true && _stattic_injection_on($serving, 'comments');
 }
 
@@ -511,7 +502,7 @@ function _stattic_spacefast_collab_manifest(
     $available = _stattic_spacefast_collab_available($serving, $overlay);
     $descriptor = _stattic_access_page_descriptor($serving);
     $origin = _stattic_comments_request_origin($requestHost);
-    $previewHost = _stattic_spacefast_preview_surface($serving);
+    $previewHost = _stattic_spacefast_surface($serving) !== 'live';
     $versionId = is_string($serving['version_id'] ?? null) ? $serving['version_id'] : null;
     $liveVersionId = is_string($serving['live_version_id'] ?? null)
         ? $serving['live_version_id']

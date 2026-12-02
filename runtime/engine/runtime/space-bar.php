@@ -27,6 +27,22 @@ function _stattic_spacefast_sdk_config(array $serving): array
 }
 
 /**
+ * Canonical surface classification shared across sdk.js, /__spacefast/session,
+ * Stats, Comments, Notices, and the Space bar frame:
+ * - 'preview': immutable version host
+ * - 'live': production / live host
+ * - 'branch': mutable branch alias host (non-live preview surface)
+ */
+function _stattic_spacefast_surface(array $serving): string
+{
+    if (!empty($serving['immutable'])) {
+        return 'preview';
+    }
+    $routeName = is_string($serving['route_name'] ?? null) ? $serving['route_name'] : '';
+    return in_array($routeName, ['', 'production', 'live'], true) ? 'live' : 'branch';
+}
+
+/**
  * The Space bar's projection for this request, or null when the page keeps
  * the separate overlay: no projection (an old control plane, or a box whose
  * engine the control plane did not credit with `runtime.space-bar.v1`), a
@@ -38,9 +54,7 @@ function _stattic_spacefast_bar_config(array $serving, string $requestHost): ?ar
     if ($bar === null) {
         return null;
     }
-    $routeName = is_string($serving['route_name'] ?? null) ? $serving['route_name'] : '';
-    $isLiveHost = empty($serving['immutable']) && in_array($routeName, ['', 'production', 'live'], true);
-    if (($bar['previews_only'] ?? false) === true && $isLiveHost) {
+    if (($bar['previews_only'] ?? false) === true && _stattic_spacefast_surface($serving) === 'live') {
         return null;
     }
     $public = _stattic_access_anonymous_admits($serving, _stattic_canonicalize_host($requestHost), '/');

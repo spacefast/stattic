@@ -20,12 +20,15 @@ import {
   sellRuntimeProductRequestSchema,
   sellPublicProductSchema,
 } from "../../packages/common/src/contracts/sell.ts";
+import { spaceAccessSessionResponseSchema } from "../../packages/common/src/contracts/space-client.ts";
 import {
   RUNTIME_COLLAB_MANIFEST_PATH,
   RUNTIME_COLLAB_THEME_PATH,
+  RUNTIME_NOTICES_TICKET_PATH,
   RUNTIME_SELL_CHECKOUT_PATH,
   RUNTIME_SELL_PRODUCT_PATH,
   RUNTIME_SELL_CLIENT_PATH,
+  RUNTIME_STATS_SESSION_PATH,
   RUNTIME_TRACKER_SCRIPT_PATH,
 } from "../../packages/common/src/utils/runtime-paths.ts";
 import {
@@ -3319,6 +3322,389 @@ test("broadly public protected Space keeps shared edge caching for anonymous SDK
     expect(res.headers.get("cache-control"), subresourcePath).not.toContain("private");
     expect(res.headers.get("cache-control"), subresourcePath).not.toContain("no-store");
     expect(res.headers.get("a8c-edge-cache"), subresourcePath).not.toBe("no-cache");
+  }
+});
+
+test("runtime session projects exact per-role capabilities, clears returning marker for non-bar accounts on public Spaces, and relays standalone stats/notices exchanges", async () => {
+  const upstreamCalls: Array<{ path: string }> = [];
+  const upstream = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const url = new URL(req.url);
+      await req.text();
+      upstreamCalls.push({ path: url.pathname });
+      if (url.pathname.endsWith("/stats/caps/session")) {
+        return Response.json({
+          data: {
+            spaceId: "spc_caps",
+            spaceName: "Caps",
+            telemetry: {
+              token: "tok_stats",
+              expiresAt: "2027-01-01T00:00:00.000Z",
+              url: "https://api.example.test/v1/spaces/spc_caps/telemetry/query",
+            },
+            live: null,
+            analyticsProfile: null,
+          },
+        });
+      }
+      if (url.pathname.endsWith("/notices/caps/ticket")) {
+        return Response.json({
+          data: {
+            expiresAt: "2027-01-01T00:00:00.000Z",
+            versionId: "ver_caps_1",
+            cast: { resource: "res_caps", wsUrl: "wss://cast.example.test/socket/websocket" },
+            notice: { token: "tok_notice", room: "spacefast:space:spc_caps:notices" },
+          },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+
+  const runtime = await startRuntime();
+  const keyPair = generateKeyPairSync("ed25519");
+  const publicJwk = keyPair.publicKey.export({ format: "jwk" });
+  const issuer = {
+    kid: "kid-caps-1",
+    publicKey: { kty: "OKP", crv: "Ed25519", x: String(publicJwk.x) },
+  };
+  const host = "caps.site.test";
+  const branchHost = "staging--caps.site.test";
+  const apiBase = `http://127.0.0.1:${upstream.port}`;
+
+  const config = publicAccessConfig({ mode: "website", site_title: "Caps" });
+  config.visitor_issuer = "spacefast-api";
+  config.visitor_jwks = {
+    keys: [
+      {
+        kty: "OKP",
+        crv: "Ed25519",
+        kid: issuer.kid,
+        alg: "EdDSA",
+        use: "sig",
+        x: publicJwk.x ?? "",
+      },
+    ],
+  };
+  config.session_version = 0;
+  config.authorization = {
+    generation: 1,
+    sessionVersion: 0,
+    fence: "none",
+    acquireUrl: `${apiBase}/acquire/caps`,
+    spaceClaimed: true,
+    teamId: "team_caps",
+    membershipEpoch: 1,
+    grants: [
+      {
+        id: "grt_caps_public",
+        generation: 1,
+        audience: { kind: "public" },
+        resources: { include: ["/**"], exclude: [] },
+        capabilities: ["page.view"],
+        constraints: {},
+        target: { kind: "live" },
+        source: { kind: "system", reference: "public" },
+      },
+      {
+        id: "grt_caps_team_live",
+        generation: 1,
+        audience: { kind: "team", teamId: "team_caps" },
+        resources: { include: ["/**"], exclude: [] },
+        capabilities: [
+          "page.view",
+          "comments.read",
+          "comments.write",
+          "content.publish",
+          "access.manage",
+        ],
+        constraints: {},
+        target: { kind: "live" },
+        source: { kind: "system", reference: "team-live" },
+      },
+      {
+        id: "grt_caps_team_branch",
+        generation: 1,
+        audience: { kind: "team", teamId: "team_caps" },
+        resources: { include: ["/**"], exclude: [] },
+        capabilities: [
+          "page.view",
+          "comments.read",
+          "comments.write",
+          "content.publish",
+          "access.manage",
+        ],
+        constraints: {},
+        target: { kind: "branch", branch: "staging" },
+        source: { kind: "system", reference: "team-branch" },
+      },
+      {
+        id: "grt_caps_whole_editor",
+        generation: 1,
+        audience: { kind: "person", personId: "per_whole_editor" },
+        resources: { include: ["/**"], exclude: [] },
+        capabilities: ["page.view", "content.publish"],
+        constraints: {},
+        target: { kind: "live" },
+        source: { kind: "system", reference: "whole-editor" },
+      },
+      {
+        id: "grt_caps_docs_editor",
+        generation: 1,
+        audience: { kind: "person", personId: "per_docs_editor" },
+        resources: { include: ["/docs/**"], exclude: [] },
+        capabilities: ["page.view", "content.publish"],
+        constraints: {},
+        target: { kind: "live" },
+        source: { kind: "system", reference: "docs-editor" },
+      },
+      {
+        id: "grt_caps_home_editor",
+        generation: 1,
+        audience: { kind: "person", personId: "per_home_editor" },
+        resources: { include: ["/"], exclude: [] },
+        capabilities: ["page.view", "content.publish"],
+        constraints: {},
+        target: { kind: "live" },
+        source: { kind: "system", reference: "home-editor" },
+      },
+      {
+        id: "grt_caps_viewer",
+        generation: 1,
+        audience: { kind: "person", personId: "per_viewer" },
+        resources: { include: ["/**"], exclude: [] },
+        capabilities: ["page.view"],
+        constraints: {},
+        target: { kind: "live" },
+        source: { kind: "system", reference: "viewer" },
+      },
+    ],
+    accessPage: {
+      displayName: "Caps",
+      accountUrl: `${apiBase}/v1/auth/oauth2/authorize`,
+      exchange: {
+        passwordUrl: `${apiBase}/acquire/caps/password`,
+        tokenUrl: `${apiBase}/acquire/caps/token`,
+        emailUrl: `${apiBase}/acquire/caps/email`,
+        requestUrl: `${apiBase}/acquire/caps/request`,
+        logoutUrl: `${apiBase}/runtime/collaboration-sessions/revoke`,
+        commentsTicketUrl: `${apiBase}/runtime/comments/caps/ticket`,
+        statsSessionUrl: `${apiBase}/runtime/stats/caps/session`,
+        noticesTicketUrl: `${apiBase}/runtime/notices/caps/ticket`,
+        credential: "runtime-caps-credential-0000000000000000000000000000",
+      },
+    },
+  };
+  config.sdk = {
+    revision: "sdk-caps-1",
+    config: {
+      cast_api_base: "https://cast.example.test",
+      cast_ws_url: "wss://cast.example.test/socket/websocket",
+      cast_resource_key: "res_caps",
+      comments: {
+        ...LOCAL_COMMENTS,
+        live: false,
+        preview: true,
+      },
+      tracker: {
+        src: RUNTIME_TRACKER_SCRIPT_PATH,
+        endpoint: "https://beacon.example.test",
+        key: "pk_caps",
+        consent: "count",
+      },
+      bar: {
+        frame_url: "https://access.spacefast.test/bar/spc_caps",
+        dashboard_url: "https://my.spacefast.test/spaces/spc_caps",
+        public_spaces: true,
+      },
+    },
+  };
+
+  try {
+    await deploy(runtime, {
+      spaceId: "spc_caps",
+      versionId: "ver_caps_1",
+      files: {
+        "index.html": "<!doctype html><h1>Home</h1>",
+        "docs/index.html": "<!doctype html><h1>Docs</h1>",
+      },
+      activate: {
+        route_name: "production",
+        config,
+        production_hostnames: [host],
+        noindex_production_hostnames: [],
+        version_hostnames: [],
+      },
+    });
+
+    const redeemFor = async (
+      targetHost: string,
+      authority: string,
+      principal = "account:usr_caps",
+    ) => {
+      const now = Math.floor(Date.now() / 1000);
+      const token = signEd25519Jwt(keyPair.privateKey, issuer.kid, {
+        sub: authority,
+        purpose: "handoff",
+        grants: [authority],
+        authorities: [authority],
+        principal,
+        iss: "spacefast-api",
+        aud: "spc_caps",
+        host: targetHost,
+        sv: 0,
+        generation: 1,
+        spaceId: "spc_caps",
+        sid: createHash("sha256").update(randomUUID()).digest("hex"),
+        iat: now,
+        nbf: now,
+        exp: now + 300,
+        jti: randomUUID(),
+      });
+      const callback = await redeemHandoff(runtime, targetHost, token);
+      expect(callback.status, await callback.clone().text()).toBe(303);
+      const setCookies = callback.headers.getSetCookie();
+      const cookie = setCookies.map((line) => line.split(";")[0] ?? "").join("; ");
+      return { cookie, setCookies };
+    };
+
+    const readSession = async (targetHost: string, cookie: string, pagePath = "/") => {
+      const res = await get(
+        runtime,
+        targetHost,
+        `/__spacefast/session?path=${encodeURIComponent(pagePath)}`,
+        { headers: { cookie } },
+      );
+      expect(res.status, await res.clone().text()).toBe(200);
+      return {
+        body: spaceAccessSessionResponseSchema.parse(await res.json()).data,
+        setCookies: res.headers.getSetCookie(),
+      };
+    };
+
+    // 1. Owning-team Manager on live with Comments=previews: Stats ON, Comments OFF, Share ON, Notices ON.
+    const team = await redeemFor(host, "member:mem_caps");
+    expect(team.setCookies.some((c) => c.startsWith("spacefast_returning_dev=1"))).toBe(true);
+    const teamSession = await readSession(host, team.cookie, "/");
+    expect(teamSession.body).toMatchObject({
+      state: "authenticated",
+      bar: true,
+      surface: "live",
+      role: "manager",
+      capabilities: { share: true, comments: false, stats: true, content: false, notices: true },
+    });
+
+    // 2. Whole-Space Editor gets Stats ON, Share OFF, Notices OFF.
+    const wholeEditor = await redeemFor(host, "person:per_whole_editor");
+    expect((await readSession(host, wholeEditor.cookie, "/")).body).toMatchObject({
+      bar: true,
+      role: "editor",
+      capabilities: { share: false, comments: false, stats: true, content: false, notices: false },
+    });
+
+    // 3. Path-scoped Editor (/docs/**) and homepage-only Editor (/) are not whole-Space
+    // editors: Stats stays OFF everywhere and bar role stays "viewer".
+    const docsEditor = await redeemFor(host, "person:per_docs_editor");
+    expect((await readSession(host, docsEditor.cookie, "/docs/")).body).toMatchObject({
+      bar: true,
+      role: "viewer",
+      capabilities: { share: false, comments: false, stats: false, content: false, notices: false },
+    });
+    expect((await readSession(host, docsEditor.cookie, "/")).body).toMatchObject({
+      bar: true,
+      role: "viewer",
+      capabilities: { share: false, comments: false, stats: false, content: false, notices: false },
+    });
+    const homeEditor = await redeemFor(host, "person:per_home_editor");
+    expect((await readSession(host, homeEditor.cookie, "/")).body).toMatchObject({
+      bar: true,
+      role: "viewer",
+      capabilities: { share: false, comments: false, stats: false, content: false, notices: false },
+    });
+
+    // 4. Viewer gets bar=true (invited person) with all action pills false.
+    const viewer = await redeemFor(host, "person:per_viewer");
+    expect((await readSession(host, viewer.cookie, "/")).body).toMatchObject({
+      bar: true,
+      role: "viewer",
+      capabilities: { share: false, comments: false, stats: false, content: false, notices: false },
+    });
+
+    // 5. Signed-in stranger on public Space with Comments off: callback does NOT
+    // set returning marker, and `/session` clears a stale returning marker.
+    const stranger = await redeemFor(host, "external:grant.grt_caps_public");
+    expect(stranger.setCookies.some((c) => c.startsWith("spacefast_returning_dev=1"))).toBe(false);
+    const strangerSession = await readSession(
+      host,
+      `${stranger.cookie}; spacefast_returning_dev=1`,
+      "/",
+    );
+    expect(strangerSession.body).toMatchObject({ state: "authenticated", bar: false });
+    expect(strangerSession.setCookies.some((c) => c.includes("spacefast_returning_dev=;"))).toBe(
+      true,
+    );
+
+    // 6. Standalone `/__spacefast/stats/session` and `/__spacefast/notices/ticket`:
+    // cross-origin is rejected with 401, anonymous same-origin is rejected with 403,
+    // and authenticated account same-origin POSTs relay cleanly to upstream.
+    const sameOriginHeaders = { origin: `http://${host}`, "sec-fetch-site": "same-origin" };
+    const crossOriginStats = await get(runtime, host, RUNTIME_STATS_SESSION_PATH, {
+      method: "POST",
+    });
+    expect(crossOriginStats.status).toBe(401);
+    const anonStats = await get(runtime, host, RUNTIME_STATS_SESSION_PATH, {
+      method: "POST",
+      headers: sameOriginHeaders,
+    });
+    expect(anonStats.status).toBe(403);
+    const anonNotices = await get(runtime, host, RUNTIME_NOTICES_TICKET_PATH, {
+      method: "POST",
+      headers: sameOriginHeaders,
+    });
+    expect(anonNotices.status).toBe(403);
+
+    const authStats = await get(runtime, host, RUNTIME_STATS_SESSION_PATH, {
+      method: "POST",
+      headers: { ...sameOriginHeaders, cookie: team.cookie },
+    });
+    expect(authStats.status, await authStats.clone().text()).toBe(200);
+    expect(await authStats.json()).toMatchObject({ data: { spaceId: "spc_caps" } });
+
+    const authNotices = await get(runtime, host, RUNTIME_NOTICES_TICKET_PATH, {
+      method: "POST",
+      headers: { ...sameOriginHeaders, cookie: team.cookie },
+    });
+    expect(authNotices.status, await authNotices.clone().text()).toBe(200);
+    expect(await authNotices.json()).toMatchObject({
+      data: { notice: { token: "tok_notice" } },
+    });
+    expect(upstreamCalls.map((call) => call.path)).toEqual([
+      "/runtime/stats/caps/session",
+      "/runtime/notices/caps/ticket",
+    ]);
+
+    // 7. Same Manager on branch alias: surface="branch", Comments ON (previews), Stats OFF, Notices OFF!
+    await putRoute(runtime, "spc_caps", "staging", {
+      version_id: "ver_caps_1",
+      config,
+      production_hostnames: [branchHost],
+      noindex_production_hostnames: [branchHost],
+      version_hostnames: [],
+    });
+    const branchTeam = await redeemFor(branchHost, "member:mem_caps");
+    const branchSession = await readSession(branchHost, branchTeam.cookie, "/");
+    expect(branchSession.body).toMatchObject({
+      state: "authenticated",
+      bar: true,
+      surface: "branch",
+      role: "manager",
+      capabilities: { share: true, comments: true, stats: false, content: false, notices: false },
+    });
+  } finally {
+    upstream.stop(true);
+    await runtime.stop();
   }
 });
 

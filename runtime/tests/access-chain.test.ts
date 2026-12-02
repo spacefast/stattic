@@ -1709,7 +1709,10 @@ test("the hybrid unlock card: returning accounts skip it, a first visit checks s
     headers: { ...navigate, cookie: "__Host-spacefast_returning=1" },
   });
   expect(returning.status).toBe(302);
-  expect(returning.headers.get("location")).toBe("/__spacefast/sign-in?return=%2Fdocs%2F");
+  const returningDirect = new URL(returning.headers.get("location") ?? "");
+  expect(returningDirect.origin + returningDirect.pathname).toBe(OAUTH_AUTHORIZE_URL);
+  expect(returningDirect.searchParams.get("return")).toBe("/docs/");
+  expect(returningDirect.searchParams.get("prompt")).toBeNull();
   expect(returning.headers.get("referrer-policy")).toBe("no-referrer");
   const byPassword = await get(
     runtime,
@@ -1755,14 +1758,12 @@ test("the hybrid unlock card: returning accounts skip it, a first visit checks s
   const returningNested = await get(runtime, HYBRID_HOST, `/__spacefast/unlock?return=${preview}`, {
     headers: { ...navigate, cookie: "__Host-spacefast_returning=1" },
   });
-  // The hop to the Space's own sign-in start stays on this origin ...
-  const returningHop = returningNested.headers.get("location") ?? "";
-  expect(returningHop).toBe(`/__spacefast/sign-in?return=${preview}`);
-  // ... and that start, where the page leaves, cleans it.
-  const leaving = await get(runtime, HYBRID_HOST, returningHop, { headers: navigate });
-  expect(new URL(leaving.headers.get("location") ?? "").searchParams.get("return")).toBe(
-    "/docs/?tab=1",
-  );
+  // Returning accounts jump straight to OAuth authorize and strip tag preview
+  // parameters on the way out, with no extra same-origin `/__spacefast/sign-in` hop.
+  const returningAuth = new URL(returningNested.headers.get("location") ?? "");
+  expect(returningAuth.origin + returningAuth.pathname).toBe(OAUTH_AUTHORIZE_URL);
+  expect(returningAuth.searchParams.get("return")).toBe("/docs/?tab=1");
+  expect(returningAuth.href).not.toContain("spacefast_tag_preview");
   // A card for a page this visitor may already open sends them to it as asked
   // for, tag preview and all: nothing on this origin strips it.
   const ownerSession = (

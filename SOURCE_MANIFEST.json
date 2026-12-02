@@ -1,7 +1,7 @@
 {
-  "revision": "828a6a7e1824c3ee515008ccfa64d6d592084bbd",
-  "sourceHash": "f9b98a0dc31e2bfa11af037d8e442f1bb5ecdd3a18c13df24fade638a3a90f08",
-  "manifestSha256": "b8b6af14690feb3e895f710784f9017b3d03bafaa9b1f2bdf9e85ab59ad4451f",
+  "revision": "1643a57a5e3729d87ce28c429d4d888b4b4454cd",
+  "sourceHash": "c8e0b8442dd6971092bda20a1f0e2e8ef37069f2a977098ac4164eeecbc2a55e",
+  "manifestSha256": "4bd7520aa6e984fd6b501ca615fff55748ce3e810e9939ac780cfa783d82fc08",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "005e467d3d6e42638656801ddd0869fd6135c9a97374f1af6fb71fefaba28acd"
+      "sha256": "d067f668fd1994b4987939eee0fbb14d7ceb76d08612f41df570528db60ff7c0"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "5425ca74797084201451c24c4f0438c4d4613b6b2896068a87cc906e92f3fe15"
+      "sha256": "26607d98513a3a349e1dca193da7511fe04c3b765d0922346b458bff647698d1"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30305,7 +30305,7 @@
     },
     {
       "path": "runtime/engine/runtime/access-rules.php",
-      "sha256": "9577aa227ec6d7e27cf4e2797e40c7b7ea6d2193b68123bda6afdbfa1901dfda"
+      "sha256": "cf1673b1f5304b7a9f1e1f95cb1fc0825465ef7d538a273d52969fbd1bd466b1"
     },
     {
       "path": "runtime/engine/runtime/cli-invoke.php",
@@ -30313,7 +30313,7 @@
     },
     {
       "path": "runtime/engine/runtime/collab-exchange.php",
-      "sha256": "ed5116c141f28ce7fbe41075ea15a419ecbe9df4bb9255a802e96a8b8d703f83"
+      "sha256": "3e259fc3088c925efa99c8898a19a816d5d27df858225a61f47d245facfcf52e"
     },
     {
       "path": "runtime/engine/runtime/connectors.php",
@@ -30365,7 +30365,7 @@
     },
     {
       "path": "runtime/engine/runtime/sell-client.js",
-      "sha256": "b4a220d0433cce7f2b77fb3d37473c1d615cbc70b7fddda6120d95b96e8fb909"
+      "sha256": "28ae754c63f0a3cae9d4fec937a821217def675bb06619736df4a892001c68f7"
     },
     {
       "path": "runtime/engine/runtime/sell.php",
@@ -30373,19 +30373,19 @@
     },
     {
       "path": "runtime/engine/runtime/serve.php",
-      "sha256": "1ecaa92bca5b0f52a3b2fa18530892089e794f968fe5f25ec5c43692a04c9477"
+      "sha256": "a2c003e6c0e99869dbd9bc259485b096034af0a9cba2cfa1e5b5c61b50969e9a"
     },
     {
       "path": "runtime/engine/runtime/share-oauth.php",
-      "sha256": "49ccb0e32a5c5cb5bfea107be05b2876930b00f59879f844781e3cd65963de3c"
+      "sha256": "58819f11389752ff4799650205d16dc57e6302e0a2d98a9660548b992a7907d3"
     },
     {
       "path": "runtime/engine/runtime/space-bar.php",
-      "sha256": "b73e5d79426714acc39b8d3975d481cc3153c1cd702961b78985a4d290257216"
+      "sha256": "38fc71bf46868027f43efdc3e143ccb6a66fda8db39565bbf4b4e0a659821889"
     },
     {
       "path": "runtime/engine/runtime/space-client/sdk.js",
-      "sha256": "910bc8a2686ed60e013787f23a2e5639feb8bb2bf795f03f15245b129fad37cf"
+      "sha256": "cb4f82d193dda6a8ce09c53680681ea03347f1d2569f36c17a6df59a27df1074"
     },
     {
       "path": "runtime/engine/runtime/space-users.php",
@@ -30393,7 +30393,7 @@
     },
     {
       "path": "runtime/engine/runtime/spacefast-sdk.php",
-      "sha256": "91e1da5a0d53cac71aa4f1183ab77e776aace6a707f1ed950c1de43b3d2c147c"
+      "sha256": "deb433d4bf0be33ab59417d442fb50d1fe37a072dc33c5a70b9cd10279692d90"
     },
     {
       "path": "runtime/engine/runtime/storage.php",
@@ -30401,7 +30401,7 @@
     },
     {
       "path": "runtime/engine/runtime/tracker.php",
-      "sha256": "3e55757bd091ad1057f3391a512d3803d2365b814460ff86cb4ecb82e7f7c59f"
+      "sha256": "aed1658476e6d934661fc2d7bcd46eee8b4cf4530ae209dc821ec0ce76211f3e"
     },
     {
       "path": "runtime/engine/shared/admin-embed.php",
@@ -30465,11 +30465,11 @@
     },
     {
       "path": "runtime/engine/shared/context.php",
-      "sha256": "79cc270caaf89edec3d8cb8dd9c7ec8d5ecd1c0bffdc3a91945701bff0874f25"
+      "sha256": "057bb0b6e29e2f534670ed327ea89ece1e1288ee196f6e1f98bced6ba9d07f29"
     },
     {
       "path": "runtime/engine/shared/control-paths.php",
-      "sha256": "3d93579d50690884b02d5e6c98880e063803d425b31f62bb75b5d3a4589b2cfc"
+      "sha256": "fd371ab32824e0fe634aad21a3c927cb520096a82bbd5f27d514efcfdbee24b6"
     },
     {
       "path": "runtime/engine/shared/d1-broker.php",
@@ -30737,7 +30737,7 @@
     },
     {
       "path": "runtime/tests/access-chain.test.ts",
-      "sha256": "05026df5bda4a7c0c87ebfe450c5cb4a9ed29e9f3685cff7f25075b97d66bc44"
+      "sha256": "0e2682cc010bdbbaa7e04afe76661a1b4c10141e9327830134d54d034394fa30"
     },
     {
       "path": "runtime/tests/access-page.test.ts",
@@ -31265,7 +31265,7 @@
     },
     {
       "path": "runtime/tests/spacefast-sdk.test.ts",
-      "sha256": "6edda559262f588d47b07fe4b6e209f92ac02267ade82a8055a1e4192002dfbd"
+      "sha256": "af8c69d43fc3d8f42c5df6a4119ab7bf32fc64f593b69d20f96011f3f38cf9a5"
     },
     {
       "path": "runtime/tests/spacepress-admin-embed.test.ts",

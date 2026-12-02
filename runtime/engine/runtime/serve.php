@@ -1815,7 +1815,7 @@ function _stattic_dispatch_control_path(array $serving, string $requestPath, str
         return;
     }
     require_once __DIR__ . '/access-rules.php';
-    if ($handler === 'comments_exchange') {
+    if ($handler === 'comments_exchange' || $handler === 'stats_exchange' || $handler === 'notices_exchange') {
         require_once __DIR__ . '/spacefast-sdk.php';
     }
     if ($handler === 'sell_exchange' || $handler === 'sell_client' || $handler === 'sell_status') {
@@ -1837,6 +1837,8 @@ function _stattic_dispatch_control_path(array $serving, string $requestPath, str
         'access_email' => _stattic_access_handle_email_verification($serving, $requestHost, $privateRoot),
         'access_request' => _stattic_access_handle_request_invite($serving, $requestHost, $privateRoot),
         'comments_exchange' => _stattic_comments_handle_exchange($privateRoot, $serving, $requestHost, $requestPath),
+        'stats_exchange' => _stattic_stats_session_handle_exchange($privateRoot, $serving, $requestHost),
+        'notices_exchange' => _stattic_notices_ticket_handle_exchange($privateRoot, $serving, $requestHost),
         'sell_exchange' => _stattic_sell_handle_exchange($privateRoot, $serving, $requestHost, $requestPath),
         'sell_client' => _stattic_sell_handle_client(),
         'space_client' => _stattic_space_client_serve($requestPath),

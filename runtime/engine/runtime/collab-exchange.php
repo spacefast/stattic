@@ -128,23 +128,7 @@ function _stattic_comments_handle_exchange(
         _stattic_render_json_unauthenticated('comments_unavailable');
     }
     $identity = _stattic_verify_cookie_identity($serving, $requestHost);
-    $authorities = [];
-    // A missing sessionVersion degrades to a guest ticket rather than failing
-    // control-plane validation with an impossible negative version.
-    $sessionVersion = _stattic_session_version($serving);
-    if ($sessionVersion >= 0 && is_array($identity) && is_array($identity['authorityEntries'] ?? null)) {
-        foreach ($identity['authorityEntries'] as $entry) {
-            $authorities[] = [
-                'authorityReference' => $entry['reference'],
-                'authorityGeneration' => $entry['generation'],
-                'sessionVersion' => $sessionVersion,
-                'emailVerifiedUntil' => $entry['emailVerifiedUntil'] ?? null,
-                // A Space-origin session's cap travels with its authority, so
-                // the ticket is decided on the same terms as the page.
-                ...(is_array($entry['capabilities'] ?? null) ? ['capabilities' => $entry['capabilities']] : []),
-            ];
-        }
-    }
+    $authorities = _stattic_exchange_authorities($serving, $identity);
     $visitor = $isZeroRealtimeTicket
         ? null
         : _stattic_comments_visitor_identity($serving, $requestHost, $identity);
@@ -159,7 +143,7 @@ function _stattic_comments_handle_exchange(
         // The mint derives actorKind from the principal alone, never from the
         // authorities below, which say only what the session may do.
         'principal' => _stattic_access_identity_principal($identity),
-        ...(!empty($serving['immutable']) && is_string($serving['version_id'] ?? null)
+        ...(_stattic_spacefast_surface($serving) !== 'live' && is_string($serving['version_id'] ?? null)
             ? ['versionId' => $serving['version_id']]
             : []),
         'authorities' => $authorities,
@@ -211,6 +195,11 @@ function _stattic_comments_handle_exchange(
         ];
         $overlay = _stattic_comments_local_config($privateRoot, $serving, $requestHost);
         $payload['notices'] = ($overlay['features']['notices'] ?? null) === true;
+        $hasStatsSession = is_string($exchange['statsSessionUrl'] ?? null)
+            && $exchange['statsSessionUrl'] !== '';
+        if ($hasStatsSession && ($input['telemetry'] ?? null) === false) {
+            $payload['telemetry'] = false;
+        }
     }
     $context = _stattic_access_context($serving, $requestHost, $pagePath);
     $encoded = json_encode($payload, JSON_UNESCAPED_SLASHES);
@@ -236,4 +225,144 @@ function _stattic_comments_handle_exchange(
         ));
     }
     _stattic_comments_render_json($result['status'], $result['body']);
+}
+
+/**
+ * The session's authorities as the control-plane exchanges expect them. A
+ * missing sessionVersion degrades to none (a guest ticket) rather than failing
+ * control-plane validation with an impossible negative version.
+ *
+ * @return list<array<string, mixed>>
+ */
+function _stattic_exchange_authorities(array $serving, ?array $identity): array
+{
+    $sessionVersion = _stattic_session_version($serving);
+    if ($sessionVersion < 0 || !is_array($identity) || !is_array($identity['authorityEntries'] ?? null)) {
+        return [];
+    }
+    $authorities = [];
+    foreach ($identity['authorityEntries'] as $entry) {
+        $authorities[] = [
+            'authorityReference' => $entry['reference'],
+            'authorityGeneration' => $entry['generation'],
+            'sessionVersion' => $sessionVersion,
+            'emailVerifiedUntil' => $entry['emailVerifiedUntil'] ?? null,
+            // A Space-origin session's cap travels with its authority, so
+            // the ticket is decided on the same terms as the page.
+            ...(is_array($entry['capabilities'] ?? null) ? ['capabilities' => $entry['capabilities']] : []),
+        ];
+    }
+    return $authorities;
+}
+
+/**
+ * Shared same-origin account session exchange for dedicated Space bar lanes
+ * (`/stats/session` and `/notices/ticket`), completely independent of Comments.
+ */
+function _stattic_account_lane_handle_exchange(
+    string $privateRoot,
+    array $serving,
+    string $requestHost,
+    string $exchangeKey,
+    string $admissionLane,
+    string $unavailableCode,
+    string $unavailableMessage
+): void {
+    require_once __DIR__ . '/access-rules.php';
+    if (_stattic_runtime_request_method() !== 'POST') {
+        _stattic_method_not_allowed('POST');
+    }
+    if (!_stattic_access_same_origin_post($requestHost)) {
+        _stattic_render_json_unauthenticated($unavailableCode);
+    }
+    if (!_stattic_access_unfenced($serving, $requestHost, '/')) {
+        _stattic_comments_render_json(403, _stattic_problem_document(
+            403,
+            'access_fenced',
+            'This Space is temporarily unavailable.'
+        ));
+    }
+    $exchange = _stattic_access_page_exchange($serving);
+    $exchangeUrl = is_array($exchange) ? (string) ($exchange[$exchangeKey] ?? '') : '';
+    $origin = _stattic_comments_request_origin($requestHost);
+    if ($exchangeUrl === '' || $origin === null) {
+        _stattic_comments_render_json(404, _stattic_problem_document(
+            404,
+            $unavailableCode,
+            $unavailableMessage
+        ));
+    }
+    $identity = _stattic_verify_cookie_identity($serving, $requestHost);
+    $principal = _stattic_access_identity_principal($identity);
+    if (!_stattic_access_principal_is_account($principal)) {
+        _stattic_comments_render_json(403, _stattic_problem_document(
+            403,
+            'forbidden',
+            'Sign in with a Spacefast account to continue.'
+        ));
+    }
+    $authorities = _stattic_exchange_authorities($serving, $identity);
+    $sessionId = is_array($identity) && _stattic_is_sha256_hex($identity['sessionId'] ?? null)
+        ? $identity['sessionId']
+        : null;
+    $payload = [
+        'origin' => $origin,
+        'principal' => $principal,
+        ...($sessionId !== null ? ['visitorSessionId' => $sessionId] : []),
+        ...(!empty($serving['immutable']) && is_string($serving['version_id'] ?? null)
+            ? ['versionId' => $serving['version_id']]
+            : []),
+        'authorities' => $authorities,
+    ];
+    $context = _stattic_access_context($serving, $requestHost, '/');
+    $encoded = json_encode($payload, JSON_UNESCAPED_SLASHES);
+    require_once __DIR__ . '/../shared/admission.php';
+    _stattic_admission_acquire_blocking_lane($privateRoot, $serving, $admissionLane, 'rate_limited');
+    $result = is_string($encoded)
+        ? _stattic_access_exchange_post(
+            $exchangeUrl,
+            ['payload' => $encoded],
+            _stattic_access_exchange_headers($exchange, $context, 'application/json')
+        )
+        : null;
+    if ($result === null || !is_array($result['body'] ?? null)) {
+        _stattic_comments_render_json(502, _stattic_problem_document(
+            502,
+            $unavailableCode,
+            $unavailableMessage
+        ));
+    }
+    _stattic_comments_render_json($result['status'], $result['body']);
+}
+
+function _stattic_stats_session_handle_exchange(
+    string $privateRoot,
+    array $serving,
+    string $requestHost
+): void {
+    _stattic_account_lane_handle_exchange(
+        $privateRoot,
+        $serving,
+        $requestHost,
+        'statsSessionUrl',
+        'stats_exchange',
+        'stats_session_unavailable',
+        'Stats could not reach Spacefast. Try again.'
+    );
+}
+
+function _stattic_notices_ticket_handle_exchange(
+    string $privateRoot,
+    array $serving,
+    string $requestHost
+): void {
+    _stattic_account_lane_handle_exchange(
+        $privateRoot,
+        $serving,
+        $requestHost,
+        'noticesTicketUrl',
+        'notices_exchange',
+        'notices_ticket_unavailable',
+        'Version notices could not reach Spacefast. Try again.'
+    );
 }

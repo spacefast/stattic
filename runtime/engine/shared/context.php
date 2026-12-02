@@ -91,6 +91,8 @@ const STATTIC_SPACEFAST_COLLAB_THEME_PATH = STATTIC_RUNTIME_NAMESPACE_PATH . '/c
 const STATTIC_COMMENTS_TICKET_PATH = STATTIC_RUNTIME_NAMESPACE_PATH . '/comments/ticket';
 const STATTIC_COMMENTS_VERSION_URLS_PATH = STATTIC_RUNTIME_NAMESPACE_PATH . '/comments/version-urls';
 const STATTIC_COMMENTS_MENTIONABLE_PATH = STATTIC_RUNTIME_NAMESPACE_PATH . '/comments/mentionable';
+const STATTIC_STATS_SESSION_PATH = STATTIC_RUNTIME_NAMESPACE_PATH . '/stats/session';
+const STATTIC_NOTICES_TICKET_PATH = STATTIC_RUNTIME_NAMESPACE_PATH . '/notices/ticket';
 // BEGIN GENERATED access path budget — DO NOT EDIT
 // Source: packages/common/src/contracts/access-core.ts.
 // Regenerate: bun --filter @spacefast/control-plane runtime:codegen-policy

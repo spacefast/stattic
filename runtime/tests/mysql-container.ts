@@ -59,7 +59,6 @@ export async function startMysqlContainer(input: {
   const client = flavor === "mariadb" ? "mariadb" : "mysql";
   const name = `${input.namePrefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   started.push(name);
-  const port = await freeTcpPort();
   const run = Bun.spawnSync({
     cmd: [
       "docker",
@@ -74,8 +73,10 @@ export async function startMysqlContainer(input: {
       `${envPrefix}_ROOT_PASSWORD=${input.rootPassword}`,
       "-e",
       `${envPrefix}_DATABASE=${input.database}`,
+      // Docker picks the host port while it binds it. Choosing a free port
+      // first and handing it over races parallel suites for the same port.
       "-p",
-      `127.0.0.1:${port}:3306`,
+      "127.0.0.1::3306",
       // Both images declare `VOLUME /var/lib/mysql`. Without this mount every
       // container leaves an anonymous volume behind, because `docker rm -f`
       // keeps it. A tmpfs data dir never becomes a volume, so no teardown path,
@@ -90,14 +91,13 @@ export async function startMysqlContainer(input: {
   if (run.exitCode !== 0) {
     throw new Error(`mysql container failed to start:\n${run.stderr.toString()}`);
   }
+  let port: number;
   try {
     await waitForMysql(name, input.rootPassword, flavor, input.setupTimeoutMs);
-    await waitForTcpPort(port);
+    port = await waitForHostPort(name);
   } catch (error) {
     const logs = Bun.spawnSync({ cmd: ["docker", "logs", name], stdout: "pipe", stderr: "pipe" });
-    const index = started.indexOf(name);
-    if (index !== -1) started.splice(index, 1);
-    Bun.spawnSync({ cmd: ["docker", "rm", "-f", name] });
+    removeContainer(name);
     throw new Error(
       `mysql container readiness failed: ${name}\n${logs.stdout.toString()}\n${logs.stderr.toString()}`,
       { cause: error },
@@ -123,9 +123,7 @@ export async function startMysqlContainer(input: {
     name,
     url: `mysql://root:${input.rootPassword}@127.0.0.1:${port}/${input.database}`,
     stop() {
-      const index = started.indexOf(name);
-      if (index !== -1) started.splice(index, 1);
-      Bun.spawnSync({ cmd: ["docker", "rm", "-f", name] });
+      removeContainer(name);
     },
     exec(sql: string) {
       const result = Bun.spawnSync({ cmd: clientCommand(sql), stdout: "pipe", stderr: "pipe" });
@@ -153,19 +151,35 @@ export function stopMysqlContainers(namePrefix?: string): void {
     if (!name || (namePrefix && !name.startsWith(`${namePrefix}-`))) {
       continue;
     }
-    started.splice(index, 1);
-    Bun.spawnSync({ cmd: ["docker", "rm", "-f", name] });
+    removeContainer(name);
   }
 }
 
-async function freeTcpPort(): Promise<number> {
-  const server = net.createServer();
-  server.listen(0, "127.0.0.1");
-  await new Promise((resolve) => server.once("listening", resolve));
-  // SAFETY: listening has completed on a TCP host/port, not a Unix socket.
-  const port = (server.address() as net.AddressInfo).port;
-  server.close();
-  return port;
+// Forget a container only once Docker confirms it is gone (`rm -f` also
+// succeeds for one that already exited), so a failed removal stays tracked and
+// suite teardown can retry it.
+function removeContainer(name: string): void {
+  if (Bun.spawnSync({ cmd: ["docker", "rm", "-f", name] }).exitCode !== 0) return;
+  const index = started.indexOf(name);
+  if (index !== -1) started.splice(index, 1);
+}
+
+/** The loopback host port Docker published for 3306, or null with Docker's output. */
+function publishedPort(container: string, deadline: number) {
+  const result = Bun.spawnSync({
+    cmd: ["docker", "port", container, "3306/tcp"],
+    stdout: "pipe",
+    stderr: "pipe",
+    // A stalled Docker call must not outlive the readiness deadline.
+    timeout: Math.min(5_000, Math.max(1, deadline - Date.now())),
+    killSignal: "SIGKILL",
+  });
+  const output = result.stdout.toString();
+  const port = Number(/^127\.0\.0\.1:(\d+)$/m.exec(output)?.[1]);
+  if (result.exitCode !== 0 || !Number.isInteger(port) || port <= 0) {
+    return { port: null, output: `${output}${result.stderr.toString()}` };
+  }
+  return { port, output };
 }
 
 async function waitForMysql(
@@ -209,32 +223,45 @@ async function waitForMysql(
   }
 }
 
-async function waitForTcpPort(port: number): Promise<void> {
+/**
+ * Waits until Docker reports the published host port and it accepts a
+ * connection. A transient `docker port` failure is retried like a refused
+ * connection rather than failing the bring-up.
+ */
+async function waitForHostPort(container: string): Promise<number> {
   const deadline = Date.now() + 20_000;
   for (;;) {
+    const { port, output } = publishedPort(container, deadline);
     // oxlint-disable-next-line eslint/no-await-in-loop -- each probe must finish before deciding whether to retry
-    const connected = await new Promise<boolean>((resolve) => {
-      const socket = net.createConnection({ host: "127.0.0.1", port });
-      socket.once("connect", () => {
-        socket.destroy();
-        resolve(true);
-      });
-      socket.once("error", () => {
-        socket.destroy();
-        resolve(false);
-      });
-      socket.setTimeout(500, () => {
-        socket.destroy();
-        resolve(false);
-      });
-    });
-    if (connected) {
-      return;
+    if (port !== null && (await connects(port))) {
+      return port;
     }
     if (Date.now() > deadline) {
-      throw new Error(`mysql host port did not become ready: 127.0.0.1:${port}`);
+      throw new Error(
+        port === null
+          ? `mysql container has no published host port: ${container}\n${output}`
+          : `mysql host port did not become ready: 127.0.0.1:${port}`,
+      );
     }
     // oxlint-disable-next-line eslint/no-await-in-loop -- retry delay belongs to the sequential readiness poll
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+}
+
+function connects(port: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.setTimeout(500, () => {
+      socket.destroy();
+      resolve(false);
+    });
+  });
 }

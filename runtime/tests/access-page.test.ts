@@ -77,6 +77,7 @@ const LIMITED_LINK_TOKEN = `${LINK_PREFIX}limited-shareLink_0123456789`;
 const API_TOKEN = "sfa_ownerIntegrationToken123";
 const UNCLAIMED_LINK_TOKEN = `${LINK_PREFIX}unclaimed-shareLink_0123456789`;
 const CHAIN_LINK_TOKEN = `${LINK_PREFIX}chain-shareLink_0123456789`;
+const VERIFIED_EMAIL_LINK_TOKEN = `${LINK_PREFIX}verifiedEmail-shareLink_0123456789`;
 let linkRevoked = false;
 // What the request lane answers: `sent` today; an older control plane answers
 // `pending` and still mails an unhinted visitor a confirmation link.
@@ -465,6 +466,11 @@ beforeAll(async () => {
             },
             { headers: { "content-type": "application/vnd.spacefast.access-handoff+json" } },
           );
+        }
+        if (presented === VERIFIED_EMAIL_LINK_TOKEN) {
+          return problem(403, "email_verification_required", {
+            details: { continuation: "sealed-link-continuation" },
+          });
         }
         if (presented === CHAIN_LINK_TOKEN) {
           const host = form.get("host") ?? "";
@@ -2403,6 +2409,19 @@ test("an access URL sets a session and redirects to a clean live URL", async () 
   );
   expect(offOrigin.status).toBe(303);
   expect(offOrigin.headers.get("location")).toBe("/docs/");
+});
+
+test("a link that needs a verified email asks for one without calling it a password", async () => {
+  const opened = await get(runtime, LANES_HOST, `/__/${VERIFIED_EMAIL_LINK_TOKEN}`);
+  const html = await opened.text();
+  expect(html).toContain('<form class="sf-access-verify-email"');
+  expect(html).toContain(
+    '<input type="hidden" name="continuation" value="sealed-link-continuation">',
+  );
+  expect(html).toContain(
+    "This page needs a verified email. Enter yours to get a confirmation link.",
+  );
+  expect(html).not.toContain("This password");
 });
 
 test("a link holder is never silently probed into an account", async () => {

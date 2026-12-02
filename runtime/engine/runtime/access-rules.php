@@ -3876,7 +3876,7 @@ function _stattic_access_lanes_fragment(
         // continuation to the central mail authority server-to-server.
         $html .= '<form class="sf-access-verify-email" method="post" action="'
             . _stattic_html_escape(STATTIC_ACCESS_EMAIL_PATH) . '">'
-            . '<p class="sf-copy">This password wants a verified email. Enter yours to get a confirmation link.</p>'
+            . '<p class="sf-copy">This page needs a verified email. Enter yours to get a confirmation link.</p>'
             . '<input type="hidden" name="return" value="' . _stattic_html_escape($returnPath) . '">'
             . '<input type="hidden" name="continuation" value="' . _stattic_html_escape($emailContinuation) . '">'
             . '<input class="sf-input" type="email" name="email" required maxlength="320" autocomplete="email" placeholder="you@example.com">'

@@ -1136,12 +1136,33 @@ fn pipeline_text(
             code: "source_too_large",
             ..
         }) => {
-            diagnostics.push(json!({
-                "code":"pipeline_source_too_large",
-                "severity":"warning",
-                "message":"A content-pipeline source exceeds the 2 MiB limit and was skipped.",
-                "path":path
-            }));
+            // Several passes read the same source; report it once.
+            let reported = diagnostics.iter().any(|diagnostic| {
+                diagnostic.get("code") == Some(&json!("pipeline_source_too_large"))
+                    && diagnostic.get("path") == Some(&json!(path))
+            });
+            if !reported {
+                // Only ordinary HTML is served as itself: a partial-named file
+                // stays private when unread, and layouts and `_pages`
+                // templates are compile inputs.
+                let lower = path.to_ascii_lowercase();
+                let basename = path.rsplit('/').next().unwrap_or(path);
+                let served = (lower.ends_with(".html") || lower.ends_with(".htm"))
+                    && !basename.starts_with('_')
+                    && !basename.starts_with('.')
+                    && !crate::serving_paths::is_private_serving_path(path);
+                let message = if served {
+                    "This HTML file exceeds the 2 MiB content-pipeline limit, so block rendering, includes and page decoration were skipped. It is still served as uploaded."
+                } else {
+                    "This content-pipeline source exceeds the 2 MiB limit, so it was not rendered or applied."
+                };
+                diagnostics.push(json!({
+                    "code":"pipeline_source_too_large",
+                    "severity":"warning",
+                    "message":message,
+                    "path":path
+                }));
+            }
             Ok(None)
         }
         Err(error) => Err(error),
@@ -3216,6 +3237,46 @@ mod tests {
         assert!(run.files.contains_key("page/index.html"));
         assert!(!run.files.contains_key("oversized/index.html"));
         assert!(!run.files.contains_key("__spacefast_generated/theme.css"));
+    }
+
+    #[test]
+    fn oversized_html_warns_once_and_says_whether_it_is_still_served() {
+        let mut oversized_html = b"<!doctype html><html><body>".to_vec();
+        oversized_html.resize(PIPELINE_SOURCE_MAX_BYTES + 1, b'x');
+        let files: Vec<(&str, &[u8])> = vec![
+            ("index.html", &oversized_html),
+            ("_layout.html", &oversized_html),
+            ("_big.html", &oversized_html),
+            ("_pages/post.html", &oversized_html),
+            ("page.md", b"# Kept page"),
+        ];
+        let run = run_pipeline(&files, json!({"mode":"website"}), json!({"config":{}}));
+        let private = &run.result.as_ref().unwrap().private;
+        let mut messages = BTreeMap::new();
+        for diagnostic in run.diagnostics.iter().filter(|diagnostic| {
+            diagnostic.get("code") == Some(&json!("pipeline_source_too_large"))
+        }) {
+            let path = diagnostic["path"].as_str().unwrap();
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(
+                messages.insert(path, message).is_none(),
+                "{path} reported twice"
+            );
+        }
+        assert!(
+            messages["index.html"].contains("still served as uploaded"),
+            "{messages:?}"
+        );
+        assert!(!private.contains("index.html"));
+        // The page renders, so the layout was read and reported.
+        assert!(run.files.contains_key("page/index.html"));
+        for unserved in ["_layout.html", "_big.html", "_pages/post.html"] {
+            assert!(
+                messages[unserved].contains("not rendered or applied"),
+                "{unserved}: {messages:?}"
+            );
+        }
+        assert!(private.contains("_big.html"));
     }
 
     #[test]

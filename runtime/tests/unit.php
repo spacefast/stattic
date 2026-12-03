@@ -6822,6 +6822,72 @@ check(
     'request-sent lanes emit signed watch metadata with sign-in approveHref'
 );
 
+// Preview gate heading: version and branch previews name the requested host and
+// explain it is a preview of the Space, while respecting hideDetails.
+$liveHeading = _stattic_access_gate_heading(
+    ['route_name' => 'production'],
+    ['displayName' => 'spacepress-todo-example.preview.space'],
+    'spacepress-todo-example.preview.space'
+);
+check(
+    $liveHeading === ['title' => 'spacepress-todo-example.preview.space is private', 'contextFragment' => ''],
+    'live gate heading uses Space displayName without preview context'
+);
+$legacyLiveHeading = _stattic_access_gate_heading(
+    ['route_name' => 'live'],
+    ['displayName' => 'Design Handbook'],
+    'design.example'
+);
+check(
+    $legacyLiveHeading === ['title' => 'Design Handbook is private', 'contextFragment' => ''],
+    'legacy live route_name stays on the live gate heading'
+);
+$versionPreviewHeading = _stattic_access_gate_heading(
+    ['immutable' => true, 'version_id' => 'ver_6'],
+    ['displayName' => 'spacepress-todo-example.preview.space'],
+    'spacepress-todo-example--v6.preview.space:443'
+);
+check(
+    $versionPreviewHeading['title'] === 'spacepress-todo-example--v6.preview.space is private'
+        && str_contains($versionPreviewHeading['contextFragment'], 'This is a preview of spacepress-todo-example.preview.space.'),
+    'version preview gate names the requested host and identifies it as a preview of the Space'
+);
+$titledPreviewHeading = _stattic_access_gate_heading(
+    ['immutable' => true, 'version_id' => 'ver_6'],
+    ['displayName' => 'Design Handbook'],
+    'design-handbook--v6.preview.space'
+);
+check(
+    $titledPreviewHeading['title'] === 'design-handbook--v6.preview.space is private'
+        && str_contains($titledPreviewHeading['contextFragment'], 'This is a preview of Design Handbook.'),
+    'version preview gate with custom public title names the preview host and Space title'
+);
+$branchPreviewHeading = _stattic_access_gate_heading(
+    ['route_name' => 'staging'],
+    ['displayName' => 'Design Handbook'],
+    'staging--design-handbook.preview.space'
+);
+check(
+    $branchPreviewHeading['title'] === 'staging--design-handbook.preview.space is private'
+        && str_contains($branchPreviewHeading['contextFragment'], 'This is a preview of Design Handbook.'),
+    'branch preview gate names the requested branch host and Space'
+);
+$hiddenPreviewHeading = _stattic_access_gate_heading(
+    [
+        'immutable' => true,
+        'version_id' => 'ver_6',
+        'authorization' => ['accessPage' => ['publicPreview' => ['hideDetails' => true]]],
+    ],
+    ['displayName' => 'Secret Roadmap'],
+    'secret--v6.preview.space'
+);
+check(
+    $hiddenPreviewHeading['title'] === 'secret--v6.preview.space is private'
+        && str_contains($hiddenPreviewHeading['contextFragment'], 'This is a private preview.')
+        && !str_contains($hiddenPreviewHeading['contextFragment'], 'Secret Roadmap'),
+    'hideDetails preview gate names the preview host without disclosing the Space name'
+);
+
 if ($failures !== []) {
     fwrite(STDERR, "unit.php FAILED:\n");
     foreach ($failures as $failure) {

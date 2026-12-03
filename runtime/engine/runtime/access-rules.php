@@ -3692,6 +3692,129 @@ function _stattic_returning_account_cookie_name(): string
         : STATTIC_RETURNING_ACCOUNT_COOKIE;
 }
 
+function _stattic_access_request_watch_cookie_name(): string
+{
+    return _stattic_config_value('SPACEFAST_INSECURE_COOKIES') === '1'
+        ? 'spacefast_req_watch_dev'
+        : '__Host-spacefast_req_watch';
+}
+
+function _stattic_access_request_watch_normalize(mixed $raw): ?array
+{
+    if (!is_array($raw)) {
+        return null;
+    }
+    $wsUrl = is_string($raw['wsUrl'] ?? null) ? trim($raw['wsUrl']) : '';
+    $topic = is_string($raw['topic'] ?? null) ? trim($raw['topic']) : '';
+    $token = is_string($raw['token'] ?? null) ? trim($raw['token']) : '';
+    $expiresAtRaw = $raw['expiresAt'] ?? null;
+    $exp = is_int($raw['exp'] ?? null)
+        ? $raw['exp']
+        : (is_string($expiresAtRaw) ? strtotime($expiresAtRaw) : false);
+    $now = _stattic_access_session_now();
+    if (
+        $wsUrl === ''
+        || strlen($wsUrl) > 512
+        || (!str_starts_with($wsUrl, 'wss://') && !str_starts_with($wsUrl, 'ws://'))
+        || $topic === ''
+        || strlen($topic) > 256
+        || $token === ''
+        || strlen($token) > 1536
+        || !is_int($exp)
+        || $exp <= $now
+    ) {
+        return null;
+    }
+    return [
+        'wsUrl' => $wsUrl,
+        'topic' => $topic,
+        'token' => $token,
+        'exp' => min($exp, $now + 600),
+    ];
+}
+
+function _stattic_access_request_watch_from_exchange_body(mixed $body): ?array
+{
+    $decoded = is_array($body)
+        ? $body
+        : (is_string($body) ? json_decode($body, true) : null);
+    if (!is_array($decoded)) {
+        return null;
+    }
+    $watch = $decoded['data']['watch'] ?? null;
+    return is_array($watch) ? $watch : null;
+}
+
+function _stattic_access_request_watch_remember(
+    array $serving,
+    string $host,
+    string $scope,
+    mixed $rawWatch
+): void {
+    $name = _stattic_access_request_watch_cookie_name();
+    $watch = _stattic_access_request_watch_normalize($rawWatch);
+    if ($watch === null) {
+        if (isset($_COOKIE[$name])) {
+            _stattic_set_cookie($name, '', 0);
+        }
+        return;
+    }
+    $ttl = max(1, min(600, $watch['exp'] - _stattic_access_session_now()));
+    $encoded = _stattic_signed_cookie_encode(
+        $serving,
+        $host,
+        'sfrw1_',
+        'request-watch',
+        2400,
+        [
+            'wsUrl' => $watch['wsUrl'],
+            'topic' => $watch['topic'],
+            'token' => $watch['token'],
+            'exp' => $watch['exp'],
+            'scope' => $scope,
+        ]
+    );
+    if ($encoded !== null) {
+        _stattic_set_cookie($name, $encoded, $ttl);
+    }
+}
+
+function _stattic_access_request_watch_read(
+    array $serving,
+    string $host,
+    string $currentScope
+): ?array {
+    $name = _stattic_access_request_watch_cookie_name();
+    $raw = is_string($_COOKIE[$name] ?? null) ? trim((string) $_COOKIE[$name]) : '';
+    if ($raw === '') {
+        return null;
+    }
+    $decoded = _stattic_signed_cookie_decode(
+        $serving,
+        $host,
+        'sfrw1_',
+        'request-watch',
+        2400,
+        $raw
+    );
+    if ($decoded === null) {
+        return null;
+    }
+    $scope = is_string($decoded['scope'] ?? null) ? _stattic_scope_path($decoded['scope']) : null;
+    if ($scope === null || !_stattic_scope_contains($scope, $currentScope)) {
+        return null;
+    }
+    $watch = _stattic_access_request_watch_normalize($decoded);
+    if ($watch === null) {
+        return null;
+    }
+    return [
+        'wsUrl' => $watch['wsUrl'],
+        'topic' => $watch['topic'],
+        'token' => $watch['token'],
+    ];
+}
+
 function _stattic_access_remember_returning_account(): void
 {
     // It says something about who is here, so the response that writes it is
@@ -3925,10 +4048,32 @@ function _stattic_access_lanes_fragment(
     string $status,
     ?string $emailContinuation,
     ?string $requestedScope,
-    ?string $accountEmail = null
+    ?string $accountEmail = null,
+    ?array $requestWatch = null
 ): string
 {
-    $html = '<div class="sf-access-lanes">';
+    $watchAttr = '';
+    if ($status === 'request-sent' && is_array($requestWatch)) {
+        $approveHref = is_string($lanes['account'])
+            ? _stattic_access_url_with_params(STATTIC_SHARE_OAUTH_START_PATH, [
+                'return' => $returnPath,
+            ])
+            : $returnPath;
+        $watchJson = json_encode(
+            [
+                'wsUrl' => $requestWatch['wsUrl'],
+                'topic' => $requestWatch['topic'],
+                'token' => $requestWatch['token'],
+                'approveHref' => $approveHref,
+                'cleanHref' => $returnPath,
+            ],
+            JSON_UNESCAPED_SLASHES
+        );
+        if (is_string($watchJson)) {
+            $watchAttr = ' data-sf-access-watch="' . _stattic_html_escape($watchJson) . '"';
+        }
+    }
+    $html = '<div class="sf-access-lanes"' . $watchAttr . '>';
     $buttons = '';
     $secondary = '';
     $dashboardLink = '';
@@ -4036,8 +4181,16 @@ function _stattic_access_lanes_fragment(
                 $html .= _stattic_access_request_form($returnPath, 'Request again', false, $accountEmail);
             }
         } else {
+            $hasOtherLane = $buttons !== ''
+                || $lanes['password']
+                || (
+                    $emailContinuation !== null
+                    && $lanes['exchange'] !== null
+                    && is_string($lanes['exchange']['emailUrl'])
+                );
+            $openForm = $status === 'no-grant' || !$hasOtherLane;
             // The open form has no summary to set it apart from a lane above it.
-            if ($status === 'no-grant' && ($buttons !== '' || $lanes['password'])) {
+            if ($openForm && $hasOtherLane) {
                 $html .= '<div class="sf-access-or" aria-hidden="true">or</div>';
             }
             if ($marked && $status === 'no-grant') {
@@ -4047,7 +4200,7 @@ function _stattic_access_lanes_fragment(
             $html .= _stattic_access_request_form(
                 $returnPath,
                 'Request access',
-                $status === 'no-grant',
+                $openForm,
                 $accountEmail
             );
         }
@@ -4191,6 +4344,13 @@ function _stattic_render_access_gate(array $serving, string $requestHost, array 
     }
     $descriptor = $lanes['descriptor'];
     $statusFragment = _stattic_access_status_fragment($status);
+    $returnPathOnly = parse_url($returnPath, PHP_URL_PATH);
+    $watchScope = _stattic_scope_path(
+        is_string($returnPathOnly) && $returnPathOnly !== '' ? $returnPathOnly : '/'
+    ) ?? '/';
+    $requestWatch = $status === 'request-sent'
+        ? _stattic_access_request_watch_read($serving, $host, $watchScope)
+        : null;
     $lanesFragment = _stattic_access_lanes_fragment(
         $lanes,
         $host,
@@ -4198,7 +4358,8 @@ function _stattic_render_access_gate(array $serving, string $requestHost, array 
         $status,
         $emailContinuation,
         _stattic_access_identity_requested_path($identity),
-        _stattic_access_identity_account_email($identity)
+        _stattic_access_identity_account_email($identity),
+        $requestWatch
     );
     $title = is_string($descriptor['displayName'])
         ? $descriptor['displayName'] . ' is private'
@@ -4461,6 +4622,46 @@ function _stattic_access_handle_client_script(): void
         . 'var trimmed=password.value.trim();password.focus();password.select();'
         . 'document.execCommand("insertText",false,trimmed);updateTrim();'
         . '});}'
+        . 'if(window.location&&window.history&&typeof window.history.replaceState==="function"){'
+        . 'try{'
+        . 'var currentUrl=new URL(window.location.href);'
+        . 'if(currentUrl.searchParams.get("sf_access")==="no-grant"){'
+        . 'currentUrl.searchParams.delete("sf_access");'
+        . 'window.history.replaceState(null,"",currentUrl.pathname+currentUrl.search+currentUrl.hash);'
+        . '}'
+        . '}catch(e){}'
+        . '}'
+        . 'var watchEl=document&&typeof document.querySelector==="function"?document.querySelector("[data-sf-access-watch]"):null;'
+        . 'if(watchEl&&"WebSocket"in window){'
+        . 'try{'
+        . 'var w=JSON.parse(watchEl.getAttribute("data-sf-access-watch")||"");'
+        . 'if(w&&typeof w.wsUrl==="string"&&/^wss?:\/\//.test(w.wsUrl)&&typeof w.topic==="string"&&w.topic&&typeof w.token==="string"&&w.token){'
+        . 'var done=false,ref=0,hb=null;'
+        . 'function safeLocalHref(raw){'
+        . 'if(typeof raw!=="string"||raw.charAt(0)!=="/"||raw.charAt(1)==="/")return null;'
+        . 'try{'
+        . 'var u=new URL(raw,window.location.href);'
+        . 'if(u.origin!==window.location.origin||u.pathname.slice(0,2)==="//")return null;'
+        . 'if(hash){var r=u.searchParams.get("return");if(r&&r.indexOf("#")===-1){u.searchParams.set("return",r+hash);}else if(!r&&!u.hash){u.hash=hash;}}'
+        . 'return u.href;'
+        . '}catch(e){return null;}'
+        . '}'
+        . 'var ws=new WebSocket(w.wsUrl+(w.wsUrl.indexOf("?")<0?"?":"&")+"vsn=2.0.0");'
+        . 'ws.onopen=function(){ws.send(JSON.stringify(["1",String(++ref),w.topic,"phx_join",{token:w.token}]));hb=setInterval(function(){if(ws.readyState===1){ws.send(JSON.stringify([null,String(++ref),"phoenix","heartbeat",{}]));}},25000);};'
+        . 'ws.onmessage=function(ev){'
+        . 'if(done)return;'
+        . 'try{'
+        . 'var m=JSON.parse(ev.data);'
+        . 'if(m[2]===w.topic&&m[3]==="notice"&&m[4]&&m[4].kind==="access_request.decided"){'
+        . 'var dest=m[4].status==="approved"?safeLocalHref(w.approveHref):safeLocalHref(w.cleanHref);'
+        . 'if(dest){done=true;clearInterval(hb);try{ws.close();}catch(e){}window.location.replace(dest);}'
+        . '}'
+        . '}catch(e){}'
+        . '};'
+        . 'ws.onclose=function(){clearInterval(hb);};'
+        . '}'
+        . '}catch(e){}'
+        . '}'
         . '})();';
     exit;
 }
@@ -4785,6 +4986,8 @@ function _stattic_access_handle_request_invite(array $serving, string $requestHo
     $requestedScope = _stattic_scope_path(
         is_string($landingPath) && $landingPath !== '' ? $landingPath : '/'
     ) ?? '/';
+    $responseWatch = _stattic_access_request_watch_from_exchange_body($result['body'] ?? null);
+    _stattic_access_request_watch_remember($serving, $requestHost, $requestedScope, $responseWatch);
     _stattic_access_session_remember(
         $serving,
         $requestHost,
@@ -6420,11 +6623,15 @@ function _stattic_access_handle_session(array $serving, string $requestHost): ne
         }
     }
     // The returning-account marker only says "ask the session". Drop it when
-    // nobody is signed in with an account, OR on a public Space where the
-    // signed-in account neither gets the bar nor has Comments enabled (e.g.
-    // Space Users via provider=spacefast or removed team members).
+    // nobody is signed in with an account AND Comments is off (otherwise
+    // collab-sdk's silent renewal needs the marker to run `/access/account?silent=1`),
+    // OR on a public Space where the signed-in account neither gets the bar nor
+    // has Comments enabled (e.g. Space Users via provider=spacefast or removed team members).
     if (!_stattic_access_principal_is_account($principal)) {
-        _stattic_access_forget_returning_account();
+        require_once __DIR__ . '/spacefast-sdk.php';
+        if (!_stattic_comments_enabled_for_surface($serving)) {
+            _stattic_access_forget_returning_account();
+        }
     } elseif (($session['bar'] ?? null) === false) {
         require_once __DIR__ . '/spacefast-sdk.php';
         $publicAtRoot = _stattic_access_anonymous_admits($serving, _stattic_canonicalize_host($requestHost), '/');
@@ -7052,7 +7259,7 @@ function _stattic_access_render_owner_bar_handoff(?array $ownerBar, string $retu
     $actionOriginJson = json_encode($actionOrigin, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_SLASHES);
     $returnPathJson = json_encode($returnPath, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_SLASHES);
     // Submit inside a hidden iframe hosted on the Space's own top-level page so
-    // the frame origin's Partitioned owner cookie lands in the Space-site CHIPS
+    // the frame origin's Partitioned cookie lands in the Space-site CHIPS
     // partition that the Space bar iframe reads.
     $script = '(function(){'
         . 'var f=document.getElementById("sf-owner-bar");'
@@ -7083,7 +7290,7 @@ function _stattic_access_render_owner_bar_handoff(?array $ownerBar, string $retu
         . '<input type="hidden" name="handoff" value="' . _stattic_html_escape($handoff) . '">'
         . '<input type="hidden" name="return" value="' . _stattic_html_escape($returnPath) . '">'
         . '</form>'
-        . '<noscript><p>Continue to your preview.<br><br><a href="' . _stattic_html_escape($returnPath) . '">Continue</a></p></noscript>'
+        . '<noscript><p>Continue to this page.<br><br><a href="' . _stattic_html_escape($returnPath) . '">Continue</a></p></noscript>'
         . '</main><script>' . $script . '</script></body></html>';
     _stattic_response_send(200, $html, 'text/html; charset=utf-8', [
         'Cache-Control' => STATTIC_CACHE_CONTROL_PRIVATE_NO_STORE,

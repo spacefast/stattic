@@ -1,7 +1,7 @@
 {
-  "revision": "7457356d4dff28029031e8eee38b6346a1920f6c",
-  "sourceHash": "e458aacf78d93dc711872f878d499328946aa6e9b562d1897dc00062214876a9",
-  "manifestSha256": "33f80d221ba55087783db666d12086265934f6b6203ea8d7b35047190129cd17",
+  "revision": "0f38c0c7ed618536e34110dca33562162defa242",
+  "sourceHash": "39c9f16d3312eda5b00afdcad65d98c3c6faf760919534a14a23b40b1a50b172",
+  "manifestSha256": "44b1c81e49c66191cf703ff6f6060d0131e20211ecc668203d61a7c50486ba2f",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "8ed454686e483cc8045ba781d69971e1a1175dfc23a6b4dbd956fb39b93760b0"
+      "sha256": "44f52367711bdb3eb9f5ff057274b87240483f61307b9cd951800ec8dbfd1046"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "da44ef504742550928eed422e82441524ee544872d3b408a63a2820dc95434dc"
+      "sha256": "fbc58ede68a57eb0269201b0cf548eebaf98eaeba5a5d03a6e14b82a5237d9e6"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -29977,7 +29977,7 @@
     },
     {
       "path": "runtime/browser-specs/sign-in-flow.test.ts",
-      "sha256": "1f3d1a49d062bb3a3ac1df4b40c0a66d3b0be33c402df97a4e70686c3c580a72"
+      "sha256": "46052c98796e0087338eacaad3538e54edbe8205d702e394ff1318dbef909de0"
     },
     {
       "path": "runtime/browser/sell-checkout-element.js",
@@ -30305,7 +30305,7 @@
     },
     {
       "path": "runtime/engine/runtime/access-rules.php",
-      "sha256": "576a2aa8c1afd8bb3ad9e07ca4bbdcc7315cf5fbf563b82fdabef810d6b4a092"
+      "sha256": "8215c5d9f606f6d3f57a1b105e6e50021e955c036121a86e1b0eccc592ce7288"
     },
     {
       "path": "runtime/engine/runtime/cli-invoke.php",
@@ -30393,7 +30393,7 @@
     },
     {
       "path": "runtime/engine/runtime/space-client/sdk.js",
-      "sha256": "2b91ebac3fe157fcfaa5967c825686bab6ab87f8d722481f6e7668e3d35cbde7"
+      "sha256": "231c665fe3049b6cd219336e140aeea6df85e4d4bccea4d5ac6ffd485b7b0d15"
     },
     {
       "path": "runtime/engine/runtime/space-users.php",
@@ -31345,7 +31345,7 @@
     },
     {
       "path": "runtime/tests/unit.php",
-      "sha256": "d26af859c8cd62c508d0867e47402c994b71cd4aa8812d29774ca8901d408984"
+      "sha256": "68c882f3d84c1966747971cb2323f26cfdf781bdfde6b506d353dd4304e5d4ef"
     },
     {
       "path": "runtime/tests/uploads.test.ts",

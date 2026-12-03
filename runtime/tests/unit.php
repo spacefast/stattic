@@ -6667,6 +6667,161 @@ check(
     'access url params append to existing query before fragment'
 );
 
+// --- Live 403 access gate: sole-lane open request form and signed request-watch cookie ---
+
+$soleRequestLanes = [
+    'account' => null,
+    'password' => false,
+    'request' => true,
+    'exchange' => null,
+    'serving' => [],
+];
+$soleRequestHtml = _stattic_access_lanes_fragment(
+    $soleRequestLanes,
+    'private.space.fast',
+    '/docs/',
+    '',
+    null,
+    null,
+    null
+);
+check(
+    str_contains($soleRequestHtml, '<div class="sf-access-request"><form')
+        && !str_contains($soleRequestHtml, '<details')
+        && !str_contains($soleRequestHtml, 'sf-access-or'),
+    'sole request-access lane renders open without details wrapper or divider'
+);
+
+$multiLanes = [
+    'account' => 'https://api.spacefast.test/oauth/authorize',
+    'password' => false,
+    'request' => true,
+    'exchange' => null,
+    'serving' => [],
+];
+$multiLanesHtml = _stattic_access_lanes_fragment(
+    $multiLanes,
+    'private.space.fast',
+    '/docs/',
+    '',
+    null,
+    null,
+    null
+);
+check(
+    str_contains($multiLanesHtml, '<details class="sf-access-request">'),
+    'multi-lane access gate keeps request-access form collapsed inside details'
+);
+
+$watchServing = [
+    'space_id' => 'spc_req_watch_unit',
+    'authorization' => [
+        ...(is_array($unclaimedProjection) ? $unclaimedProjection : []),
+        'sessionKey' => bin2hex(random_bytes(32)),
+    ],
+];
+$watchExpiryIso = gmdate('Y-m-d\TH:i:s\Z', time() + 300);
+$rawExchangeWatch = _stattic_access_request_watch_from_exchange_body([
+    'data' => [
+        'status' => 'sent',
+        'watch' => [
+            'wsUrl' => 'wss://cast.spacefast.test/_ws/socket',
+            'topic' => 'room:res_1:access-request~2arq_1',
+            'token' => 'jwt_token_1',
+            'expiresAt' => $watchExpiryIso,
+        ],
+    ],
+]);
+check(
+    is_array($rawExchangeWatch) && ($rawExchangeWatch['token'] ?? null) === 'jwt_token_1',
+    'request watch extracts directly from already-decoded exchange response arrays'
+);
+$normalizedWatch = _stattic_access_request_watch_normalize($rawExchangeWatch);
+check(
+    is_array($normalizedWatch)
+        && $normalizedWatch['wsUrl'] === 'wss://cast.spacefast.test/_ws/socket'
+        && $normalizedWatch['topic'] === 'room:res_1:access-request~2arq_1'
+        && $normalizedWatch['token'] === 'jwt_token_1',
+    'request watch normalization accepts valid wss Cast watch payload'
+);
+check(
+    _stattic_access_request_watch_normalize([
+        'wsUrl' => 'https://evil.example/ws',
+        'topic' => 'room:res_1:access-request~2arq_1',
+        'token' => 'jwt_token_1',
+        'expiresAt' => $watchExpiryIso,
+    ]) === null,
+    'request watch normalization rejects non-websocket URLs'
+);
+check(
+    _stattic_access_request_watch_normalize([
+        'wsUrl' => 'wss://cast.spacefast.test/_ws/socket',
+        'topic' => 'room:res_1:access-request~2arq_1',
+        'token' => 'jwt_token_1',
+        'expiresAt' => gmdate('Y-m-d\TH:i:s\Z', time() - 10),
+    ]) === null,
+    'request watch normalization rejects expired watch tokens'
+);
+
+$watchCookieName = _stattic_access_request_watch_cookie_name();
+$savedWatchCookie = $_COOKIE[$watchCookieName] ?? null;
+$encodedWatch = _stattic_signed_cookie_encode(
+    $watchServing,
+    'private.space.fast',
+    'sfrw1_',
+    'request-watch',
+    2400,
+    [
+        'wsUrl' => 'wss://cast.spacefast.test/_ws/socket',
+        'topic' => 'room:res_1:access-request~2arq_1',
+        'token' => 'jwt_token_1',
+        'exp' => time() + 300,
+        'scope' => '/docs',
+    ]
+);
+check(is_string($encodedWatch) && str_starts_with($encodedWatch, 'sfrw1_'), 'request watch cookie encodes with HMAC');
+$_COOKIE[$watchCookieName] = (string) $encodedWatch;
+$readWatch = _stattic_access_request_watch_read($watchServing, 'private.space.fast', '/docs/guide');
+check(
+    is_array($readWatch) && $readWatch['topic'] === 'room:res_1:access-request~2arq_1',
+    'request watch cookie verifies on matching host and covered scope'
+);
+check(
+    _stattic_access_request_watch_read($watchServing, 'private.space.fast', '/admin') === null,
+    'request watch cookie rejects uncovered scopes'
+);
+check(
+    _stattic_access_request_watch_read($watchServing, 'other.space.fast', '/docs/guide') === null,
+    'request watch cookie rejects mismatched hostnames'
+);
+$_COOKIE[$watchCookieName] = substr((string) $encodedWatch, 0, -1) . (str_ends_with((string) $encodedWatch, 'a') ? 'b' : 'a');
+check(
+    _stattic_access_request_watch_read($watchServing, 'private.space.fast', '/docs/guide') === null,
+    'request watch cookie rejects tampered signatures'
+);
+if ($savedWatchCookie === null) {
+    unset($_COOKIE[$watchCookieName]);
+} else {
+    $_COOKIE[$watchCookieName] = $savedWatchCookie;
+}
+
+$watchLanesHtml = _stattic_access_lanes_fragment(
+    $multiLanes,
+    'private.space.fast',
+    '/docs/',
+    'request-sent',
+    null,
+    '/docs',
+    null,
+    $readWatch
+);
+check(
+    str_contains($watchLanesHtml, 'data-sf-access-watch=')
+        && str_contains($watchLanesHtml, 'wss://cast.spacefast.test/_ws/socket')
+        && str_contains($watchLanesHtml, '/__spacefast/sign-in?return=%2Fdocs%2F'),
+    'request-sent lanes emit signed watch metadata with sign-in approveHref'
+);
+
 if ($failures !== []) {
     fwrite(STDERR, "unit.php FAILED:\n");
     foreach ($failures as $failure) {

@@ -270,19 +270,36 @@ async function continueOnDoor(page: Page, button: RegExp) {
   expect((await door).status()).toBe(303);
 }
 
-/** Opens the Share panel so the bar frame acquires its own OAuth token. */
+/** Opens the Share panel and ensures the bar frame holds its `sfb_` session token. */
 async function ensureBarToken(page: Page, spaceId: string) {
   const frame = await barFrame(page);
   const openPages = page.context().pages().length;
-  const [exchange] = await Promise.all([
-    page.waitForResponse(
+  const existing = await frame.evaluate(
+    (id) => sessionStorage.getItem(`spacefast:bar:session:${id}`),
+    spaceId,
+  );
+  if (existing !== null) {
+    await frame.getByRole("button", { name: /^(?:.*— )?Share(?: & access)?$/ }).click();
+    await expectUi.poll(() => page.context().pages().length).toBe(openPages);
+    return;
+  }
+  const tokenWait = page
+    .waitForResponse(
       (response) =>
-        response.url() === `${fixture.apiOrigin}/v1/auth/oauth2/token` &&
-        response.request().method() === "POST",
-    ),
-    frame.getByRole("button", { name: /^(?:.*— )?Share(?: & access)?$/ }).click(),
-  ]);
-  expect(exchange.status()).toBe(200);
+        response.request().method() === "POST" &&
+        (response.url() === `${fixture.apiOrigin}/v1/auth/oauth2/token` ||
+          (response.url().endsWith(`/bar/${spaceId}/token`) && response.status() === 200)),
+    )
+    .catch(() => null);
+  await frame.getByRole("button", { name: /^(?:.*— )?Share(?: & access)?$/ }).click();
+  const alreadyRestored = await frame.evaluate(
+    (id) => sessionStorage.getItem(`spacefast:bar:session:${id}`) !== null,
+    spaceId,
+  );
+  if (!alreadyRestored) {
+    const exchange = await tokenWait;
+    expect(exchange?.status()).toBe(200);
+  }
   await expectUi.poll(() => page.context().pages().length).toBe(openPages);
   await expectUi
     .poll(() =>
@@ -304,8 +321,9 @@ async function openAccountMenu(page: Page) {
     const [exchange] = await Promise.all([
       page.waitForResponse(
         (response) =>
-          response.url() === `${fixture.apiOrigin}/v1/auth/oauth2/token` &&
-          response.request().method() === "POST",
+          response.request().method() === "POST" &&
+          (response.url() === `${fixture.apiOrigin}/v1/auth/oauth2/token` ||
+            (/\/bar\/[^/]+\/token$/.test(response.url()) && response.status() === 200)),
       ),
       showAccount.click(),
     ]);

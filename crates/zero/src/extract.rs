@@ -2450,16 +2450,42 @@ fn sync_config(pattern: &str, span: Span) -> Result<Json> {
     } else {
         return Err(Diag::new(span, "sync must end in /*.md or /*.json").help("use content/posts/*.md"));
     };
+    let dir = sync_dir(dir).map_err(|refusal| match refusal {
+        SyncDirRefusal::Outside => Diag::new(span, "sync directory must stay inside the project")
+            .help("use a project-relative directory without .. or wildcards"),
+        SyncDirRefusal::Hidden => Diag::new(span, "sync directory can't be hidden or node_modules")
+            .help("tools read their own settings from dot-directories; use content/posts/*.md"),
+    })?;
+    Ok(serde_json::json!({"dir": dir, "format": format}))
+}
+
+/// Why a sync directory is refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SyncDirRefusal {
+    /// Absolute, `..`, an empty segment, a backslash, drive colon or wildcard.
+    Outside,
+    /// A dot-directory (`.vscode`, `.claude`, `.zero`, …) or `node_modules`: editors, agents and
+    /// package managers read their own configuration there.
+    Hidden,
+}
+
+/// A sync directory as `zero build` accepts it, normalized: project-relative, with no `..` or empty
+/// segment, backslash, drive colon or wildcard, and no hidden or `node_modules` segment. `.` segments
+/// are dropped; `.` alone is the project itself. `zero sync` applies the same rule to the directory a
+/// site's `/_schema` names, since that answer decides where files are written on this machine.
+pub fn sync_dir(dir: &str) -> std::result::Result<String, SyncDirRefusal> {
     if dir.is_empty()
         || dir.starts_with('/')
         || dir.contains(['\\', ':', '*'])
         || dir.split('/').any(|p| p == ".." || p.is_empty())
     {
-        return Err(Diag::new(span, "sync directory must stay inside the project")
-            .help("use a project-relative directory without .. or wildcards"));
+        return Err(SyncDirRefusal::Outside);
     }
-    let normalized = dir.split('/').filter(|p| *p != ".").collect::<Vec<_>>().join("/");
-    Ok(serde_json::json!({"dir": if normalized.is_empty() { "." } else { &normalized }, "format": format}))
+    let parts: Vec<_> = dir.split('/').filter(|p| *p != ".").collect();
+    if parts.iter().any(|p| p.starts_with('.') || *p == "node_modules") {
+        return Err(SyncDirRefusal::Hidden);
+    }
+    Ok(if parts.is_empty() { ".".into() } else { parts.join("/") })
 }
 
 fn has_localized(c: &Column) -> bool {

@@ -365,8 +365,11 @@ return static function (array $loader): void {
                 );
             }
             $restAccessPath = _stattic_content_rest_access_path($path, $restSelectors);
-            $deploymentPath = $path === '/' ? $restAccessPath : $path;
             $isRestRequest = _stattic_content_rest_request_path($path, $restSelectors);
+            // A REST path is claimed in the spelling WordPress routes, never
+            // its raw percent-encoded or `/index.php` form.
+            $deploymentPath = $path === '/' || ($isRestRequest && empty($restSelectors['rest_route']))
+                ? $restAccessPath : $path;
             $wordpressRest = $releaseRoot . '/engine/shared/wordpress-rest.php';
             if (is_file($wordpressRest)) require_once $wordpressRest;
             $hasRestBoundary = function_exists('_stattic_wordpress_rest_origin_allowed');
@@ -493,20 +496,21 @@ return static function (array $loader): void {
                     && !in_array(strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')), ['GET', 'HEAD', 'OPTIONS'], true)
                     && function_exists('_stattic_access_same_origin_post')
                     && !_stattic_access_same_origin_post($host);
+                // A SpacePress version is SpacePress before its Space's first
+                // promote too, while the route still names the previous runtime.
+                $servesSpacepress = _stattic_content_target_is_spacepress($privateRoot, $accessTarget);
                 $principal = (!$restCookieAllowed && !$platformCredentialPresented) || $nativeUnsafeForeign
                     ? null : _stattic_access_wordpress_principal(
                         $accessTarget['serving'],
                         $host,
-                        $restAccessPath
+                        $restAccessPath,
+                        $servesSpacepress
                     );
                 if ($principal !== null) {
                     $GLOBALS['SPACEFAST_CONTENT_PRINCIPAL'] = $principal;
                     $GLOBALS['SPACEFAST_CONTENT_WORDPRESS_ROLE'] = $principal['wordpress_role'];
                 }
-                // A SpacePress version is SpacePress before its Space's first
-                // promote too, while the route still names the previous runtime.
-                if (in_array($accessTarget['serving']['zero_generation'] ?? null, ['v2', 'tp_v1', 'spacepress'], true)
-                    || _stattic_content_target_is_spacepress($privateRoot, $accessTarget)) {
+                if ($servesSpacepress) {
                     // The Space role the session holds, for the Spacefast
                     // SpacePress plugin to lend on this request; the same
                     // resolver the page lane runs (shared/spacepress.php).

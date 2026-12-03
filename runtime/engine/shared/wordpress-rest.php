@@ -41,9 +41,10 @@ function _stattic_wordpress_rest_cookie_allowed(string $host): bool
 /** WordPress also resolves users on ordinary pages and during CLI/cron bootstrap. */
 function _stattic_wordpress_cookie_allowed(): bool
 {
+    require_once __DIR__ . '/content-admin.php';
     $path = parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
-    $rest = (defined('REST_REQUEST') && REST_REQUEST) || !empty($_GET['rest_route'])
-        || (is_string($path) && preg_match('~^/wp-json(?:/|$)~', $path) === 1);
+    $rest = (defined('REST_REQUEST') && REST_REQUEST)
+        || _stattic_content_rest_request_path(is_string($path) ? $path : '/', $_GET);
     return !$rest || _stattic_wordpress_rest_cookie_allowed((string) ($_SERVER['HTTP_HOST'] ?? ''));
 }
 

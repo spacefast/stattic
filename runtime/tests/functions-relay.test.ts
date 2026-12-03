@@ -457,6 +457,52 @@ test("a read-only grant cannot write, and the write does not land", async () => 
   expect(mysql.exec("SELECT body FROM notes;")).not.toContain("should-not-land");
 });
 
+test("a preview version with no D1 database cannot reach the live database through the raw lane", async () => {
+  // Live D1 tables and WordPress share the box's MySQL with the raw lane. A
+  // preview's `env.DB` frame names no D1 binding, and its version declares
+  // none, so only the preview decision keeps it off live rows.
+  mysql.exec(
+    "CREATE TABLE sf_d1_fx_live_probe (slug VARCHAR(64) PRIMARY KEY); INSERT INTO sf_d1_fx_live_probe VALUES ('live-row');" +
+      "CREATE TABLE wp_options (option_name VARCHAR(64) PRIMARY KEY, option_value TEXT); INSERT INTO wp_options VALUES ('siteurl', 'https://live.test');",
+  );
+  await deploy(rt, {
+    spaceId: SPACE_ID,
+    versionId: "ver_fx_raw_preview",
+    metadata: { mode: "website", title: "Raw lane preview" },
+    files: { "index.html": "preview" },
+    functions: functionsFinalize("functions.test"),
+  });
+  const preview = relayToken({ version_id: "ver_fx_raw_preview" });
+  const refusal = z.object({ code: z.literal("relay_forbidden") });
+  for (const sql of [
+    "SELECT slug FROM sf_d1_fx_live_probe",
+    "SELECT option_value FROM wp_options",
+    "DROP TABLE sf_d1_fx_live_probe",
+    "DELETE FROM wp_options",
+  ]) {
+    const response = await relay(
+      { mode: sql.startsWith("SELECT") ? "query" : "execute", sql },
+      preview,
+    );
+    expect(response.status).toBe(403);
+    refusal.parse(await response.json());
+  }
+  expect(mysql.exec("SELECT slug FROM sf_d1_fx_live_probe;")).toContain("live-row");
+  expect(mysql.exec("SELECT option_value FROM wp_options;")).toContain("https://live.test");
+
+  // The live version still reaches the same tables.
+  const live = await relay(
+    { mode: "query", sql: "SELECT slug FROM sf_d1_fx_live_probe" },
+    relayToken(),
+  );
+  expect(live.status).toBe(200);
+  expect(
+    z
+      .object({ ok: z.literal(true), rows: z.array(z.object({ slug: z.string() })) })
+      .parse(await live.json()).rows,
+  ).toEqual([{ slug: "live-row" }]);
+});
+
 test("a burst of relay operations does not open a connection per operation", async () => {
   // The relay is the one lane where a handler's Kth query used to cost a whole
   // process and a fresh handshake, so what a burst costs the database is a
@@ -1034,6 +1080,96 @@ test("a reachable edge receives the dispatch: the origin forwards to exactly the
   } finally {
     edgeRt.stop();
     await new Promise<void>((resolve) => edge.close(() => resolve()));
+  }
+});
+
+test("a path-scoped Grant decides the exact path the Worker routes on", async () => {
+  // The Grants match the request path after one validated decode. The Worker
+  // decodes the dispatched URL again, so that URL must decode back to the same
+  // path: a residual `%2e%2e` never reaches the Worker as `..`, and any other
+  // residual escape arrives escaped.
+  const { certificate, key } = selfSignedCertificate(rt.root, "fx-grant-path");
+  const received: string[] = [];
+  const edge = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    tls: { cert: Bun.file(certificate), key: Bun.file(key) },
+    fetch(request) {
+      const pathname = new URL(request.url).pathname;
+      received.push(pathname);
+      return new Response(`worker saw ${pathname}`, { headers: { "content-type": "text/plain" } });
+    },
+  });
+  const grantRt = await startRuntime({
+    env: { SPACEFAST_FUNCTIONS_DISPATCH_TOKEN: "fx-grant-path-secret" },
+    phpIni: { "curl.cainfo": certificate },
+  });
+  try {
+    const host = "fx-grant-path.test";
+    const config = publicAccessConfig({ mode: "website", site_title: "grant path" });
+    const authorization = z
+      .object({ grants: z.array(z.record(z.string(), z.unknown())) })
+      .passthrough()
+      .parse(config.authorization);
+    await deploy(grantRt, {
+      spaceId: "spc_fx_grant_path",
+      versionId: "ver_fx_grant_path_1",
+      metadata: { mode: "website", title: "grant path" },
+      files: { "index.html": "<h1>static shell</h1>\n" },
+      functions: functionsFinalize(`127.0.0.1:${edge.port}`),
+      activate: {
+        route_name: "production",
+        config: {
+          ...config,
+          authorization: {
+            ...authorization,
+            grants: authorization.grants.map((grant) => ({
+              ...grant,
+              resources: { include: ["/public/**"], exclude: [] },
+            })),
+          },
+        },
+        production_hostnames: [host],
+        noindex_production_hostnames: [],
+        version_hostnames: [],
+      },
+    });
+
+    const admitted = await get(grantRt, host, "/public/ok");
+    expect(admitted.status).toBe(200);
+    expect(await admitted.text()).toBe("worker saw /public/ok");
+
+    const outside = await get(grantRt, host, "/admin/data");
+    expect(outside.status).not.toBe(200);
+    expect(received).toEqual(["/public/ok"]);
+
+    for (const escape of [
+      "/public/%252e%252e/admin/data",
+      "/public/%252E%252E/admin/data",
+      "/public/.%252e/admin/data",
+      "/public/%25252e%25252e/admin/data",
+    ]) {
+      const refused = await get(grantRt, host, escape);
+      expect(refused.status, escape).toBe(403);
+      expect(refused.headers.get("cache-control"), escape).toContain("no-store");
+    }
+    expect(received).toEqual(["/public/ok"]);
+
+    // Every other residual escape stays data: the Worker decodes once and
+    // reads exactly the path the Grant matched.
+    for (const [requested, dispatched] of [
+      ["/public/%2561dmin", "/public/%2561dmin"],
+      ["/public/caf%C3%A9", "/public/caf%C3%A9"],
+      ["/public/a%20b", "/public/a%20b"],
+      ["/public/@user:1", "/public/@user:1"],
+    ] as const) {
+      const response = await get(grantRt, host, requested);
+      expect(response.status, requested).toBe(200);
+      expect(received.at(-1), requested).toBe(dispatched);
+    }
+  } finally {
+    grantRt.stop();
+    await edge.stop(true);
   }
 });
 

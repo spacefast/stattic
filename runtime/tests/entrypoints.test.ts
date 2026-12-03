@@ -810,7 +810,7 @@ function _stattic_content_admin_platform_hold(string $root, string $host, ?array
 function _stattic_content_admin_cookie_name(): string { return 'sf_admin'; }
 function _stattic_content_admin_verify_session(string $root, string $token, string $host): ?array { return null; }
 function _stattic_content_admin_enter_wordpress(string $root, string $spaceId, ?string $frame, array $access): void {}
-function _stattic_access_wordpress_principal(array $serving, string $host, string $path): ?array { return null; }
+function _stattic_access_wordpress_principal(array $serving, string $host, string $path, bool $spacepressApp): ?array { return null; }
 `,
     );
     writeFileSync(path.join(root, "wp-load.php"), "<?php\n");

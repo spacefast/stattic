@@ -117,32 +117,39 @@ function _stattic_zero_auth_context(array $serving, string $requestHost): array
 {
     if (($serving['users']['enabled'] ?? false) === true) {
         require_once __DIR__ . '/space-users.php';
+        // A signed-out visitor is still this browser's own guest, exactly as
+        // on a Space without Users.
         return (function_exists('spacefast_space_users_auth') ? spacefast_space_users_auth() : _stattic_space_users_request_auth($serving, $requestHost))
-            ?? _stattic_zero_guest_auth_context();
+            ?? _stattic_zero_visitor_guest_auth_context($serving, $requestHost, _stattic_verify_cookie_identity($serving, $requestHost));
     }
     $verified = _stattic_verify_cookie_identity($serving, $requestHost);
-    $principal = _stattic_access_identity_principal($verified);
-    if (_stattic_access_principal_is_identified($principal)) {
-        return _stattic_zero_identity_from_principal($verified);
-    }
-
-    // The document response already minted this for a Zero page's first render
-    // (_stattic_zero_prime_anonymous_document_session), so the ordinary path here
-    // just reads the cookie back. Minting stays as the fallback for a request
-    // that reached an endpoint without one — an edge-cached document, a direct
-    // API call, a client that never loaded a page.
-    $record = _stattic_access_identity_record($verified) ?? [];
-    $anonymousId = _stattic_collab_anonymous_id($record)
-        ?? _stattic_anonymous_session_ensure_anonymous_id($serving, $requestHost);
-    return _stattic_zero_guest_auth_context($anonymousId);
+    return _stattic_zero_identity_from_principal($verified)
+        ?? _stattic_zero_visitor_guest_auth_context($serving, $requestHost, $verified);
 }
 
-function _stattic_zero_guest_auth_context(?string $anonymousId = null): array
+// The document response already minted this for a Zero page's first render
+// (_stattic_zero_prime_anonymous_document_session), so the ordinary path here
+// just reads the cookie back. Minting stays as the fallback for a request that
+// reached an endpoint without one — an edge-cached document, a direct API call,
+// a client that never loaded a page. When nothing can be remembered (a recorded
+// session without a pseudonym, which is never written over), the guest is a
+// pseudonym for this one request: guests never share an identity, so one
+// visitor's guest-owned rows are never another's.
+function _stattic_zero_visitor_guest_auth_context(array $serving, string $requestHost, ?array $verified): array
 {
-    $guestName = $anonymousId ?? 'local';
+    $record = _stattic_access_identity_record($verified) ?? [];
+    return _stattic_zero_guest_auth_context(
+        _stattic_collab_anonymous_id($record)
+            ?? _stattic_anonymous_session_ensure_anonymous_id($serving, $requestHost)
+            ?? _stattic_collab_mint_anonymous_id()
+    );
+}
+
+function _stattic_zero_guest_auth_context(string $anonymousId): array
+{
     return [
         'user' => null,
-        'userId' => 'guest:' . $guestName,
+        'userId' => 'guest:' . $anonymousId,
         'displayName' => 'Guest',
         'provider' => 'guest',
         'isGuest' => true,
@@ -151,11 +158,12 @@ function _stattic_zero_guest_auth_context(?string $anonymousId = null): array
     ];
 }
 
-function _stattic_zero_identity_from_principal(?array $verified): array
+// Null when the session names nobody; a guest identity needs its own pseudonym.
+function _stattic_zero_identity_from_principal(?array $verified): ?array
 {
     $principal = _stattic_access_identity_principal($verified);
     if (!_stattic_access_principal_is_identified($principal)) {
-        return _stattic_zero_guest_auth_context();
+        return null;
     }
 
     $profile = _stattic_access_public_profile($verified['profile'] ?? null) ?? [];

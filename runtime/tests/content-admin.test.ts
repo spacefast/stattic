@@ -405,6 +405,10 @@ test("the REST access path canonicalizes the query spelling onto /wp-json", asyn
     ["/feed/", { rest_route: "" }],
     ["/zero-admin", { rest_route: "/wp/v2/posts" }],
     ["/zero-admin/users", { rest_route: "/wp/v2/posts" }],
+    ["/wp%2Djson/wp/v2/users", {}],
+    ["/index.php/wp-json/wp/v2/users/", {}],
+    // The dashboard runs for any /zero-admin path, so its checks see that path.
+    ["/zero-admin/..%2Fwp-json/wp/v2/users", {}],
   ] as const;
 
   const script = String.raw`
@@ -441,6 +445,9 @@ echo json_encode(array_map(
     ["/feed/", false],
     ["/zero-admin", true],
     ["/zero-admin/users", true],
+    ["/wp-json/wp/v2/users", true],
+    ["/wp-json/wp/v2/users/", true],
+    ["/zero-admin/..%2Fwp-json/wp/v2/users", false],
   ]);
 });
 

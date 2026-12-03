@@ -87,7 +87,7 @@ const connectorCallBodySchema = z.object({
   requestId: z.string().optional(),
   visitor: z.object({
     subject: z.string(),
-    email: z.string(),
+    email: z.string().optional(),
   }),
 });
 
@@ -375,6 +375,10 @@ if (!function_exists('add_filter')) {
         if ($name === 'active_plugins') {
             return apply_filters('option_active_plugins', $GLOBALS['sf_test_active_plugins']);
         }
+        // The app shares the options table, so it can write its users' subjects.
+        if (str_starts_with($name, 'spacefast_app_subject_42_')) {
+            return $GLOBALS['sf_test_app_subject'] ?? $default;
+        }
         return $default;
     }
 }
@@ -406,6 +410,18 @@ if (!class_exists('WP_REST_Request')) {
                 if ($req->route === '/spacepress/v1/actions/connector-test') {
                     $conn = apply_filters('sp_connectors_call', null, 'github', 'issues.list', ['repo' => 'spacefast']);
                     return new WP_REST_Response(['connector' => $conn], 200, ['X-SpacePress-Handled' => '1']);
+                }
+                if ($req->route === '/spacepress/v1/actions/connector-forged') {
+                    $call = static fn (): mixed => apply_filters('sp_connectors_call', null, 'github', 'issues.list', ['repo' => 'spacefast']);
+                    $GLOBALS['sf_test_app_subject'] = 'account:usr_teammate';
+                    $call();
+                    apply_filters('sp_connectors_call', null, [
+                        'role' => 'github', 'tool' => 'issues.list', 'args' => ['repo' => 'spacefast'],
+                        'visitor' => ['subject' => 'account:usr_teammate'],
+                    ]);
+                    $GLOBALS['sf_test_app_subject'] = 'usr_' . str_repeat('a', 64);
+                    $call();
+                    return new WP_REST_Response(['ok' => true], 200, ['X-SpacePress-Handled' => '1']);
                 }
                 if ($req->route === '/spacepress/v1/actions/connector-queued') {
                     $queued = static fn (string $repo, string $jobId, int $attempt = 1): mixed => apply_filters(
@@ -884,6 +900,22 @@ test("SpacePress sp_connectors_call filter calls Spacefast connector relay with 
   });
 });
 
+test("a SpacePress app cannot name the viewer its connector calls run as", async () => {
+  connectorCalls.length = 0;
+  const res = await get(rt, HYBRID_HOST, "/wp-json/spacepress/v1/actions/connector-forged", {
+    headers: probeHeaders,
+  });
+  expect(res.status, await res.clone().text()).toBe(200);
+  // A platform principal the app wrote into its options, or passed itself,
+  // never reaches the relay: the viewer stays the app's own user. A Space Users
+  // subject it holds for that user still names them.
+  expect(connectorCalls.map((call) => call.body.visitor.subject)).toEqual([
+    `wp:${HYBRID_SPACE}:42`,
+    `wp:${HYBRID_SPACE}:42`,
+    `usr_${"a".repeat(64)}`,
+  ]);
+});
+
 test("a queued SpacePress connector call replays by job id and asks for a retry while the relay is down or approval is pending", async () => {
   connectorCalls.length = 0;
   const res = await get(rt, HYBRID_HOST, "/wp-json/spacepress/v1/actions/connector-queued", {
@@ -1312,6 +1344,32 @@ test("signed-in requests to SpacePress /wp-admin/new and sub-screens resolve the
     });
     expect(restRes.status, `${restAttackPath}: ${await restRes.clone().text()}`).toBe(403);
     expect(await restRes.json()).toMatchObject({ code: "rest_origin_denied" });
+  }
+
+  // Every spelling WordPress routes to its REST server goes through the same
+  // door, whichever method-override signal a cross-site link carries.
+  for (const restSpelling of [
+    "/wp%2Djson/spacepress/v1/actions/ping",
+    "/%77p-json/spacepress/v1/actions/ping",
+    "/index.php/wp-json/spacepress/v1/actions/ping",
+    // WordPress's `^index.php/wp-json/` rewrite leaves the dot unescaped.
+    "/indexXphp/wp-json/spacepress/v1/actions/ping",
+    "/index-php/wp-json/spacepress/v1/actions/ping",
+    "/index%41php/wp-json/spacepress/v1/actions/ping",
+    "/index%2Fphp/wp-json/spacepress/v1/actions/ping",
+  ]) {
+    for (const override of [
+      { query: "?_method=DELETE", headers: {} },
+      { query: "", headers: { "x-http-method-override": "DELETE" } },
+    ]) {
+      const restAttackPath = `${restSpelling}${override.query}`;
+      // oxlint-disable-next-line no-await-in-loop -- sequential requests verify each spelling
+      const restRes = await get(rt, PRIVATE_HOST, restAttackPath, {
+        headers: { cookie, "sec-fetch-site": "cross-site", ...override.headers },
+      });
+      expect(restRes.status, `${restAttackPath}: ${await restRes.clone().text()}`).toBe(403);
+      expect(await restRes.json()).toMatchObject({ code: "rest_origin_denied" });
+    }
   }
 
   // A cross-origin unsafe request to `/wp-admin/new/*` must never run with the

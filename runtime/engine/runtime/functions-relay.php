@@ -243,14 +243,26 @@ function _stattic_functions_relay_serve(string $privateRoot, string $spaceId, st
         $functions = _stattic_functions_config_read($versionRoot);
         $databases = $functions['kind'] === 'present' ? ($functions['value']['artifact']['d1'] ?? []) : [];
         $frame = json_decode($body, true);
-        if ($databases !== [] || (is_array($frame) && array_key_exists('d1', $frame))) {
+        $d1Frame = $databases !== [] || (is_array($frame) && array_key_exists('d1', $frame));
+        // Preview or live is decided for every frame before dispatch. The raw
+        // lane reaches the box's whole database (live D1 tables, their ledgers,
+        // WordPress), so only the live version may use it; a preview Worker's
+        // `env.DB` reaches its own D1 tables or nothing. An unreadable pointer
+        // is no evidence either way, so it refuses rather than guess.
+        require_once __DIR__ . '/../shared/preview.php';
+        $versionId = (string) $claims['version_id'];
+        try {
+            $previewScope = _stattic_runtime_version_is_preview($privateRoot, $spaceId, $versionId) ? $versionId : null;
+        } catch (RuntimeException $error) {
+            if (!$d1Frame) {
+                _stattic_problem_refused(503, 'relay_unavailable', 'The live version could not be read.');
+            }
+            _stattic_response_send(200, json_encode(['ok' => false, 'code' => 'd1_error', 'message' => 'D1_ERROR: database operation failed.'], JSON_THROW_ON_ERROR), 'application/json; charset=utf-8', ['Cache-Control' => 'no-store']);
+        }
+        if ($d1Frame) {
             require_once __DIR__ . '/../shared/d1-broker.php';
-            require_once __DIR__ . '/../shared/preview.php';
-            // A preview Worker's `env.DB` reaches its own tables, never live ones.
-            $versionId = (string) $claims['version_id'];
-            try {
-                $previewScope = _stattic_runtime_version_is_preview($privateRoot, $spaceId, $versionId) ? $versionId : null;
-                if ($previewScope !== null && $databases !== []) {
+            if ($previewScope !== null && $databases !== []) {
+                try {
                     // Migrating is the platform's work, not the Worker's: it
                     // runs on a full grant, outside the frame's operation budget,
                     // whatever the credential itself may do.
@@ -261,12 +273,14 @@ function _stattic_functions_relay_serve(string $privateRoot, string $spaceId, st
                         _stattic_db_broker_grant($grant);
                         _stattic_db_broker_reset_metrics();
                     }
+                } catch (RuntimeException|JsonException $error) {
+                    $message = str_starts_with($error->getMessage(), 'D1_') ? $error->getMessage() : 'D1_ERROR: database operation failed.';
+                    _stattic_response_send(200, json_encode(['ok' => false, 'code' => 'd1_error', 'message' => $message], JSON_THROW_ON_ERROR), 'application/json; charset=utf-8', ['Cache-Control' => 'no-store']);
                 }
-            } catch (RuntimeException|JsonException $error) {
-                $message = str_starts_with($error->getMessage(), 'D1_') ? $error->getMessage() : 'D1_ERROR: database operation failed.';
-                _stattic_response_send(200, json_encode(['ok' => false, 'code' => 'd1_error', 'message' => $message], JSON_THROW_ON_ERROR), 'application/json; charset=utf-8', ['Cache-Control' => 'no-store']);
             }
             $answer = _sf_d1_execute($body, $spaceId, $databases, $previewScope);
+        } elseif ($previewScope !== null) {
+            _stattic_problem_refused(403, 'relay_forbidden', 'A preview version reaches only its own D1 databases.');
         } else {
             $answer = _stattic_db_broker_execute($body);
         }
@@ -303,7 +317,7 @@ function _stattic_functions_relay_serve(string $privateRoot, string $spaceId, st
         $serving, _stattic_normalize_hostname($host), null, _stattic_visitor_cookie_from_request()
     );
     $identity = _stattic_zero_identity_from_principal($cookieIdentity);
-    $visitor = $identity['isAuthenticated'] ? ['subject' => $identity['userId']] : null;
+    $visitor = $identity === null ? null : ['subject' => $identity['userId']];
     if ($visitor !== null) {
         $proof = _stattic_access_identity_visitor_proof($cookieIdentity);
         if ($proof !== null) {

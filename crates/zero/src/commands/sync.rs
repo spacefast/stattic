@@ -1,13 +1,14 @@
 //! `zero sync` (design §5.4).
 //!
 //! ```text
-//! zero sync [dir] [--site <url>] [--only c1,c2] [--check] [--no-commit] [--json]
+//! zero sync [dir] [--site <url>] [--allow-http] [--only c1,c2] [--check] [--no-commit] [--json]
 //! zero sync status [dir] --site …     what a sync would do; writes nothing
 //! zero sync resolve <uid> [dir] --site …
 //! ```
 //!
 //! Without `--site`, the project's running dev site. The credential comes from the environment: `ZERO_APP_PASSWORD` (`user:application-password`) or
-//! `ZERO_TOKEN` (a bearer token from the identity plugin).
+//! `ZERO_TOKEN` (a bearer token from the identity plugin). A plain `http://` `--site` must be on this
+//! machine unless `--allow-http`.
 //!
 //! Exit codes: 0 ok, 1 failed, 2 changes pending or conflicts (`--check`), 3 usage, 4 auth.
 
@@ -18,12 +19,13 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: zero sync [status | resolve <uid>] [dir] [--site <url>] [--only c1,c2] [--check] [--no-commit] [--json]\n       credential: ZERO_APP_PASSWORD=<user:application-password> or ZERO_TOKEN=<bearer token>";
+const USAGE: &str = "usage: zero sync [status | resolve <uid>] [dir] [--site <url>] [--allow-http] [--only c1,c2] [--check] [--no-commit] [--json]\n       credential: ZERO_APP_PASSWORD=<user:application-password> or ZERO_TOKEN=<bearer token>";
 
 struct Flags {
     mode: Mode,
     project: PathBuf,
     site: Option<String>,
+    allow_http: bool,
     credential: Option<Credential>,
     only: Option<Vec<String>>,
     check: bool,
@@ -42,6 +44,7 @@ fn parse(args: &[String]) -> Result<Flags, String> {
         mode: Mode::Sync,
         project: PathBuf::from("."),
         site: None,
+        allow_http: false,
         credential: None,
         only: None,
         check: false,
@@ -54,6 +57,7 @@ fn parse(args: &[String]) -> Result<Flags, String> {
         let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
         match a.as_str() {
             "--site" => flags.site = Some(value("--site")?),
+            "--allow-http" => flags.allow_http = true,
             "--only" => {
                 flags.only = Some(
                     value("--only")?
@@ -107,10 +111,11 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    let site = match flags.site.clone() {
-        Some(site) => Some(site),
+    // The project's own dev site runs on this machine, whatever name it is served under.
+    let (site, allow_http) = match flags.site.clone() {
+        Some(site) => (Some(site), flags.allow_http),
         None => match super::dev::url(&flags.project) {
-            Ok(url) => Some(url),
+            Ok(url) => (Some(url), true),
             Err(e) => {
                 eprintln!("{e}");
                 return ExitCode::from(3);
@@ -122,7 +127,7 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::from(3);
     };
     let project = flags.project.canonicalize().unwrap_or(flags.project.clone());
-    let client = match Client::new(&site, credential) {
+    let client = match Client::new(&site, credential, allow_http) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{e}");

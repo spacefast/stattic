@@ -1341,6 +1341,27 @@ test("Zero identity uses the canonical access session (guest fallback, then memb
     });
     expect(appGuest.status).toBe(201);
     expect((await appGuest.json()).auth).toMatchObject({ isAuthenticated: false, isGuest: true });
+
+    // Signed-out visitors on a Users Space are each their own guest, as they
+    // are without Users: two browsers never share guest-owned rows, and a
+    // returning browser keeps its pseudonym.
+    const usersGuests = await Promise.all([
+      get(idRuntime, host, "/api/whoami"),
+      get(idRuntime, host, "/api/whoami"),
+    ]);
+    expect(usersGuests.map((response) => response.status)).toEqual([201, 201]);
+    const [firstUsersGuest, secondUsersGuest] = await Promise.all(
+      usersGuests.map(async (response) => (await response.json()).auth),
+    );
+    expect(firstUsersGuest).toMatchObject({ isGuest: true, isAuthenticated: false });
+    expect(firstUsersGuest.userId).toMatch(/^guest:pg1_[A-Za-z0-9_-]{43}$/);
+    expect(secondUsersGuest.userId).toMatch(/^guest:pg1_[A-Za-z0-9_-]{43}$/);
+    expect(secondUsersGuest.userId).not.toBe(firstUsersGuest.userId);
+    const usersGuestCookie = (usersGuests[0].headers.get("set-cookie") ?? "").split(";", 1)[0];
+    const returningUsersGuest = await get(idRuntime, host, "/api/whoami", {
+      headers: { cookie: usersGuestCookie },
+    });
+    expect((await returningUsersGuest.json()).auth.userId).toBe(firstUsersGuest.userId);
   } finally {
     idRuntime.stop();
   }
@@ -2234,6 +2255,13 @@ test("declared Zero pages serve the shell while unknown paths use the normal 404
             path: "/docs/*slug",
             params: ["slug"],
           },
+          {
+            id: "page.cafe",
+            render: "client",
+            shell: "_spacefast/pages/client.html",
+            path: "/café-docs/*slug",
+            params: ["slug"],
+          },
         ],
       },
       activate: {
@@ -2253,6 +2281,7 @@ test("declared Zero pages serve the shell while unknown paths use the normal 404
     "routing",
     "routing",
     "routing",
+    "routing",
   ]);
   expect(versionMetadata(rt, "spc_zero_pages", "ver_zero_pages")?.diagnostics).toEqual(
     expect.arrayContaining([
@@ -2265,11 +2294,15 @@ test("declared Zero pages serve the shell while unknown paths use the normal 404
     `require $argv[1]; $paths = json_decode($argv[3], true); echo json_encode(array_map(fn($path) => _stattic_page_resolve($argv[2], $path), $paths));`,
     path.resolve(import.meta.dir, "../engine/deprecated/zero-0.8/runtime.php"),
     versionRoot(rt, "spc_zero_pages", "ver_zero_pages"),
+    // The resolver receives the canonical path, decoded once before access
+    // ran: an escape still in it is literal and never decoded again.
     JSON.stringify([
       "/issues/new",
       "/issues/%6eew",
+      "/%69ssues/new",
       "/issues/123",
       "/docs/a/b",
+      "/docs/%61",
       "/docs",
       "/issues/a%2fb",
     ]),
@@ -2277,11 +2310,16 @@ test("declared Zero pages serve the shell while unknown paths use the normal 404
   expect(resolver.exitCode).toBe(0);
   expect(
     JSON.parse(resolver.stdout.toString()).map((page: { id: string } | null) => page?.id ?? null),
-  ).toEqual(["page.document", "page.document", "page.issue", "page.docs", null, null]);
-  for (const path of ["/issues/123", "/docs/a/b"]) {
+  ).toEqual(["page.document", null, null, "page.issue", "page.docs", null, null, null]);
+  for (const path of ["/issues/123", "/docs/a/b", "/docs/%61", "/caf%C3%A9-docs/a"]) {
     const response = await get(rt, "zero-pages.test", path);
     expect(response.status).toBe(200);
     expect(await response.text()).toContain("<main>Page shell</main>");
+  }
+  // A double-encoded request reaches the page lane once-decoded: it names a
+  // different path from the page's, so it gets no page.
+  for (const path of ["/%2569ssues/123", "/docs%252Fa", "/do%2563s/a"]) {
+    expect((await get(rt, "zero-pages.test", path)).status).toBe(404);
   }
   expect((await get(rt, "zero-pages.test", "/pages/source.md")).status).toBe(404);
   expect(

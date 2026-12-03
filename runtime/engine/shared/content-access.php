@@ -121,11 +121,18 @@ function _stattic_content_access_authorization_header(?string $token): string
         : '';
 }
 
-/** Whether the target's version is a SpacePress build, whatever runtime its route names. */
+/**
+ * Whether a SpacePress app serves the target: its route names a SpacePress
+ * generation, or its version is a SpacePress build whatever runtime the route
+ * still names (before the Space's first SpacePress promote).
+ */
 function _stattic_content_target_is_spacepress(string $privateRoot, array $target): bool
 {
     if ($target['kind'] !== 'present') {
         return false;
+    }
+    if (in_array($target['serving']['zero_generation'] ?? null, ['v2', 'tp_v1', 'spacepress'], true)) {
+        return true;
     }
     require_once __DIR__ . '/context.php';
     require_once __DIR__ . '/spacepress.php';

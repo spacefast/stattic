@@ -59,7 +59,9 @@ $sp_admin_screens = array();
  *     @type array  $actions     Item actions: `id`, `label`, `ability`, `input` (a map whose
  *                               string values may name `{item.<field>}`), `destructive`,
  *                               `confirm` (a sentence asked before it runs).
- *     @type array  $data        Plain values the screen also shows (a summary line, for example).
+ *     @type mixed  $data        Plain values the screen also shows (a summary line, for example), or a
+ *                               Closure that returns them for the current request. Strings and arrays
+ *                               are shown as they are, never called.
  * }
  * @return bool Whether the screen was registered.
  */
@@ -174,8 +176,10 @@ add_action(
  */
 function sp_admin_screen_payload( $screen ) {
 	$data = $screen['data'];
-	if ( is_callable( $data ) ) {
-		$data = call_user_func( $data );
+	// Only a closure computes data per request: a string or a two-string list is also callable in
+	// PHP, and a compiled `adminScreen()` declares its summary lines as exactly those.
+	if ( $data instanceof \Closure ) {
+		$data = $data();
 	}
 	$core    = sp_admin_screen_core_registries();
 	$fields  = sp_admin_screen_fields( $screen );

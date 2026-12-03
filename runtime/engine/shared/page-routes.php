@@ -11,17 +11,14 @@ function _stattic_page_resolve(string $versionRoot, string $requestPath): ?array
     if (!is_array($pages)) {
         return null;
     }
-    $segments = array_values(array_filter(explode('/', trim($requestPath, '/')), static fn ($part) => $part !== ''));
-    foreach ($segments as &$segment) {
-        if (preg_match('/%(?![0-9a-f]{2})/i', $segment)) {
-            return null;
-        }
-        $segment = rawurldecode($segment);
-        if (str_contains($segment, '/') || str_contains($segment, "\\") || str_contains($segment, "\0") || preg_match('//u', $segment) !== 1) {
-            return null;
-        }
+    // $requestPath is the canonical path: percent-decoded exactly once, before
+    // access was decided for it. Decoding it again would choose a page other
+    // than the resource that decision covered, so a `%` still present is a
+    // literal no page route publishes.
+    if (str_contains($requestPath, '%')) {
+        return null;
     }
-    unset($segment);
+    $segments = array_values(array_filter(explode('/', trim($requestPath, '/')), static fn ($part) => $part !== ''));
     usort($pages, static function (array $left, array $right): int {
         $a = trim($left['path'], '/') === '' ? [] : explode('/', trim($left['path'], '/'));
         $b = trim($right['path'], '/') === '' ? [] : explode('/', trim($right['path'], '/'));

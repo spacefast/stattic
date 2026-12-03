@@ -2296,11 +2296,12 @@ function _stattic_grant_decision(
             ? _stattic_artifact_scope_path($path)
             : _stattic_scope_path($path));
     if ($canonicalPath === null) {
-        return ['capabilities' => [], 'references' => [], 'sharedCacheable' => false];
+        return ['capabilities' => [], 'ownCapabilities' => [], 'references' => [], 'sharedCacheable' => false];
     }
     $pathSegments = $canonicalPath === '/' ? [] : explode('/', substr($canonicalPath, 1));
     $firstSegment = $pathSegments[0] ?? '';
     $capabilities = [];
+    $ownCapabilities = [];
     $references = [];
     $sharedCacheable = false;
     $now = $nowOverride ?? time();
@@ -2404,6 +2405,9 @@ function _stattic_grant_decision(
         foreach ($granted as $capability) {
             if (is_string($capability)) {
                 $capabilities[$capability] = true;
+                if (is_string($reference)) {
+                    $ownCapabilities[$capability] = true;
+                }
             }
         }
         if (($grant['sharedCacheable'] ?? false) === true) {
@@ -2418,6 +2422,9 @@ function _stattic_grant_decision(
     }
     return [
         'capabilities' => array_keys($capabilities),
+        // What the caller's own authorities earn here, without the Public
+        // Grant: a right everyone holds is no authority over anything private.
+        'ownCapabilities' => array_keys($ownCapabilities),
         'references' => array_keys($references),
         'sharedCacheable' => $sharedCacheable,
     ];
@@ -2728,11 +2735,15 @@ function _stattic_access_enforce_v4(
  * because enforcement deliberately returns early on a Space whose Public Grant
  * already admits the path, without ever evaluating the caller's own Grants. A
  * public Space must still be able to hand an agent an editor's role.
+ *
+ * `$spacepressApp` says a SpacePress app serves this request, which the caller
+ * knows from the version it serves, not only from the route's generation.
  */
 function _stattic_access_wordpress_principal(
     array $serving,
     string $requestHost,
-    string $requestPath
+    string $requestPath,
+    bool $spacepressApp
 ): ?array {
     $identity = _stattic_current_session_identity($serving, $requestHost);
     if (!is_array($identity)) {
@@ -2756,10 +2767,15 @@ function _stattic_access_wordpress_principal(
         true,
         authorityCapabilities: _stattic_identity_authority_capabilities($identity)
     );
-    $role = _stattic_wordpress_role_for_capabilities($decision['capabilities']);
-    if ($role === null) {
+    if (_stattic_wordpress_role_for_capabilities($decision['capabilities']) === null) {
         return null;
     }
+    // The role is what the caller's OWN Grants earn. What the Public Grant
+    // gives, it gives everyone, so it earns the anonymous answer and no
+    // WordPress user: a role projected from it would let any signed-in account
+    // past every restriction meant for the public (non-public collections,
+    // staged documents, private media).
+    $role = _stattic_wordpress_role_for_capabilities($decision['ownCapabilities']);
     $actorId = _stattic_access_machine_actor_id($identity);
     if ($actorId === null) {
         $account = _stattic_access_account_identity(_stattic_access_identity_record($identity) ?? []);
@@ -2769,8 +2785,11 @@ function _stattic_access_wordpress_principal(
         // on this path give: the Space's access decides whether the person may
         // open it, and the app never runs them with an elevated WordPress role.
         // Service actors and the dashboard's editor lane keep their own roles.
-        if (in_array($serving['zero_generation'] ?? null, ['v2', 'tp_v1', 'spacepress'], true)) {
+        if ($spacepressApp) {
             $role = 'subscriber';
+        }
+        if ($role === null) {
+            return null;
         }
         $profile = is_array($identity['profile'] ?? null) ? $identity['profile'] : [];
         return [
@@ -2785,6 +2804,9 @@ function _stattic_access_wordpress_principal(
                 ...isset($profile['avatar_url']) ? ['avatar_url' => $profile['avatar_url']] : [],
             ],
         ];
+    }
+    if ($role === null) {
+        return null;
     }
     return [
         // An API key is not a person: shared/content-principal.php gives every

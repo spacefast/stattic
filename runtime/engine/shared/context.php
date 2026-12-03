@@ -1664,6 +1664,19 @@ function _stattic_canonical_request_path(string $path): ?string
     return _stattic_access_in_token($normalized) !== null ? $normalized : null;
 }
 
+// The inverse of the one decode above, for a URL the runtime sends on: the
+// receiver decodes once and reads exactly the path the access decision matched.
+// `%` is escaped so a residual escape (`%2e%2e`, `%73`) stays data rather than
+// becoming a second decode; the rest is what a URL parser would escape anyway.
+function _stattic_canonical_path_for_url(string $canonical): string
+{
+    return (string) preg_replace_callback(
+        '/[%\x00-\x20"#<>?`{}|^\[\]\x7F-\xFF]/',
+        static fn (array $match): string => rawurlencode($match[0]),
+        $canonical,
+    );
+}
+
 function _stattic_path_has_residual_dot_segment(string $path): bool
 {
     $decoded = $path;

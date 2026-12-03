@@ -705,16 +705,54 @@ function _stattic_content_admin_request_path(string $path, array $query = []): b
  */
 function _stattic_content_rest_request_path(string $path, array $query = []): bool
 {
-    return $path === '/wp-json'
-        || str_starts_with($path, '/wp-json/')
-        || !empty($query['rest_route']);
+    return _stattic_content_rest_route_path($path) !== null || !empty($query['rest_route']);
+}
+
+/**
+ * The `/wp-json` path WordPress would route a raw request path to, or null.
+ * Core matches its REST rewrite against the percent-decoded path too and
+ * accepts the PATHINFO spelling `/index.php/wp-json/...` (any byte in place of
+ * the dot, as core's pattern leaves it unescaped), and the visitor lane
+ * decodes before it matches, so `/wp%2Djson/...` reaches the REST server.
+ * Every spelling that does is classified here, so none skips the REST door.
+ * A `/zero-admin` path runs the dashboard whatever follows it, so it never
+ * names a REST route and every check evaluates the dashboard it runs.
+ */
+function _stattic_content_rest_route_path(string $path): ?string
+{
+    if ($path === '/zero-admin' || str_starts_with($path, '/zero-admin/')) {
+        return null;
+    }
+    $decoded = rawurldecode($path);
+    $segments = [];
+    foreach (explode('/', $decoded) as $segment) {
+        if ($segment === '' || $segment === '.') {
+            continue;
+        }
+        if ($segment === '..') {
+            array_pop($segments);
+            continue;
+        }
+        $segments[] = $segment;
+    }
+    // Core's PATHINFO rewrite is `^index.php/wp-json/` with the dot unescaped,
+    // so it matches any byte but a newline there, `/` included.
+    $normalized = implode('/', $segments);
+    if (preg_match('~^index.php/wp-json(?:/|$)~', $normalized) === 1) {
+        $normalized = substr($normalized, strlen('index.php/'));
+    }
+    if ($normalized !== 'wp-json' && !str_starts_with($normalized, 'wp-json/')) {
+        return null;
+    }
+    $route = '/' . $normalized;
+    return str_ends_with($decoded, '/') ? $route . '/' : $route;
 }
 
 /** Resolve the same request selector that WordPress uses before deriving a role. */
 function _stattic_content_rest_access_path(string $path, array $query = []): string
 {
     if ($path === '/zero-admin' || str_starts_with($path, '/zero-admin/') || empty($query['rest_route'])) {
-        return $path;
+        return _stattic_content_rest_route_path($path) ?? $path;
     }
     $restRoute = $query['rest_route'];
     // Nonempty invalid selectors reach WordPress's REST validation; empty

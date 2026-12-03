@@ -44,14 +44,21 @@ impl Problem {
 impl Client {
     /// `site` is the site's URL (scheme, host and an optional path prefix); `/wp-json/zero/v1` is
     /// appended to its path unless the path already ends in it. A query or fragment is refused: the
-    /// endpoint paths are appended to the URL's path, so neither has a place to go.
-    pub fn new(site: &str, credential: Credential) -> Result<Client, String> {
+    /// endpoint paths are appended to the URL's path, so neither has a place to go. Plain `http://`
+    /// carries the credential and every answer unprotected, so it is refused for a host off this
+    /// machine unless `allow_http`.
+    pub fn new(site: &str, credential: Credential, allow_http: bool) -> Result<Client, String> {
         let url = url::Url::parse(site).map_err(|e| format!("--site: {e}"))?;
         if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() {
             return Err("--site must be an http(s) URL without credentials".into());
         }
         if url.query().is_some() || url.fragment().is_some() {
             return Err("--site must be the site's URL without a query or fragment (https://example.test or https://example.test/blog)".into());
+        }
+        if url.scheme() == "http" && !allow_http && !loopback(&url) {
+            return Err(format!(
+                "--site {site}: plain http to another machine exposes the credential and lets the network rewrite what zero sync writes; use https, or pass --allow-http for a network you trust"
+            ));
         }
         let auth = match credential {
             Credential::Bearer(t) => format!("Bearer {t}"),
@@ -137,12 +144,22 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// The URL's host is this machine: localhost (or a name under it) or a loopback address.
+fn loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn base(site: &str) -> Result<String, String> {
-        Client::new(site, Credential::Bearer("t".into())).map(|c| c.base)
+        Client::new(site, Credential::Bearer("t".into()), false).map(|c| c.base)
     }
 
     #[test]
@@ -167,6 +184,29 @@ mod tests {
             "ftp://x.test",
         ] {
             assert!(base(site).is_err(), "{site} was accepted");
+        }
+    }
+
+    #[test]
+    fn plain_http_reaches_only_this_machine_unless_allowed() {
+        for site in [
+            "http://localhost:8787",
+            "http://notes.localhost",
+            "http://127.0.0.1:9",
+            "http://[::1]:9",
+        ] {
+            assert!(base(site).is_ok(), "{site} was refused");
+        }
+        for site in [
+            "http://example.test",
+            "http://192.168.1.20:8080",
+            "http://localhost.example.test",
+        ] {
+            assert!(base(site).is_err(), "{site} was accepted");
+            assert!(
+                Client::new(site, Credential::Bearer("t".into()), true).is_ok(),
+                "{site} was refused with --allow-http"
+            );
         }
     }
 }

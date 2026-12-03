@@ -111,6 +111,18 @@ function accessConfig(
     target: { kind: "live" },
     source: { kind: "managed", reference: "test:wp-api-cookie" },
   });
+  // A signed-in account whose own Grant covers another folder: on any other
+  // path the only Grant that admits it is the Public one.
+  grants.push({
+    id: "grt_wp_api_outsider",
+    generation: 1,
+    audience: { kind: "external", issuer: "spacefast-membership", subject: "mem_outsider" },
+    resources: { include: ["/members/**"], exclude: [] },
+    capabilities: ["page.view"],
+    constraints: {},
+    target: { kind: "live" },
+    source: { kind: "managed", reference: "test:wp-api-outsider" },
+  });
   if (publicGrant) {
     grants.push({
       id: "grt_wp_api_public",
@@ -187,7 +199,7 @@ async function machineToken({
   ).token;
 }
 
-function principalCookie(kind: "editor" | "access"): string {
+function principalCookie(kind: "editor" | "access" | "outsider"): string {
   const probe = Bun.spawnSync([
     "php",
     "-r",
@@ -199,16 +211,18 @@ function principalCookie(kind: "editor" | "access"): string {
      require $argv[1] . '/engine/runtime/serve.php';
      require $argv[1] . '/engine/runtime/access-rules.php';
      _stattic_access_private_root($argv[2]);
-     if ($argv[5] === 'access') {
+     if ($argv[5] !== 'editor') {
+       // 'outsider' is a signed-in account with no Grant on /wp-json.
+       $subject = $argv[5] === 'access' ? 'cookie-user' : 'cookie-outsider';
        _sf_load_generated_config($argv[2]);
        $serving = _stattic_content_access_target($argv[2], $argv[3])['serving'];
        $GLOBALS['SPACEFAST_PAGE_SERVING'] = $serving;
        $credential = _stattic_access_session_create($serving, [
-         'sub' => 'cookie-user', 'exp' => time() + 3600,
-         'claims' => ['spaceId' => $argv[4], 'sid' => hash('sha256', 'wp-api-cookie'),
-           'principal' => 'account:cookie-user',
-           'identity' => ['issuer' => 'https://api.spacefast.com/v1/auth', 'subject' => 'cookie-user'],
-           'authorities' => ['member:mem_cookie_user']],
+         'sub' => $subject, 'exp' => time() + 3600,
+         'claims' => ['spaceId' => $argv[4], 'sid' => hash('sha256', 'wp-api-' . $subject),
+           'principal' => 'account:' . $subject,
+           'identity' => ['issuer' => 'https://api.spacefast.com/v1/auth', 'subject' => $subject],
+           'authorities' => [$argv[5] === 'access' ? 'member:mem_cookie_user' : 'member:mem_outsider']],
        ], $argv[3], 0, $serving['authorization']);
        if ($credential === null) exit(1);
        echo _stattic_session_cookie_name() . '=' . $credential;
@@ -718,6 +732,19 @@ test("REST without a Spacefast credential is WordPress's own unauthenticated ans
   } finally {
     writeFileSync(indexPath, installedIndex);
   }
+});
+
+test("an account whose only Grant is the Public one reaches REST as nobody", async () => {
+  // The Public Grant's page.view is everyone's. It must not project a WordPress
+  // role, or any signed-in account would read what the Space keeps from the
+  // public and get a WordPress user created for it.
+  const outsider = await wpContext(OPEN_HOST, "/wp-json/wp/v2/posts", {
+    cookie: principalCookie("outsider"),
+    origin: `http://${OPEN_HOST}`,
+    "sec-fetch-site": "same-origin",
+  });
+  expect(outsider.status, outsider.body).toBe(200);
+  expect(outsider.context).toMatchObject({ role: null, principal_kind: null, actor_id: null });
 });
 
 test("an unusable credential is refused rather than downgraded", async () => {

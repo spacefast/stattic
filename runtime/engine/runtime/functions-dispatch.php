@@ -624,7 +624,20 @@ function _stattic_functions_dispatch(
     // stops at this runtime. The edge sees the request line, and so does every
     // log it keeps.
     $query = _stattic_strip_access_query_token((string) ($_SERVER['QUERY_STRING'] ?? ''));
-    $target = 'https://' . $config['host']['hostname'] . $requestPath . ($query !== '' ? '?' . $query : '');
+    // The Worker must route on the path the Grants decided, not on a further
+    // decode of it: a residual dot segment is refused, as the proxy lane does,
+    // and every other residual escape is re-escaped so it stays data.
+    if (_stattic_path_has_residual_dot_segment($requestPath)) {
+        require_once __DIR__ . '/../shared/errors.php';
+        _stattic_render_platform_page(
+            'invalid-path',
+            403,
+            ['Cache-Control' => STATTIC_CACHE_CONTROL_NO_STORE],
+            "Access path is invalid.\n"
+        );
+    }
+    $target = 'https://' . $config['host']['hostname'] . _stattic_canonical_path_for_url($requestPath)
+        . ($query !== '' ? '?' . $query : '');
 
     $headers = [];
     $lane = _stattic_functions_relay_request_lane();

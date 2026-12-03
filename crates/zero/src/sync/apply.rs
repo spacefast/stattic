@@ -1,6 +1,7 @@
 //! One `zero sync` run (design §5.4): for every synced collection, references first, read the files,
 //! the site and the bases, plan each uid, apply, and record the new bases.
 
+use crate::extract::{SyncDirRefusal, sync_dir};
 use crate::sync::base::Bases;
 use crate::sync::client::{Client, Problem};
 use crate::sync::conflict::{self, Side};
@@ -31,6 +32,47 @@ struct Collection {
     references: Vec<String>,
 }
 
+/// Where a collection's files live, from its `/_schema` entry. The site's answer names paths on this
+/// machine, so it gets the checks `zero build` gives the authored pattern: md or json, a project-relative
+/// directory without `..` or hidden and `node_modules` parts, and every part of it that exists resolves
+/// inside the project, symlinks too.
+fn sync_location(project: &Path, name: &str, sync: &Map<String, Value>) -> Result<(PathBuf, String), String> {
+    let refuse = |what: String| format!("{name}: the site's /_schema {what}; nothing was synced");
+    let format = match sync.get("format") {
+        None => "md",
+        Some(Value::String(f)) if f == "md" || f == "json" => f.as_str(),
+        Some(other) => return Err(refuse(format!("gives the sync format {other}, not md or json"))),
+    };
+    let dir = match sync.get("dir") {
+        None => name,
+        Some(Value::String(d)) => d.as_str(),
+        Some(other) => return Err(refuse(format!("gives the sync directory {other}"))),
+    };
+    let dir = sync_dir(dir).map_err(|refusal| match refusal {
+        SyncDirRefusal::Outside => refuse(format!("puts its files in {dir:?}, outside the project")),
+        SyncDirRefusal::Hidden => refuse(format!("puts its files in {dir:?}, a hidden or node_modules directory")),
+    })?;
+    let root = project
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", project.display()))?;
+    let mut resolved = root.clone();
+    for part in dir.split('/').filter(|p| *p != ".") {
+        resolved.push(part);
+        // A part that doesn't exist yet is created as a plain directory by the first pull.
+        if resolved.symlink_metadata().is_ok() {
+            resolved = resolved
+                .canonicalize()
+                .map_err(|e| refuse(format!("puts its files in {dir}, which can't be resolved ({e})")))?;
+            if !resolved.starts_with(&root) || !resolved.is_dir() {
+                return Err(refuse(format!(
+                    "puts its files in {dir}, which leads outside the project"
+                )));
+            }
+        }
+    }
+    Ok((resolved, format.into()))
+}
+
 /// Collections that sync, targets of references first (a cycle keeps config order).
 fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Result<Vec<Collection>, String> {
     let all = schema["collections"]
@@ -42,10 +84,17 @@ fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Re
         if only.as_ref().is_some_and(|o| !o.contains(name)) {
             continue;
         }
+        let (dir, format) = sync_location(project, name, sync)?;
+        if let Some(other) = synced.values().find(|c| c.dir == dir) {
+            return Err(format!(
+                "{name}: the site's /_schema puts its files in the directory {} uses; nothing was synced",
+                other.name
+            ));
+        }
         let content = spec["content"].as_str();
         // A JSON file's `body` key is the content column; an ordinary column named `body` beside one
         // would have no key of its own.
-        if sync["format"] == "json" && content.is_some_and(|c| c != "body") && spec["columns"].get("body").is_some() {
+        if format == "json" && content.is_some_and(|c| c != "body") && spec["columns"].get("body").is_some() {
             return Err(format!(
                 "{name}: syncs as JSON with a content column, so it can't also have a column named body; rename that column"
             ));
@@ -73,8 +122,8 @@ fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Re
             name.clone(),
             Collection {
                 name: name.clone(),
-                dir: project.join(sync["dir"].as_str().unwrap_or(name)),
-                format: sync["format"].as_str().unwrap_or("md").into(),
+                dir,
+                format,
                 slug: spec["slug"].as_str().map(String::from),
                 content: content.is_some(),
                 fields,
@@ -310,6 +359,19 @@ fn pull(client: &Client, c: &Collection) -> Result<IndexMap<String, Remote>, Pro
             Some(n) => after = n,
             None => return Ok(out),
         }
+    }
+}
+
+/// The record the site stored for a push: its answer's `record`, or the one sent when there is none.
+/// It names the file this run writes (and the one it removes), so it must keep the pushed uid.
+fn stored_record(answer: &Value, sent: &Value) -> Result<Value, String> {
+    match answer.get("record").filter(|r| r.is_object()) {
+        None => Ok(sent.clone()),
+        Some(stored) if stored["uid"] == sent["uid"] => Ok(stored.clone()),
+        Some(stored) => Err(format!(
+            "the site answered the push of {} with the record {}; no file was written",
+            sent["uid"], stored["uid"]
+        )),
     }
 }
 
@@ -663,11 +725,13 @@ fn perform(
             }
             match client.post(&format!("/sync/{name}"), &json!({"record": &record, "expect": &expect})) {
                 Ok(answer) => {
-                    let stored = answer
-                        .get("record")
-                        .filter(|r| r.is_object())
-                        .cloned()
-                        .unwrap_or_else(|| record.clone());
+                    let stored = match stored_record(&answer, &record) {
+                        Ok(stored) => stored,
+                        Err(e) => {
+                            report.fail(format!("{name}/{uid}: {e}"));
+                            return Ok(());
+                        }
+                    };
                     let digest = answer["digest"].as_str().unwrap_or_default().to_string();
                     // The file already holds the stored record unless the server reshaped it or its slug moved it.
                     let in_place = file.is_some_and(|f| {
@@ -1053,11 +1117,7 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
                 &json!({"record": record, "expect": site_digest}),
             )
             .map_err(|p| report.problem("site", &p))?;
-        let stored = answer
-            .get("record")
-            .filter(|r| r.is_object())
-            .cloned()
-            .unwrap_or(record);
+        let stored = stored_record(&answer, &record)?;
         if !write_record(&c, in_files, &stored, report) {
             return Err("the record was applied on the site but its file could not be written".into());
         }

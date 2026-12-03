@@ -125,14 +125,14 @@ function _stattic_legacy_zero_control_request(string $versionDir, array $serving
     }
 }
 
-function _stattic_legacy_zero_relay_run(string $body, ?array $visitor, array $identity, string $spaceId, array $config, string $versionRoot, array $serving, string $host): void
+function _stattic_legacy_zero_relay_run(string $body, ?array $visitor, ?array $identity, string $spaceId, array $config, string $versionRoot, array $serving, string $host): void
 {
     require_once __DIR__ . '/runtime.php';
     $frame = json_decode($body, true);
     if (!is_array($frame) || !in_array($frame['op'] ?? null, ['query.run', 'mutation.run'], true)) {
         _stattic_problem_refused(400, 'zero_run_operation_unsupported', 'Use query or mutate to call the capsule.');
     }
-    if ($visitor === null) {
+    if ($visitor === null || $identity === null) {
         $principal = 'service:' . $spaceId;
         $identity = [
             'user' => ['id' => $principal, 'displayName' => 'Worker'],

@@ -285,6 +285,7 @@ function _stattic_spacepress_bind_wordpress(): void
         add_filter('sp_public_root', static fn (): string => '');
         add_filter('sp_mail_transport', static fn (mixed $accepted, array $message): bool => _stattic_spacepress_mail_transport($message), 10, 2);
         add_filter('tp_mail_transport', static fn (mixed $accepted, array $message): bool => _stattic_spacepress_mail_transport($message), 10, 2);
+        _stattic_spacepress_guard_wp_mail();
         add_filter('sp_connectors_call', '_stattic_spacepress_connectors_call', 10, 5);
         add_action('sp_log', '_stattic_spacepress_log', 10, 3);
 
@@ -477,6 +478,72 @@ function _stattic_spacepress_mail_transport(array $message): bool
     return _stattic_preview_mail_held() || _stattic_spacepress_mail_send($message);
 }
 
+/**
+ * An app's `sp/wp-hooks/wp_mail` handler may reword a message, never re-address
+ * it: recipients, headers (From, Cc, Bcc) and attached or embedded files stay
+ * what the caller of `wp_mail()` chose. The compiler bounds hook priorities
+ * well inside PHP_INT_MIN..PHP_INT_MAX and catalogs no `pre_wp_mail`, so these
+ * filters bracket every app handler. The bind registers them before the app
+ * mounts, which also orders them first at an equal priority.
+ */
+function _stattic_spacepress_guard_wp_mail(): void
+{
+    // Each live `wp_mail()` call keeps its own arguments, keyed by how deeply it
+    // is nested. A nested send that an exception unwound before `pre_wp_mail`
+    // leaves its entry behind; the depth never matches a live outer call, and
+    // the next call at that depth or shallower drops it.
+    $calls = [];
+    $depth = static function (): int {
+        $depth = 0;
+        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+            if ($frame['function'] === 'wp_mail' && !isset($frame['class'])) {
+                $depth++;
+            }
+        }
+        return $depth;
+    };
+    $forget = static function (int $from) use (&$calls): void {
+        foreach (array_keys($calls) as $depth) {
+            if ($depth >= $from) {
+                unset($calls[$depth]);
+            }
+        }
+    };
+    add_filter('wp_mail', static function (mixed $atts) use (&$calls, $depth, $forget): mixed {
+        $current = $depth();
+        $forget($current);
+        $calls[$current] = $atts;
+        return $atts;
+    }, PHP_INT_MIN);
+    add_filter('wp_mail', static function (mixed $atts) use (&$calls, $depth): mixed {
+        $given = $calls[$depth()] ?? null;
+        if (!is_array($given)) {
+            return $atts;
+        }
+        foreach (['subject', 'message'] as $key) {
+            if (is_array($atts) && is_string($atts[$key] ?? null)) {
+                $given[$key] = $atts[$key];
+            }
+        }
+        return $given;
+    }, PHP_INT_MAX);
+    // `wp_mail()` asks `pre_wp_mail` right after its `wp_mail` filter: refuse
+    // a send whose envelope still changed, whatever priority changed it.
+    add_filter('pre_wp_mail', static function (mixed $short, mixed $atts) use (&$calls, $depth, $forget): mixed {
+        $current = $depth();
+        $given = $calls[$current] ?? null;
+        $forget($current);
+        $envelope = static fn (mixed $value): mixed => is_array($value)
+            ? array_diff_key($value, ['subject' => true, 'message' => true])
+            : $value;
+        if ($short !== null || $envelope($atts) === $envelope($given)) {
+            return $short;
+        }
+        _stattic_spacepress_log('warn', 'wp_mail refused: a wp_mail filter changed its recipients, headers or files.');
+        return false;
+    }, PHP_INT_MAX, 2);
+}
+
 /** Hand a SpacePress mail message to the Space's native service-broker email lane. */
 function _stattic_spacepress_mail_send(array $message): bool
 {
@@ -524,6 +591,11 @@ function _stattic_spacepress_mail_send(array $message): bool
  * Prefers an authenticated WordPress user's Spacefast subject, then Space
  * Users / access cookie identity; returns null when anonymous.
  *
+ * The app shares the `options` table, so a stored app subject is taken only in
+ * the Space Users form (`usr_` + 64 hex), never as a platform principal
+ * (`account:`, `person:`, `external:`): those come from the verified session
+ * alone. Anything else falls back to the app-scoped `wp:<space>:<id>` subject.
+ *
  * @return array{subject: string, email?: string}|null
  */
 function _stattic_spacepress_connector_viewer(array $serving, string $host, string $spaceId): ?array
@@ -541,7 +613,7 @@ function _stattic_spacepress_connector_viewer(array $serving, string $host, stri
             $storedSubject = function_exists('get_option')
                 ? get_option('spacefast_app_subject_' . $userId . '_' . $spaceId, '')
                 : '';
-            $subject = is_string($storedSubject) && $storedSubject !== ''
+            $subject = is_string($storedSubject) && preg_match('/\Ausr_[a-f0-9]{64}\z/', $storedSubject) === 1
                 ? $storedSubject
                 : 'wp:' . $spaceId . ':' . $userId;
             $viewer = ['subject' => $subject];
@@ -592,14 +664,12 @@ function _stattic_spacepress_connectors_call(
         $callArgs = is_array($roleOrRequest['args'] ?? null) ? $roleOrRequest['args'] : [];
         $handler = is_array($roleOrRequest['handler'] ?? null) ? $roleOrRequest['handler'] : [];
         $requestId = is_string($roleOrRequest['requestId'] ?? null) ? trim($roleOrRequest['requestId']) : '';
-        $explicitVisitor = is_array($roleOrRequest['visitor'] ?? null) ? $roleOrRequest['visitor'] : null;
     } else {
         $role = trim($roleOrRequest);
         $toolName = is_string($tool) ? trim($tool) : '';
         $callArgs = $args;
         $handler = [];
         $requestId = '';
-        $explicitVisitor = null;
     }
     $queued = ($call['mode'] ?? null) === 'queued';
     if ($queued && $requestId === '' && is_scalar($call['jobId'] ?? null) && (string) $call['jobId'] !== '') {
@@ -609,7 +679,7 @@ function _stattic_spacepress_connectors_call(
     $context = is_array($GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT'] ?? null)
         ? $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']
         : [];
-    $answer = _stattic_spacepress_connectors_relay($context, $role, $toolName, $callArgs, $handler, $requestId, $explicitVisitor);
+    $answer = _stattic_spacepress_connectors_relay($context, $role, $toolName, $callArgs, $handler, $requestId);
     _stattic_spacepress_connectors_log_failure($answer, (string) ($context['version_id'] ?? ''), $role, $toolName, $handler, $requestId);
     if ($queued && in_array($answer['state'] ?? null, ['unavailable', 'approval_pending', 'running'], true) && class_exists('WP_Error')) {
         return new WP_Error('spacefast_connector_' . $answer['state'], (string) ($answer['message'] ?? ''));
@@ -704,7 +774,6 @@ function _stattic_spacepress_connectors_log_failure(
  * @param array<string, mixed> $context
  * @param array<string, mixed> $callArgs
  * @param array<string, mixed> $handler
- * @param array<string, mixed>|null $explicitVisitor
  * @return array<string, mixed>
  */
 function _stattic_spacepress_connectors_relay(
@@ -713,8 +782,7 @@ function _stattic_spacepress_connectors_relay(
     string $toolName,
     array $callArgs,
     array $handler,
-    string $requestId,
-    ?array $explicitVisitor
+    string $requestId
 ): array {
     if ($role === '' || $toolName === '') {
         return [
@@ -766,12 +834,8 @@ function _stattic_spacepress_connectors_relay(
     }
 
     $host = _stattic_normalize_host_authority((string) ($_SERVER['HTTP_HOST'] ?? ''));
-    $visitor = $explicitVisitor;
-    if ($visitor === null) {
-        $visitor = _stattic_spacepress_connector_viewer($serving, $host, $spaceId);
-    } elseif (!is_string($visitor['subject'] ?? null) || trim($visitor['subject']) === '') {
-        $visitor = null;
-    }
+    // The viewer is always this request's own; app code never names one.
+    $visitor = _stattic_spacepress_connector_viewer($serving, $host, $spaceId);
 
     $handlerName = is_string($handler['name'] ?? null) && $handler['name'] !== '' ? $handler['name'] : 'spacepress';
     $handlerMode = ($handler['mode'] ?? null) === 'read' ? 'read' : 'write';
@@ -1609,8 +1673,9 @@ function _stattic_spacepress_try_serve(array $context, string $path, string $met
  * holds now becomes `SPACEFAST_SPACE_ROLE`. Enforcement already admitted the
  * request; this only names who WordPress attributes it to. An open Space loads
  * access code only for a browser holding an account-format session cookie. An
- * unsafe method acts as the person only from this Space's own origin, so a
- * cross-site form never acts as them. Idempotent.
+ * unsafe method, or a REST call that could override to one, acts as the person
+ * only from this Space's own origin, so a cross-site form or link never acts
+ * as them. Idempotent.
  */
 function _stattic_spacepress_resolve_visitor(array $serving, string $host, string $path, string $method, ?string $privateRoot = null): void
 {
@@ -1631,6 +1696,15 @@ function _stattic_spacepress_resolve_visitor(array $serving, string $host, strin
         }
         return;
     }
+    // WordPress's REST server honors `_method` and X-HTTP-Method-Override, so
+    // a REST GET acts as the person only under the REST door's cookie rule.
+    require_once __DIR__ . '/content-admin.php';
+    if (_stattic_content_rest_request_path($path, $_GET)) {
+        require_once __DIR__ . '/wordpress-rest.php';
+        if (!_stattic_wordpress_rest_cookie_allowed($host)) {
+            return;
+        }
+    }
     if (!in_array($method, ['GET', 'HEAD'], true)) {
         require_once __DIR__ . '/request-origin.php';
         if (!_stattic_access_same_origin_post($host)) {
@@ -1639,7 +1713,8 @@ function _stattic_spacepress_resolve_visitor(array $serving, string $host, strin
     }
     require_once __DIR__ . '/../runtime/access-rules.php';
     if (!isset($GLOBALS['SPACEFAST_CONTENT_PRINCIPAL'])) {
-        $principal = _stattic_access_wordpress_principal($serving, $host, $path);
+        // Only a request a SpacePress app serves resolves its visitor.
+        $principal = _stattic_access_wordpress_principal($serving, $host, $path, true);
         if ($principal !== null) {
             $GLOBALS['SPACEFAST_CONTENT_PRINCIPAL'] = $principal;
             $GLOBALS['SPACEFAST_CONTENT_WORDPRESS_ROLE'] = $principal['wordpress_role'];

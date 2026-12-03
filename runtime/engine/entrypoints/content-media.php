@@ -175,7 +175,12 @@ if (!is_array($adminSession)) {
     if ($privateMedia) {
         $requestPath = parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH) ?: '/';
         _stattic_access_enforce_v4($requestHost, $requestPath, $requestPath);
-        if (_stattic_access_wordpress_principal($target['serving'], $requestHost, $requestPath) === null) {
+        if (_stattic_access_wordpress_principal(
+            $target['serving'],
+            $requestHost,
+            $requestPath,
+            _stattic_content_target_is_spacepress($privateRoot, $target)
+        ) === null) {
             _stattic_content_media_refuse(404);
         }
     }

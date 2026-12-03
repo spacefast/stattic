@@ -187,6 +187,7 @@ add_action('rest_api_init', static function () {
       // manages live and views every version; an outsider was shared every
       // version and holds no role on the live Space.
       const outsiderAuthority = `external:${createHash("sha256").update("spacefast-share\0outsider").digest("hex")}`;
+      const passerbyAuthority = `external:${createHash("sha256").update("spacefast-share\0passerby").digest("hex")}`;
       const grant = (
         id: string,
         audience: Record<string, string>,
@@ -258,11 +259,13 @@ add_action('rest_api_init', static function () {
       // Each person signs in on the host they visit, the way the token
       // endpoint's handoff does: the team member with a real-authority member
       // session, the outsider with their share consent.
-      const signIn = async (host: string, who: "member" | "outsider") => {
+      const signIn = async (host: string, who: "member" | "outsider" | "passerby") => {
         const authority =
           who === "member"
             ? `external:${createHash("sha256").update("spacefast-share\0member").digest("hex")}`
-            : outsiderAuthority;
+            : who === "outsider"
+              ? outsiderAuthority
+              : passerbyAuthority;
         const mint: Parameters<typeof mintAuthorityToken>[0] = {
           sub: authority,
           authorities: [authority],
@@ -374,12 +377,40 @@ add_action('rest_api_init', static function () {
       // Before a Space's first SpacePress promote its route still names the
       // previous runtime. The preview is SpacePress all the same: the app API
       // and core's ability run route lend the team member the preview's admin
-      // role and keep the answer out of the edge cache.
-      for (const previousGeneration of ["none", "legacy_0_8"]) {
+      // role and keep the answer out of the edge cache. A passer-by whose own
+      // Grant covers another folder, so only the Public Grant admits them here,
+      // is still the app's signed-in subscriber, as on a Space already
+      // promoted to SpacePress.
+      const passerbyGrants = [
+        grant("grt_public_versions", { kind: "public" }, ["page.view"], "all_versions"),
+        {
+          ...grant(
+            "grt_passerby_elsewhere",
+            { kind: "external", issuer: "spacefast-share", subject: "passerby" },
+            ["page.view"],
+            "all_versions",
+          ),
+          resources: { include: ["/elsewhere/**"], exclude: [] },
+        },
+      ];
+      for (const previousGeneration of ["spacepress", "none", "legacy_0_8"]) {
         await putRoute(runtime, SPACE, "production", {
           ...route,
-          config: { ...route.config, zero_generation: previousGeneration },
+          config: {
+            ...route.config,
+            zero_generation: previousGeneration,
+            authorization: {
+              ...route.config.authorization,
+              grants: [...route.config.authorization.grants, ...passerbyGrants],
+            },
+          },
         });
+        const passerby = await signIn(preview, "passerby");
+        assert.equal(
+          await whoami(preview, passerby),
+          "subscriber",
+          `${previousGeneration} passer-by`,
+        );
         for (const restPath of [
           "/wp-json/spacepress/v1/actions/whoami",
           "/wp-json/wp-abilities/v1/abilities/signin/whoami/run",

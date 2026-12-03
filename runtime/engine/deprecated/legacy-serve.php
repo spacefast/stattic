@@ -72,7 +72,7 @@ function _stattic_legacy_serve_prime_zero_document_session(
 function _stattic_legacy_serve_relay_zero(
     string $body,
     ?array $visitor,
-    array $identity,
+    ?array $identity,
     string $spaceId,
     array $config,
     string $versionRoot,

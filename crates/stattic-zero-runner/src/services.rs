@@ -30,6 +30,11 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use stattic_runtime_egress::address_allowed;
+use ureq::http::Uri;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+
 use crate::broker::BrokerRefusal;
 use crate::execution::ExecutionMode;
 
@@ -513,7 +518,7 @@ fn content_request(
     config: &ServiceConfig,
     url: &str,
 ) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
-    let mut request = agent()
+    let mut request = content_agent()
         .post(url)
         .header("accept", "application/json")
         .header("content-type", "application/json");
@@ -923,6 +928,49 @@ fn agent() -> &'static ureq::Agent {
                 .build(),
         )
     })
+}
+
+/// The Space content endpoint's own agent. The URL names the visitor's host,
+/// whose DNS a custom-domain owner controls, and the request carries the
+/// visitor's access evidence. So it follows no redirect, speaks only HTTPS,
+/// skips any proxy, and connects to no address the runtime egress policy
+/// denies (loopback, link-local, private and other infrastructure ranges).
+fn content_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(SERVICE_HTTP_TIMEOUT))
+            .https_only(true)
+            .max_redirects(0)
+            .proxy(None)
+            .build();
+        ureq::Agent::with_parts(config, DefaultConnector::default(), PublicAddressResolver)
+    })
+}
+
+/// Resolves through the system resolver, then refuses the whole answer when any
+/// address is one the runtime egress policy denies, so a mixed answer cannot
+/// fall through to the denied address.
+#[derive(Debug)]
+struct PublicAddressResolver;
+
+impl Resolver for PublicAddressResolver {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let resolved = DefaultResolver::default().resolve(uri, config, timeout)?;
+        if resolved.is_empty()
+            || resolved
+                .iter()
+                .any(|address| !address_allowed(address.ip()))
+        {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(resolved)
+    }
 }
 
 /// The connector call's own agent, shared the same way: a longer budget than
@@ -1515,6 +1563,62 @@ mod tests {
             .expect("valid content request headers");
         assert_eq!(headers["cookie"], "__Host-spacefast_session=session");
         assert_eq!(headers["x-sf-authorization"], "Bearer sfa_access_token");
+    }
+
+    #[test]
+    fn storage_calls_never_connect_to_denied_addresses() {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback listener");
+        listener
+            .set_nonblocking(true)
+            .expect("non-blocking listener");
+        let port = listener.local_addr().expect("listener address").port();
+        for authority in [
+            format!("127.0.0.1:{port}"),
+            format!("localhost:{port}"),
+            "169.254.169.254".to_string(),
+            "10.0.0.1".to_string(),
+            "[::1]".to_string(),
+        ] {
+            let url = format!("https://{authority}/__spacefast/content.php");
+            // Only the loopback listener can observe a connection, so refuse
+            // each address at the resolver itself, before any connect could
+            // time out into the same refusal code.
+            let resolved = PublicAddressResolver.resolve(
+                &url.parse::<Uri>().expect("a valid content URL"),
+                content_agent().config(),
+                NextTimeout {
+                    after: SERVICE_HTTP_TIMEOUT.into(),
+                    ..NextTimeout::default()
+                },
+            );
+            assert!(
+                matches!(resolved, Err(ureq::Error::HostNotFound)),
+                "{url} resolved to {resolved:?}"
+            );
+            let config = ServiceConfig::from_lookup(|name| match name {
+                "SPACEFAST_SERVICE_CONTENT_URL" => Some(url.clone()),
+                "SPACEFAST_SERVICE_CONTENT_AUTHORIZATION" => {
+                    Some("Bearer sfa_access_token".to_string())
+                }
+                _ => None,
+            });
+            let refusal = storage_call(&config, "get", &Map::new())
+                .expect_err("a denied address must be refused");
+            assert_eq!(refusal.code, "storage_upstream_unavailable", "{url}");
+        }
+        match listener.accept() {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Ok(_) => panic!("the content request reached a loopback listener"),
+            Err(error) => panic!("listener failed: {error}"),
+        }
+    }
+
+    #[test]
+    fn content_requests_follow_no_redirect_and_stay_on_https() {
+        let config = content_agent().config();
+        assert_eq!(config.max_redirects(), 0);
+        assert!(config.https_only());
     }
 
     #[test]

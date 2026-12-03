@@ -3,9 +3,9 @@
 The `main` branch is an automated, allowlisted source history of the Spacefast runtime.
 
 - Source repository: `spacefast/monorepo`
-- Source revision: `fe2a499aa09a57c2e2db6a872364693180bba0b9`
+- Source revision: `7457356d4dff28029031e8eee38b6346a1920f6c`
 - Runtime source hash: `e458aacf78d93dc711872f878d499328946aa6e9b562d1897dc00062214876a9`
-- Matching release tag: `runtime-fe2a499aa09a57c2e2db6a872364693180bba0b9`
+- Matching release tag: `runtime-7457356d4dff28029031e8eee38b6346a1920f6c`
 
 The private monorepo is the development authority. Every published source
 change appends an automated commit to this one-way public mirror. GitHub Actions

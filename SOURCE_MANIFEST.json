@@ -1,7 +1,7 @@
 {
-  "revision": "4f405fae0d7f0110f5e7e5ee3d5f40c2b129aa86",
-  "sourceHash": "e03162721613b1e3b54e4fd6fb658ffa567389ebdffd697d2662356c479edb2b",
-  "manifestSha256": "109121d546d96cc9ca4d16ca47a3adc1056ad9650fcda73f995cd4f03a3a7744",
+  "revision": "f552c73d9b692aac3669891514bb0c4ec443a5bc",
+  "sourceHash": "06f2f9de8733a3c9105e58b8455b034ecd9bc4efc26d1d63f07f1f495a4126ac",
+  "manifestSha256": "b20a22ab99db42e6719c6a3ae75952f4978232d11cd78019f2caba7800c52e75",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "99888b938f3eae74820883d4c0473c19113c9031899aa7f5f87a210311dbc853"
+      "sha256": "ff51ff2435bd44fa199ad6559cd6280a897776248dd8aa735d62c7dc247a42d6"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "8bcc6e85ade117af8728a2aa0cb1dfcc1d5088b618b0b2b60c0e607df630ac70"
+      "sha256": "098d45aaac647e971492da0a85539f980244cda3e2a002ff02866ed6b0cc9f13"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -16733,7 +16733,7 @@
     },
     {
       "path": "crates/stattic-runtime-policy/src/brand.rs",
-      "sha256": "73165c7b9dfc3bf53f6890dee5a742fe23bb0d6f111987e51540972bd6287418"
+      "sha256": "207ed36b06af41a282e90d3c2d13be2339d5620f3800bbd5f77a98d8f0d6c45c"
     },
     {
       "path": "crates/stattic-runtime-policy/src/lib.rs",
@@ -30349,11 +30349,11 @@
     },
     {
       "path": "runtime/engine/runtime/privacy.php",
-      "sha256": "017d2d8257a904d5d8e63fd0d7224f26e3bcece83f51e1635324cdfc391fc027"
+      "sha256": "dda222129978237905436f41950167dee4bcdc7b21acb75f84bad6b76342a155"
     },
     {
       "path": "runtime/engine/runtime/proxy.php",
-      "sha256": "05d5a66a3ff5701d009b2b3dd6065bbe1fbc244788b89cc0d250d6c081075fc9"
+      "sha256": "90652750625e86df6f82d58ee1720e1719522bc989f94e745b32934e5253a836"
     },
     {
       "path": "runtime/engine/runtime/redirects.php",
@@ -30377,7 +30377,7 @@
     },
     {
       "path": "runtime/engine/runtime/serve.php",
-      "sha256": "972fa1657ff728b86d046eb1028d37dc709e964718c922810b03758e0212fe47"
+      "sha256": "c034525c1d61173d951e8101b53e0089f84b09a710586cb4c2be4bc0e9e9d1a1"
     },
     {
       "path": "runtime/engine/runtime/share-oauth.php",
@@ -30437,7 +30437,7 @@
     },
     {
       "path": "runtime/engine/shared/brand.php",
-      "sha256": "e5f77ff1d13cd9e4f4889b417e55fdc844ba4575304918a439f63deb9da7d17d"
+      "sha256": "9ee7bd3389473894b66a7c9b9a95508020268af32e3cf2e9c86abeb160c41d39"
     },
     {
       "path": "runtime/engine/shared/byte-range.php",
@@ -30505,7 +30505,7 @@
     },
     {
       "path": "runtime/engine/shared/errors.php",
-      "sha256": "25a5f7b24f7d22d77ddae9067e6617956f9aa0bde85846388ceeb725d224ce94"
+      "sha256": "d16abdb746e3b371f9e3e6c1ea4c860db8f96912423a36e022ba4503cb041d2c"
     },
     {
       "path": "runtime/engine/shared/finalizer-protocol.generated.php",
@@ -31149,7 +31149,7 @@
     },
     {
       "path": "runtime/tests/pages-system.test.ts",
-      "sha256": "d458961c20100b5afd6a8538282071ff02cbb896398f450d099cd306a036ae9c"
+      "sha256": "c32b88cc88f91f79426de2c82e13aa0cefe03b113a881547a7074927749609c5"
     },
     {
       "path": "runtime/tests/php-fpm.ts",
@@ -31181,7 +31181,7 @@
     },
     {
       "path": "runtime/tests/privacy-page.test.ts",
-      "sha256": "de14df82ebe4cd66b6d0958488188950021718a6cc22932672d07a7d10ee989d"
+      "sha256": "6cf1f175f96e930d2226a11147ff38579d58cb76c4e1f3903f2d58ae58310b09"
     },
     {
       "path": "runtime/tests/provenance-serving.test.ts",
@@ -31337,7 +31337,7 @@
     },
     {
       "path": "runtime/tests/unit.php",
-      "sha256": "ead98a36e808194b3d68f6c50addd732184cbcd6142f8568e4f2dd09fb0cf1ea"
+      "sha256": "d26af859c8cd62c508d0867e47402c994b71cd4aa8812d29774ca8901d408984"
     },
     {
       "path": "runtime/tests/uploads.test.ts",

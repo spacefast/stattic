@@ -188,6 +188,7 @@ test("on a private Space the copy says the visitor id is the default there", asy
   const html = await (await page(runtime)).text();
   expect(html).toContain("This site is shared only with invited people");
   expect(html).toContain("Unless you choose otherwise, Stats counts your visits and keeps the ID.");
+  expect(html).not.toContain(`url=${encodeURIComponent(`https://${HOST}`)}`);
 });
 
 test("a Space without Stats says so", async () => {

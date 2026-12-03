@@ -3389,16 +3389,17 @@ $partnerBrand = _stattic_brand_resolve('{"name":"Partner Cloud","problemDocsBase
 check(
     $partnerBrand['name'] === 'Partner Cloud'
         && $partnerBrand['problem_docs_base_url'] === 'https://partner.example/errors/'
+        && $partnerBrand['url'] === $brandDefaults['url']
         && $partnerBrand['fonts'] === []
-        && $partnerBrand['help_url'] === $brandDefaults['help_url'],
-    'brand: an override replaces only the members it names, and may empty the fonts'
+        && $partnerBrand['help_url'] === '',
+    'brand: an override replaces the members it names, may empty fonts, and omits default Spacefast help_url'
 );
 check(
     _stattic_brand_resolve('{"fonts":[{"url":"https://partner.example/f.woff2","family":"Sans","weight":"400","preload":true},{"family":"broken"}]}')['fonts']
         === [['url' => 'https://partner.example/f.woff2', 'family' => 'Sans', 'weight' => '400', 'preload' => true]],
     'brand: a font entry missing a member is dropped rather than emitted half-formed'
 );
-foreach (['', 'not json', '[]', 'null', '{"name":null,"url":"   ","helpUrl":""}'] as $brokenDocument) {
+foreach (['', 'not json', '[]', 'null', '{}', '{"name":null,"url":"   ","helpUrl":""}'] as $brokenDocument) {
     check(
         _stattic_brand_resolve($brokenDocument) === $brandDefaults,
         "brand: a broken or blanked document falls back instead of unbranding the pages ({$brokenDocument})"
@@ -3422,6 +3423,215 @@ if (is_string($previousBrandDocument)) {
 } else {
     putenv('SPACEFAST_BRAND_JSON');
 }
+
+// --- Platform error page help URL: fail-closed public host & white-label brand ---
+require_once __DIR__ . '/../engine/shared/errors.php';
+$previousHttpHost = $_SERVER['HTTP_HOST'] ?? null;
+$previousPageServing = $GLOBALS['SPACEFAST_PAGE_SERVING'] ?? null;
+$_SERVER['HTTP_HOST'] = 'secret-space.space.fast';
+$GLOBALS['SPACEFAST_PAGE_SERVING'] = null;
+
+// Host disclosure is decoupled from cacheability (`private => false` alone never discloses the hostname).
+check(
+    _stattic_page_allows_host_in_help_url('proxy-error', ['status' => 502]) === false,
+    'errors: omitted allow_host_in_help_url fails closed and never assumes public'
+);
+check(
+    _stattic_page_allows_host_in_help_url('suspended', ['status' => 402, 'private' => false]) === false,
+    'errors: cacheable tombstone (private => false) without allow_host_in_help_url never discloses hostname'
+);
+check(
+    _stattic_page_allows_host_in_help_url('method-not-allowed', ['status' => 405, 'private' => false]) === false,
+    'errors: host-level 405 without allow_host_in_help_url fails closed even when private => false'
+);
+check(
+    _stattic_page_allows_host_in_help_url('stats-privacy', ['status' => 200]) === false,
+    'errors: stats-privacy without allow_host_in_help_url fails closed'
+);
+check(
+    _stattic_page_allows_host_in_help_url('stats-privacy', ['status' => 200, 'private' => true, 'allow_host_in_help_url' => true]) === false,
+    'errors: private stats-privacy page omits hostname even if allow_host_in_help_url is set'
+);
+check(
+    _stattic_page_allows_host_in_help_url('stats-privacy', ['status' => 200, 'private' => false, 'allow_host_in_help_url' => true]) === true,
+    'errors: explicitly public stats-privacy page with allow_host_in_help_url allows hostname'
+);
+check(
+    _stattic_page_allows_host_in_help_url('404', ['status' => 404, 'private' => false, 'allow_host_in_help_url' => true]) === true,
+    'errors: explicitly public 404 page with allow_host_in_help_url allows hostname'
+);
+// _stattic_access_private_cache_flag(true) is a one-way sticky latch for the
+// rest of the PHP process, so probe it in its own process.
+$privateCacheFlagProbe = <<<'PHP'
+require_once $argv[1];
+$_SERVER['HTTP_HOST'] = 'secret-space.space.fast';
+$GLOBALS['SPACEFAST_PAGE_SERVING'] = null;
+_stattic_access_private_cache_flag(true);
+$isPublic = _stattic_page_allows_host_in_help_url('proxy-error', ['status' => 502, 'private' => false, 'allow_host_in_help_url' => true]);
+$helpUrl = _stattic_platform_page_help_url('proxy-error', 'proxy_error', true);
+echo json_encode(['public' => $isPublic, 'helpUrl' => $helpUrl], JSON_THROW_ON_ERROR);
+PHP;
+$privateCacheProbeOutput = [];
+$privateCacheProbeStatus = 0;
+exec(
+    escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($privateCacheFlagProbe) . ' '
+        . escapeshellarg(__DIR__ . '/../engine/shared/errors.php') . ' 2>&1',
+    $privateCacheProbeOutput,
+    $privateCacheProbeStatus
+);
+$privateCacheProbeResult = json_decode(trim(implode("\n", $privateCacheProbeOutput)), true);
+check(
+    $privateCacheProbeStatus === 0
+        && is_array($privateCacheProbeResult)
+        && ($privateCacheProbeResult['public'] ?? null) === false
+        && ($privateCacheProbeResult['helpUrl'] ?? null) === 'https://my.spacefast.com/feedback?errorCode=proxy_error'
+        && !str_contains((string) ($privateCacheProbeResult['helpUrl'] ?? ''), 'secret-space.space.fast'),
+    'errors: private cache flag overrides allow_host_in_help_url and omits Space hostname'
+);
+
+$omittedHelpUrl = _stattic_platform_page_help_url('proxy-error', 'proxy_error');
+check(
+    $omittedHelpUrl === 'https://my.spacefast.com/feedback?errorCode=proxy_error'
+        && !str_contains($omittedHelpUrl, 'secret-space.space.fast'),
+    'errors: default help URL omits hostname unless positively public'
+);
+$publicHelpUrl = _stattic_platform_page_help_url('404', 'not_found', true);
+check(
+    $publicHelpUrl === 'https://my.spacefast.com/feedback?errorCode=not_found&url=https%3A%2F%2Fsecret-space.space.fast',
+    'errors: positively public first-party Space error page carries errorCode and host url'
+);
+$firstParty404Html = _stattic_platform_page_html('404', 'Not Found', '', '', 'not_found', true);
+check(
+    str_contains($firstParty404Html, '<a class="sf-help" href="https://my.spacefast.com/feedback?errorCode=not_found&amp;url=https%3A%2F%2Fsecret-space.space.fast" rel="noreferrer">Need help?</a>'),
+    'errors: built-in help anchor sets rel="noreferrer"'
+);
+$publicStatsHelpUrl = _stattic_platform_page_help_url('stats-privacy', 'stats_privacy', true);
+check(
+    $publicStatsHelpUrl === 'https://my.spacefast.com/feedback?errorCode=stats_privacy&url=https%3A%2F%2Fsecret-space.space.fast',
+    'errors: positively public stats-privacy page carries host url'
+);
+$privateStatsHelpUrl = _stattic_platform_page_help_url('stats-privacy', 'stats_privacy', false);
+check(
+    $privateStatsHelpUrl === 'https://my.spacefast.com/feedback?errorCode=stats_privacy'
+        && !str_contains($privateStatsHelpUrl, 'secret-space.space.fast'),
+    'errors: private stats-privacy page omits host url'
+);
+
+// White-label partner with no support URL omits the footer help link completely.
+$nameOnlyPartnerServing = [
+    'brand' => [
+        'name' => 'Beta Partner',
+        'fonts' => [],
+    ],
+];
+$nullHelpPartnerServing = [
+    'brand' => [
+        'name' => 'Beta Partner',
+        'helpUrl' => null,
+        'fonts' => [],
+    ],
+];
+foreach ([$nameOnlyPartnerServing, $nullHelpPartnerServing] as $servingVariant) {
+    check(
+        _stattic_brand($servingVariant)['help_url'] === ''
+            && _stattic_platform_page_help_url('404', 'not_found', true, $servingVariant) === '',
+        'brand: white-label partner without supportUrl has empty help_url instead of inheriting Spacefast'
+    );
+    $partnerHtml = _stattic_platform_page_html('404', 'Not Found', '', '', 'not_found', true, $servingVariant);
+    check(
+        !str_contains($partnerHtml, 'class="sf-help"')
+            && !str_contains($partnerHtml, 'Need help?')
+            && !str_contains($partnerHtml, 'my.spacefast.com/feedback'),
+        'errors: white-label partner without supportUrl omits footer Need help? link'
+    );
+}
+
+// Box-level partner brand with explicit helpUrl: null also omits the help link.
+$boxNullHelpBrand = _stattic_brand_resolve('{"name":"Box Partner","helpUrl":null,"fonts":[]}');
+check(
+    $boxNullHelpBrand['help_url'] === '',
+    'brand: box-level SPACEFAST_BRAND_JSON with helpUrl: null omits help_url'
+);
+
+// Valid box-level partner brand without helpUrl omits Spacefast's feedback URL,
+// while explicit helpUrl and invalid JSON keep their respective behaviors.
+$previousBoxBrandEnv = getenv('SPACEFAST_BRAND_JSON');
+putenv('SPACEFAST_BRAND_JSON={"name":"Box Partner"}');
+check(
+    _stattic_brand()['help_url'] === ''
+        && _stattic_platform_page_help_url('404', 'not_found', true) === ''
+        && !str_contains(_stattic_platform_page_html('404', 'Not Found', '', '', 'not_found', true), 'Need help?'),
+    'brand: box-level SPACEFAST_BRAND_JSON partner without helpUrl omits Spacefast feedback link'
+);
+putenv('SPACEFAST_BRAND_JSON={"name":"Box Partner","helpUrl":"https://box-partner.example/support"}');
+check(
+    _stattic_brand()['help_url'] === 'https://box-partner.example/support'
+        && _stattic_platform_page_help_url('404', 'not_found', true) === 'https://box-partner.example/support',
+    'brand: box-level SPACEFAST_BRAND_JSON partner with explicit helpUrl preserves it'
+);
+putenv('SPACEFAST_BRAND_JSON=not json');
+check(
+    _stattic_brand()['help_url'] === $brandDefaults['help_url'],
+    'brand: invalid box-level SPACEFAST_BRAND_JSON falls back to compiled-in defaults'
+);
+// Unicode White_Space (such as U+00A0) is trimmed identically to Rust's str::trim().
+$nbspBrand = _stattic_brand_resolve('{"name":"\u00A0"}');
+check(
+    $nbspBrand === $brandDefaults
+        && $nbspBrand['name'] === $brandDefaults['name']
+        && $nbspBrand['help_url'] === $brandDefaults['help_url']
+        && !_stattic_box_brand_is_partner('{"name":"\u00A0"}'),
+    'brand: U+00A0-only brand name falls back to Spacefast defaults matching Rust'
+);
+$nbspTrimmedPartner = _stattic_brand_resolve('{"name":"\u00A0Box Partner\u00A0"}');
+check(
+    $nbspTrimmedPartner['name'] === 'Box Partner' && $nbspTrimmedPartner['help_url'] === '',
+    'brand: U+00A0 padding around partner name is trimmed identically to Rust'
+);
+if (is_string($previousBoxBrandEnv)) {
+    putenv('SPACEFAST_BRAND_JSON=' . $previousBoxBrandEnv);
+} else {
+    putenv('SPACEFAST_BRAND_JSON');
+}
+
+// White-label partner with explicit supportUrl (custom or Spacefast's URL) preserves it verbatim.
+$customHelpPartnerServing = [
+    'brand' => [
+        'name' => 'Acme Cloud',
+        'helpUrl' => 'https://acme.example/support',
+        'fonts' => [],
+    ],
+];
+$spacefastUrlPartnerServing = [
+    'brand' => [
+        'name' => 'Partner With Explicit Spacefast Support',
+        'helpUrl' => 'https://my.spacefast.com/feedback',
+        'fonts' => [],
+    ],
+];
+check(
+    _stattic_platform_page_help_url('404', 'not_found', true, $customHelpPartnerServing) === 'https://acme.example/support'
+        && str_contains(
+            _stattic_platform_page_html('404', 'Not Found', '', '', 'not_found', true, $customHelpPartnerServing),
+            'href="https://acme.example/support"'
+        ),
+    'errors: white-label partner with explicit custom supportUrl preserves it verbatim'
+);
+check(
+    _stattic_platform_page_help_url('404', 'not_found', true, $spacefastUrlPartnerServing) === 'https://my.spacefast.com/feedback'
+        && str_contains(
+            _stattic_platform_page_html('404', 'Not Found', '', '', 'not_found', true, $spacefastUrlPartnerServing),
+            'href="https://my.spacefast.com/feedback"'
+        ),
+    'errors: white-label partner with explicit Spacefast supportUrl preserves it verbatim'
+);
+
+if ($previousHttpHost === null) {
+    unset($_SERVER['HTTP_HOST']);
+} else {
+    $_SERVER['HTTP_HOST'] = $previousHttpHost;
+}
+$GLOBALS['SPACEFAST_PAGE_SERVING'] = $previousPageServing;
 
 $trustedProviderEnv = _stattic_zero_runner_base_env([
     'variableValues' => ['DATABASE_URL' => 'mysql://provider.internal/app'],

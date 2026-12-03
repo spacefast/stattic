@@ -126,10 +126,10 @@ function _stattic_page_font_preloads(): string
 // The compiled-in mark, drawn rather than fetched so a fault page never depends
 // on an asset load. A brand document naming a `wordmark_url` swaps in that image
 // instead; the accessible label is the product name either way.
-function _stattic_brand_wordmark(): string
+function _stattic_brand_wordmark(?array $serving = null): string
 {
-    $name = _stattic_html_escape(_stattic_brand_value('name'));
-    $wordmarkUrl = _stattic_brand_value('wordmark_url');
+    $name = _stattic_html_escape(_stattic_brand_value('name', $serving));
+    $wordmarkUrl = _stattic_brand_value('wordmark_url', $serving);
     if ($wordmarkUrl !== '') {
         return '<img class="sf-wordmark" src="' . _stattic_html_escape($wordmarkUrl) . '" alt="' . $name . '">';
     }
@@ -164,7 +164,49 @@ const STATTIC_PLATFORM_PAGE_COPY = [
     'stats-privacy' => ['Visitor statistics on this site', ''],
 ];
 
-function _stattic_platform_page_html(string $pageId, string $message, string $fragment = '', string $titleOverride = ''): string
+function _stattic_page_allows_host_in_help_url(string $pageId, array $context): bool
+{
+    if (
+        in_array($pageId, ['access', 'denied', 'access-route-not-found', 'sign-in-restart', 'sign-out', 'undeployed'], true)
+        || _stattic_access_private_cache_flag()
+        || ($context['private'] ?? false) === true
+    ) {
+        return false;
+    }
+    // Fail closed: cacheability (`private => false`) is never permission to
+    // disclose the Space hostname. Only callers that positively established
+    // public admission may opt in via `allow_host_in_help_url => true`.
+    return ($context['allow_host_in_help_url'] ?? false) === true;
+}
+
+function _stattic_platform_page_help_url(string $pageId, string $errorCode, bool $allowHostInHelpUrl = false, ?array $serving = null): string
+{
+    $helpUrl = _stattic_brand_value('help_url', $serving);
+    if ($helpUrl === '') {
+        return '';
+    }
+    // Partner overrides (including an explicit Spacefast URL) and CSAM-identical
+    // undeployed pages stay verbatim.
+    if (_stattic_brand_is_partner($serving) || $helpUrl !== 'https://my.spacefast.com/feedback' || $pageId === 'undeployed') {
+        return $helpUrl;
+    }
+    $params = [];
+    if ($errorCode !== '' && preg_match('/^[a-z0-9_-]{1,128}$/i', $errorCode) === 1) {
+        $params['errorCode'] = $errorCode;
+    }
+    // Fail closed: attach the hostname only when the caller positively
+    // established public admission and the private cache latch was never tripped.
+    $privatePage = in_array($pageId, ['access', 'denied', 'access-route-not-found', 'sign-in-restart', 'sign-out'], true);
+    if ($allowHostInHelpUrl && !$privatePage && !_stattic_access_private_cache_flag()) {
+        $host = _stattic_normalize_host_authority((string) ($_SERVER['HTTP_HOST'] ?? ''));
+        if ($host !== '' && str_contains($host, '.')) {
+            $params['url'] = 'https://' . $host;
+        }
+    }
+    return $params === [] ? $helpUrl : $helpUrl . '?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+}
+
+function _stattic_platform_page_html(string $pageId, string $message, string $fragment = '', string $titleOverride = '', string $errorCode = '', bool $allowHostInHelpUrl = false, ?array $serving = null): string
 {
     $copy = STATTIC_PLATFORM_PAGE_COPY[$pageId]
         ?? [_stattic_brand_value('name') . ' could not serve this page', $message !== '' ? trim($message) : 'Try again in a moment.'];
@@ -196,12 +238,16 @@ function _stattic_platform_page_html(string $pageId, string $message, string $fr
     } elseif ($pageId === 'access') {
         $description .= '<div class="sf-access-default">' . $fragment . '</div>';
     }
+    $helpUrl = _stattic_platform_page_help_url($pageId, $errorCode, $allowHostInHelpUrl, $serving);
+    $helpLink = $helpUrl !== ''
+        ? '<a class="sf-help" href="' . _stattic_html_escape($helpUrl) . '" rel="noreferrer">Need help?</a>'
+        : '';
     // One colophon on every page: the mark on the left, help on the right, over
     // a hairline. There is no top-of-page brand any more.
     $footer = '<footer class="sf-colophon"><div class="sf-colophon-row"><span class="sf-powered" tabindex="0">'
-        . _stattic_brand_wordmark()
-        . '<span class="sf-powered-line"><a href="' . _stattic_html_escape(_stattic_brand_value('url')) . '">' . _stattic_html_escape(_stattic_brand_value('tagline')) . '</a></span></span></div>'
-        . '<a class="sf-help" href="' . _stattic_html_escape(_stattic_brand_value('help_url')) . '">Need help?</a></footer>';
+        . _stattic_brand_wordmark($serving)
+        . '<span class="sf-powered-line"><a href="' . _stattic_html_escape(_stattic_brand_value('url', $serving)) . '">' . _stattic_html_escape(_stattic_brand_value('tagline', $serving)) . '</a></span></span></div>'
+        . $helpLink . '</footer>';
     // The stylesheet is generated from packages/common so these pages and the
     // compiled ones cannot drift apart again. Brand fonts still come from the
     // brand document — the built-in pages just no longer ask for any.
@@ -383,19 +429,23 @@ function _stattic_serve_page(string $pageId, array $context = []): void
         if ($artifact === null && $customizable && $pageId === 'version-deleted') {
             $artifact = _stattic_page_artifact($context, 'gone');
         }
+        $serving = is_array($context['serving'] ?? null) ? $context['serving'] : null;
         $html = $artifact !== null
             ? _stattic_compose_page_artifact($artifact, $pageId, $context)
             : _stattic_platform_page_html(
                 $pageId,
                 $message,
                 $fragment,
-                is_string($context['title'] ?? null) ? $context['title'] : ''
+                is_string($context['title'] ?? null) ? $context['title'] : '',
+                $code,
+                _stattic_page_allows_host_in_help_url($pageId, $context),
+                $serving
             );
     }
     _stattic_response_send($status, $html, 'text/html; charset=utf-8');
 }
 
-function _stattic_render_platform_page(string $pageId, int $status, array $headers = [], string $fallback = '', bool $private = false): void
+function _stattic_render_platform_page(string $pageId, int $status, array $headers = [], string $fallback = '', ?bool $private = null, bool $allowHostInHelpUrl = false): void
 {
     $map = [
         'not-found' => 'gone', 'runtime-invariant-error' => 'runtime-error',
@@ -417,14 +467,20 @@ function _stattic_render_platform_page(string $pageId, int $status, array $heade
     // takes the same built-in undeployed fallback even when a stale Space
     // pointer still exists. Other platform pages may use a compiled partner
     // artifact when the request resolved a serving overlay.
-    _stattic_serve_page($resolvedPageId, [
+    $context = [
         'status' => $status,
         'headers' => $headers,
         'message' => $fallback,
         'code' => str_replace('-', '_', $pageId),
-        'private' => $private,
         'customizable' => $pageId !== 'tombstone-csam' && !$undeployed,
-    ]);
+    ];
+    if ($private !== null) {
+        $context['private'] = $private;
+    }
+    if ($allowHostInHelpUrl) {
+        $context['allow_host_in_help_url'] = true;
+    }
+    _stattic_serve_page($resolvedPageId, $context);
 }
 
 function _stattic_render_not_found(): void

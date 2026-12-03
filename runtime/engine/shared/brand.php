@@ -58,7 +58,7 @@ function _stattic_brand_defaults(): array
     return [
         'name' => 'Spacefast',
         'url' => 'https://spacefast.com',
-        'help_url' => 'https://spacefast.com/help',
+        'help_url' => 'https://my.spacefast.com/feedback',
         'tagline' => 'Best way to share what your agent made',
         'problem_docs_base_url' => 'https://spacefast.com/docs/errors',
         'wordmark_url' => '',
@@ -79,6 +79,16 @@ const STATTIC_BRAND_STRING_MEMBERS = [
 ];
 
 /**
+ * Trim Unicode White_Space from both ends of a brand string so PHP matches
+ * Rust's `str::trim()` (`char::is_whitespace`) identically.
+ */
+function _stattic_brand_trim(string $value): string
+{
+    $trimmed = preg_replace('/\A\p{White_Space}+|\p{White_Space}+\z/u', '', $value);
+    return is_string($trimmed) ? $trimmed : trim($value);
+}
+
+/**
  * Layer a decoded override map onto an existing resolved brand document.
  *
  * @param array<string,mixed> $brand
@@ -92,9 +102,18 @@ function _stattic_brand_apply_overrides(array $brand, array $overrides): array
     }
     foreach (STATTIC_BRAND_STRING_MEMBERS as $wireName => $key) {
         $value = $overrides[$wireName] ?? null;
-        if (is_string($value) && trim($value) !== '') {
-            $brand[$key] = trim($value);
+        if (is_string($value)) {
+            $trimmed = _stattic_brand_trim($value);
+            if ($trimmed !== '') {
+                $brand[$key] = $trimmed;
+            }
         }
+    }
+    // Explicit `helpUrl: null` on a partner brand document means "omit the help
+    // link" rather than inheriting Spacefast's feedback URL. A blanked string `""`
+    // keeps the broken-document fallback semantics.
+    if (array_key_exists('helpUrl', $overrides) && $overrides['helpUrl'] === null) {
+        $brand['help_url'] = '';
     }
     // Fonts are the one member an override may legitimately empty.
     if (is_array($overrides['fonts'] ?? null) && array_is_list($overrides['fonts'])) {
@@ -116,6 +135,40 @@ function _stattic_serving_brand_override(?array $serving = null): ?array
 }
 
 /**
+ * True when a box-level brand document replaces the compiled-in Spacefast
+ * defaults (a white-label partner host).
+ */
+function _stattic_box_brand_is_partner(string $doc, ?array $resolved = null): bool
+{
+    if ($doc === '') {
+        return false;
+    }
+    $decoded = json_decode($doc, true);
+    if (!is_array($decoded) || $decoded === [] || array_is_list($decoded)) {
+        return false;
+    }
+    if (
+        array_key_exists('helpUrl', $decoded)
+        && ($decoded['helpUrl'] === null || (is_string($decoded['helpUrl']) && _stattic_brand_trim($decoded['helpUrl']) !== ''))
+    ) {
+        return true;
+    }
+    return ($resolved ?? _stattic_brand_resolve($doc)) !== _stattic_brand_defaults();
+}
+
+/**
+ * True when a per-Space serving override or valid box-level brand document
+ * replaces the compiled-in Spacefast defaults (a white-label partner).
+ */
+function _stattic_brand_is_partner(?array $serving = null): bool
+{
+    if (_stattic_serving_brand_override($serving) !== null) {
+        return true;
+    }
+    return _stattic_box_brand_is_partner(_stattic_config_value(STATTIC_BRAND_CONFIG_KEY));
+}
+
+/**
  * The document this site (and active Space, when overridden) resolves to.
  *
  * @return array<string,mixed>
@@ -130,9 +183,17 @@ function _stattic_brand(?array $serving = null): array
         $cachedBase = _stattic_brand_resolve($doc);
     }
     $override = _stattic_serving_brand_override($serving);
-    return $override !== null
-        ? _stattic_brand_apply_overrides($cachedBase, $override)
-        : $cachedBase;
+    if ($override === null) {
+        return $cachedBase;
+    }
+    $resolved = _stattic_brand_apply_overrides($cachedBase, $override);
+    // A per-Space brand override is only projected for white-label partner
+    // Spaces. Unless the partner supplied an explicit support URL, omit the
+    // built-in help link instead of inheriting Spacefast's feedback URL.
+    $partnerHelpUrl = $override['helpUrl'] ?? null;
+    $trimmedPartnerHelpUrl = is_string($partnerHelpUrl) ? _stattic_brand_trim($partnerHelpUrl) : '';
+    $resolved['help_url'] = $trimmedPartnerHelpUrl !== '' ? $trimmedPartnerHelpUrl : '';
+    return $resolved;
 }
 
 /**
@@ -147,12 +208,24 @@ function _stattic_brand(?array $serving = null): array
  */
 function _stattic_brand_resolve(string $document): array
 {
-    $brand = _stattic_brand_defaults();
+    $defaults = _stattic_brand_defaults();
     $decoded = json_decode($document, true);
-    if (!is_array($decoded) || array_is_list($decoded)) {
-        return $brand;
+    if (!is_array($decoded) || $decoded === [] || array_is_list($decoded)) {
+        return $defaults;
     }
-    return _stattic_brand_apply_overrides($brand, $decoded);
+    $brand = _stattic_brand_apply_overrides($defaults, $decoded);
+    // Valid partner brand documents omit Spacefast's feedback URL unless they
+    // explicitly configure a non-empty helpUrl; malformed or blanked documents
+    // fall back to the compiled-in Spacefast defaults.
+    $explicitNullHelp = array_key_exists('helpUrl', $decoded) && $decoded['helpUrl'] === null;
+    $trimmedHelpUrl = is_string($decoded['helpUrl'] ?? null)
+        ? _stattic_brand_trim($decoded['helpUrl'])
+        : '';
+    $explicitHelpUrl = $trimmedHelpUrl !== '' ? $trimmedHelpUrl : null;
+    if ($explicitNullHelp || $explicitHelpUrl !== null || $brand !== $defaults) {
+        $brand['help_url'] = $explicitHelpUrl ?? '';
+    }
+    return $brand;
 }
 
 /**
@@ -166,9 +239,9 @@ function _stattic_brand_fonts(array $entries): array
         if (!is_array($entry)) {
             continue;
         }
-        $url = is_string($entry['url'] ?? null) ? trim($entry['url']) : '';
-        $family = is_string($entry['family'] ?? null) ? trim($entry['family']) : '';
-        $weight = is_string($entry['weight'] ?? null) ? trim($entry['weight']) : '';
+        $url = is_string($entry['url'] ?? null) ? _stattic_brand_trim($entry['url']) : '';
+        $family = is_string($entry['family'] ?? null) ? _stattic_brand_trim($entry['family']) : '';
+        $weight = is_string($entry['weight'] ?? null) ? _stattic_brand_trim($entry['weight']) : '';
         if ($url === '' || $family === '' || $weight === '') {
             continue;
         }
@@ -203,6 +276,12 @@ function _stattic_brand_config_env(?array $serving = null): string
     }
     $base = json_decode($boxDoc, true);
     $merged = is_array($base) && !array_is_list($base) ? array_merge($base, $override) : $override;
+    // A per-Space partner override without an explicit helpUrl suppresses any
+    // inherited box or Spacefast help link in the subprocess too.
+    $partnerHelpUrl = $override['helpUrl'] ?? null;
+    if (!is_string($partnerHelpUrl) || _stattic_brand_trim($partnerHelpUrl) === '') {
+        $merged['helpUrl'] = null;
+    }
     $encoded = json_encode($merged, JSON_UNESCAPED_SLASHES);
     return is_string($encoded) ? $encoded : $boxDoc;
 }

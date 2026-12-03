@@ -195,10 +195,16 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
             _stattic_render_platform_action(_stattic_undeployed_action());
         case 'platform_action':
             $hostAction = $resolved['action'];
+            // Normalize CSAM tombstones to the undeployed terminal before
+            // presentation lookup or method checks so rejected methods match
+            // an unknown host in status, body, and headers with zero Space I/O.
+            if (($hostAction['page_id'] ?? null) === 'tombstone-csam') {
+                _stattic_render_platform_action(_stattic_undeployed_action());
+            }
+            _stattic_prime_platform_page_serving($privateRoot, $resolved['host_entry'], $hostAction);
             if (!_stattic_action_allows_method($hostAction, $requestMethod)) {
                 _stattic_render_method_not_allowed_lazy();
             }
-            _stattic_prime_platform_page_serving($privateRoot, $resolved['host_entry'], $hostAction);
             _stattic_render_platform_action($hostAction);
         case 'denied':
             // Fail closed: an absent/invalid overlay, or one fenced mid-mutation
@@ -309,7 +315,7 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
             _stattic_render_platform_action($action, false);
         }
         if ($kind === 'platform_error' || $kind === 'tombstone') {
-            _stattic_render_platform_action($action, !$open);
+            _stattic_render_platform_action($action, !$open, $open);
         }
         if ($kind === 'proxy') {
             _stattic_enforce_access_for_proxy($serving, $requestHost, $originalRequestPath, $originalRequestUri);
@@ -1013,6 +1019,7 @@ function _stattic_v4_serve_artifact_page(
         'request_path' => $requestPath,
         'serving' => $serving,
         'private' => $privateCache,
+        'allow_host_in_help_url' => !$privateCache,
         'headers' => [
             'Cache-Control' => $privateCache
                 ? STATTIC_CACHE_CONTROL_PRIVATE_NO_STORE
@@ -1884,7 +1891,7 @@ function _stattic_runtime_tombstone_page_variant(string $pageId): ?array
     ];
 }
 
-function _stattic_render_platform_action(array $action, bool $privateCache = false): never
+function _stattic_render_platform_action(array $action, bool $privateCache = false, bool $allowHostInHelpUrl = false): never
 {
     $actionKind = $action['action'] ?? null;
     if ($actionKind === 'tombstone') {
@@ -1912,7 +1919,8 @@ function _stattic_render_platform_action(array $action, bool $privateCache = fal
             $variant['status'],
             $headers,
             $variant['body'],
-            $policy['private']
+            $policy['private'],
+            $allowHostInHelpUrl && !$policy['private']
         );
     }
     if ($actionKind === 'platform_error') {
@@ -1933,7 +1941,8 @@ function _stattic_render_platform_action(array $action, bool $privateCache = fal
             (int) ($action['status'] ?? 503),
             $headers,
             (string) ($action['message'] ?? "Runtime platform error.\n"),
-            $policy['private']
+            $policy['private'],
+            $allowHostInHelpUrl && !$policy['private']
         );
     }
     if ($actionKind === 'robots_txt') {
@@ -2079,6 +2088,7 @@ function _stattic_send_platform_404(bool $privateCache, string $requestPath, boo
         'status' => 404,
         'headers' => ['Cache-Control' => $policy['cache_control']],
         'private' => $policy['private'],
+        'allow_host_in_help_url' => !$policy['private'],
         'message' => 'Not Found',
         'code' => 'not_found',
         'customizable' => $serving !== [],
@@ -2125,10 +2135,10 @@ function _stattic_lookup_is_known_asset_extension(string $path): bool
     return in_array(strtolower((string) pathinfo($path, PATHINFO_EXTENSION)), STATTIC_RUNTIME_LOOKUP_ASSET_EXTENSIONS, true);
 }
 
-function _stattic_render_platform_page_lazy(string $pageId, int $status, array $headers = [], string $fallback = '', bool $private = false): void
+function _stattic_render_platform_page_lazy(string $pageId, int $status, array $headers = [], string $fallback = '', ?bool $private = null, bool $allowHostInHelpUrl = false): void
 {
     require_once __DIR__ . '/../shared/errors.php';
-    _stattic_render_platform_page($pageId, $status, $headers, $fallback, $private);
+    _stattic_render_platform_page($pageId, $status, $headers, $fallback, $private, $allowHostInHelpUrl);
 }
 
 function _stattic_render_method_not_allowed_lazy(array $allowedMethods = ['GET', 'HEAD']): void

@@ -73,7 +73,7 @@ impl Default for Brand {
         Self {
             name: "Spacefast".into(),
             url: "https://spacefast.com".into(),
-            help_url: "https://spacefast.com/help".into(),
+            help_url: "https://my.spacefast.com/feedback".into(),
             tagline: "Best way to share what your agent made".into(),
             problem_docs_base_url: "https://spacefast.com/docs/errors".into(),
             wordmark_url: String::new(),
@@ -99,7 +99,12 @@ impl Brand {
         let Some(overrides) = value.as_object() else {
             return Self::default();
         };
-        let mut brand = Self::default();
+        if overrides.is_empty() {
+            return Self::default();
+        }
+        let defaults = Self::default();
+        let mut brand = defaults.clone();
+        let mut explicit_help_url: Option<String> = None;
         for (field, key) in [
             (&mut brand.name, "name"),
             (&mut brand.url, "url"),
@@ -116,12 +121,24 @@ impl Brand {
                 .filter(|value| !value.is_empty())
             {
                 *field = value.to_string();
+                if key == "helpUrl" {
+                    explicit_help_url = Some(value.to_string());
+                }
             }
         }
         // PHP treats an array as an explicit font override, then skips invalid
         // entries one by one. Keep that recovery rule identical here.
         if let Some(fonts) = overrides.get("fonts").and_then(serde_json::Value::as_array) {
             brand.fonts = fonts.iter().filter_map(BrandFont::from_value).collect();
+        }
+        // Mirror PHP `_stattic_brand_resolve`: a valid partner brand document
+        // omits Spacefast's feedback link unless it explicitly supplies a
+        // non-empty `helpUrl`, while invalid/blanked documents keep defaults.
+        let explicit_null_help = overrides
+            .get("helpUrl")
+            .is_some_and(serde_json::Value::is_null);
+        if explicit_null_help || explicit_help_url.is_some() || brand != defaults {
+            brand.help_url = explicit_help_url.unwrap_or_default();
         }
         brand
     }
@@ -196,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn an_override_replaces_only_the_members_it_names() {
+    fn an_override_replaces_only_the_members_it_names_and_suppresses_default_partner_help_url() {
         let brand = Brand::from_json(
             r#"{"name":"Partner Cloud","problemDocsBaseUrl":"https://partner.example/errors/","fonts":[]}"#,
         );
@@ -205,8 +222,45 @@ mod tests {
             brand.problem_type_url("space_not_found"),
             "https://partner.example/errors/space_not_found"
         );
-        // Untouched members stay compiled-in.
-        assert_eq!(brand.help_url, Brand::default().help_url);
+        // Untouched members stay compiled-in, except help_url which a partner
+        // omits unless it explicitly configures one.
+        assert_eq!(brand.url, Brand::default().url);
+        assert_eq!(brand.help_url, "");
+    }
+
+    #[test]
+    fn partner_help_url_policy_matches_php_resolver() {
+        // Name-only partner brand suppresses Spacefast's fallback link.
+        let name_only = Brand::from_json(r#"{"name":"Box Partner"}"#);
+        assert_eq!(name_only.name, "Box Partner");
+        assert_eq!(name_only.help_url, "");
+
+        // Explicit null or blank helpUrl on a partner brand also suppresses it.
+        assert_eq!(
+            Brand::from_json(r#"{"name":"Box Partner","helpUrl":null,"fonts":[]}"#).help_url,
+            ""
+        );
+        assert_eq!(
+            Brand::from_json(r#"{"name":"Box Partner","helpUrl":""}"#).help_url,
+            ""
+        );
+        assert_eq!(Brand::from_json(r#"{"helpUrl":null}"#).help_url, "");
+
+        // Explicit partner helpUrl (custom or Spacefast's URL) is preserved.
+        assert_eq!(
+            Brand::from_json(
+                r#"{"name":"Box Partner","helpUrl":"https://box-partner.example/support"}"#,
+            )
+            .help_url,
+            "https://box-partner.example/support"
+        );
+        assert_eq!(
+            Brand::from_json(
+                r#"{"name":"Partner With Explicit Spacefast Support","helpUrl":"https://my.spacefast.com/feedback"}"#,
+            )
+            .help_url,
+            "https://my.spacefast.com/feedback"
+        );
     }
 
     #[test]
@@ -216,10 +270,15 @@ mod tests {
             "not json",
             "[]",
             "null",
+            "{}",
             r#"{"name":null,"url":"   ","helpUrl":""}"#,
+            r#"{"name":"\u00A0"}"#,
         ] {
             assert_eq!(Brand::from_json(document), Brand::default(), "{document}");
         }
+        let nbsp_trimmed = Brand::from_json(r#"{"name":"\u00A0Box Partner\u00A0"}"#);
+        assert_eq!(nbsp_trimmed.name, "Box Partner");
+        assert_eq!(nbsp_trimmed.help_url, "");
     }
 
     #[test]

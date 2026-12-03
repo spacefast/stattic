@@ -111,16 +111,22 @@ function _stattic_proxy_request(array $route, string $remainder, array $serving 
         _stattic_render_platform_page('proxy-disabled', 403, [], "Proxy request path is invalid.\n");
     }
 
+    // A condition-matched rule is per-visitor, so never shared-cacheable.
+    $privateResponse = _stattic_access_private_cache_flag() || !empty($route['conditional_match']);
     $requestMethod = _stattic_runtime_request_method();
     $allowedMethods = _stattic_proxy_allowed_methods($route['methods']);
     if (!in_array($requestMethod, $allowedMethods, true)) {
-        _stattic_render_platform_page('method-not-allowed', 405, ['Allow' => implode(', ', $allowedMethods)], "Proxy route does not allow this method.\n");
+        _stattic_render_platform_page(
+            'method-not-allowed',
+            405,
+            ['Allow' => implode(', ', $allowedMethods)],
+            "Proxy route does not allow this method.\n",
+            $privateResponse ? true : null
+        );
     }
     // The upstream request rides the visitor's method: no producer of a proxy
     // action writes a per-route override.
     $method = $requestMethod;
-    // A condition-matched rule is per-visitor, so never shared-cacheable.
-    $privateResponse = _stattic_access_private_cache_flag() || !empty($route['conditional_match']);
     $sharedCacheRequest = _stattic_proxy_cache_request_eligible(
         $route['cache'] ?? null,
         $route['headers'],
@@ -254,7 +260,7 @@ function _stattic_proxy_request(array $route, string $remainder, array $serving 
         _stattic_relay_abort_after_headers($headersSent);
         _stattic_render_platform_page('proxy-error', 502, [
             'Cache-Control' => STATTIC_CACHE_CONTROL_NO_STORE,
-        ], "Proxy request failed: " . $result['error'] . "\n");
+        ], "Proxy request failed: " . $result['error'] . "\n", $privateResponse ? true : null);
     }
 
     if (!$headersSent) {

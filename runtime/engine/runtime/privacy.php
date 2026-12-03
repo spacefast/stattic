@@ -82,12 +82,16 @@ function _stattic_serve_spacefast_privacy(array $serving, string $requestHost, b
         'Content-Security-Policy' => "frame-ancestors 'none'",
     ];
     $host = _stattic_normalize_hostname($requestHost);
+    $isPublic = _stattic_spacefast_space_is_public($serving, $host, $open);
     $tracker = _stattic_spacefast_tracker_config($serving);
     if ($tracker === null) {
         _stattic_serve_page('stats-privacy', [
             'status' => 200,
             'headers' => $headers,
             'negotiable' => false,
+            'private' => !$isPublic,
+            'allow_host_in_help_url' => $isPublic,
+            'serving' => $serving,
             'fragment' => '<p class="sf-sub">' . _stattic_html_escape($host) . '</p>'
                 . '<p class="sf-copy">This site doesn’t use Spacefast Stats.</p>',
         ]);
@@ -100,6 +104,9 @@ function _stattic_serve_spacefast_privacy(array $serving, string $requestHost, b
             'status' => 200,
             'headers' => $headers,
             'negotiable' => false,
+            'private' => !$isPublic,
+            'allow_host_in_help_url' => $isPublic,
+            'serving' => $serving,
             'fragment' => '<p class="sf-sub">' . _stattic_html_escape($host) . '</p>'
                 . '<p class="sf-copy">This site asks for consent with its own cookie banner. Use it to change your choice.</p>',
         ]);
@@ -115,6 +122,9 @@ function _stattic_serve_spacefast_privacy(array $serving, string $requestHost, b
                 'status' => 403,
                 'headers' => $headers,
                 'negotiable' => false,
+                'private' => !$isPublic,
+                'allow_host_in_help_url' => $isPublic,
+                'serving' => $serving,
                 'code' => 'privacy_choice_refused',
                 'fragment' => '<p class="sf-copy">That choice couldn’t be saved. Open this page on the site and try again.</p>',
             ]);
@@ -130,12 +140,15 @@ function _stattic_serve_spacefast_privacy(array $serving, string $requestHost, b
         'status' => 200,
         'headers' => $headers,
         'negotiable' => false,
+        'private' => !$isPublic,
+        'allow_host_in_help_url' => $isPublic,
+        'serving' => $serving,
         'fragment' => _stattic_spacefast_privacy_fragment(
             $host,
             $tracker['banner'],
             $choice,
             $saved,
-            !_stattic_spacefast_space_is_public($serving, $host, $open)
+            !$isPublic
         ),
     ]);
     exit;

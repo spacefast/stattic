@@ -139,6 +139,12 @@ test("a tombstoned space answers with the engine's page, never its own documents
   const html = await response.text();
   expect(html).toContain("This space is paused");
   expect(html).toContain("Need help?");
+  // Host-level tombstones run before access evaluation, so they never disclose
+  // the Space hostname in the support link (and set rel="noreferrer").
+  expect(html).toContain(
+    '<a class="sf-help" href="https://my.spacefast.com/feedback?errorCode=tombstone_suspended" rel="noreferrer">Need help?</a>',
+  );
+  expect(html).not.toContain(encodeURIComponent(`https://${host}`));
   // Platform-owned page: the one colophon every page wears, with the Spacefast
   // wordmark and not the tenant's brand. Every tier is set in the system stack,
   // so the page downloads no font: no @font-face, no preload.
@@ -242,6 +248,100 @@ test("a partner tombstone uses its compiled de-branded platform page", async () 
   expect(oldHtml).not.toContain("Spacefast");
 });
 
+test("private or unknown-visibility suspended Spaces omit their hostname from the support link", async () => {
+  const privateHost = "private-suspended.test";
+  await deploy(rt, {
+    spaceId: "spc_private_suspended",
+    versionId: "ver_private_suspended_1",
+    files: SITE_FILES,
+    activate: {
+      route_name: "production",
+      config: {
+        mode: "website",
+        access: {
+          mode: "restricted",
+          rules: [],
+          authorization: {
+            version: 1,
+            grants: [],
+          },
+        },
+      },
+      production_hostnames: [privateHost],
+      version_hostnames: [],
+    },
+  });
+  expect(
+    (
+      await tombstone("spc_private_suspended", {
+        hostnames: [privateHost],
+        reason: "tenant_suspended",
+      })
+    ).status,
+  ).toBe(200);
+
+  const response = await get(rt, privateHost, "/", { headers: { Accept: "text/html" } });
+  expect(response.status).toBe(402);
+  const html = await response.text();
+  expect(html).toContain("This space is paused");
+  expect(html).toContain(
+    '<a class="sf-help" href="https://my.spacefast.com/feedback?errorCode=tombstone_suspended" rel="noreferrer">Need help?</a>',
+  );
+  expect(html).not.toContain(privateHost);
+  expect(html).not.toContain(encodeURIComponent(`https://${privateHost}`));
+
+  // Host-level 405 before admission also omits the Space hostname.
+  const methodResponse = await get(rt, privateHost, "/", {
+    method: "PROPFIND",
+    headers: { Accept: "text/html" },
+  });
+  expect(methodResponse.status).toBe(405);
+  const methodHtml = await methodResponse.text();
+  expect(methodHtml).toContain(
+    '<a class="sf-help" href="https://my.spacefast.com/feedback?errorCode=method_not_allowed" rel="noreferrer">Need help?</a>',
+  );
+  expect(methodHtml).not.toContain(privateHost);
+  expect(methodHtml).not.toContain(encodeURIComponent(`https://${privateHost}`));
+});
+
+test("partner host-level 405 primes partner branding and omits Spacefast help when no supportUrl is configured", async () => {
+  const host = "partner-tombstone-405.test";
+  await deploy(rt, {
+    spaceId: "spc_partner_405",
+    versionId: "ver_partner_405_1",
+    files: SITE_FILES,
+    activate: {
+      route_name: "production",
+      config: {
+        ...publicAccessConfig(),
+        brand: {
+          name: "Partner Without Help",
+          url: "https://partner-no-help.example",
+          tagline: "Hosted on Partner Without Help",
+          fonts: [],
+        },
+      },
+      production_hostnames: [host],
+      version_hostnames: [],
+    },
+  });
+  expect(
+    (await tombstone("spc_partner_405", { hostnames: [host], reason: "tenant_suspended" })).status,
+  ).toBe(200);
+
+  const response = await get(rt, host, "/", {
+    method: "PROPFIND",
+    headers: { Accept: "text/html" },
+  });
+  expect(response.status).toBe(405);
+  const html = await response.text();
+  expect(html).toContain("Partner Without Help");
+  expect(html).toContain("Hosted on Partner Without Help");
+  expect(html).not.toContain("Need help?");
+  expect(html).not.toContain("my.spacefast.com/feedback");
+  expect(html).not.toContain("Spacefast");
+});
+
 test("reserved access-path variants deny uniformly instead of falling through to content", async () => {
   const host = "pages-access-prefix.test";
   // Deliberately an OPEN space: everything here would serve if a near-miss
@@ -277,21 +377,35 @@ test("CSAM stays byte-identical to undeployed for every negotiated representatio
   expect(takedown.status).toBe(200);
 
   // The CSAM page declares no-store, so it negotiates — which is exactly where a
-  // difference would hide. Every representation has to match a host that was
-  // never deployed at all, or the response itself tells a reporter the Space exists.
+  // difference would hide. Every representation (for both GET and rejected
+  // methods outside the visitor set) has to match a host that was never
+  // deployed at all, or the response itself tells a reporter the Space exists.
   await Promise.all(
-    ["text/html", "application/json", "text/plain"].map(async (accept) => {
-      const [csam, undeployed] = await Promise.all([
-        get(rt, host, "/", { headers: { Accept: accept } }),
-        get(rt, "never-deployed.test", "/", { headers: { Accept: accept } }),
-      ]);
-      expect(csam.status, accept).toBe(undeployed.status);
-      expect(csam.headers.get("x-robots-tag"), accept).toBeNull();
-      expect(csam.headers.get("x-spacefast-undeployed"), accept).toBe(
-        undeployed.headers.get("x-spacefast-undeployed"),
-      );
-      expect(await csam.text(), accept).toBe(await undeployed.text());
-    }),
+    ["GET", "PROPFIND", "DELETE"].flatMap((method) =>
+      ["text/html", "application/json", "text/plain"].map(async (accept) => {
+        const label = `${method} ${accept}`;
+        const [csam, undeployed] = await Promise.all([
+          get(rt, host, "/", { method, headers: { Accept: accept } }),
+          get(rt, "never-deployed.test", "/", { method, headers: { Accept: accept } }),
+        ]);
+        expect(csam.status, label).toBe(undeployed.status);
+        expect(csam.status, label).toBe(404);
+        expect(csam.headers.get("allow"), label).toBeNull();
+        expect(undeployed.headers.get("allow"), label).toBeNull();
+        expect(csam.headers.get("x-robots-tag"), label).toBeNull();
+        expect(csam.headers.get("x-spacefast-undeployed"), label).toBe(
+          undeployed.headers.get("x-spacefast-undeployed"),
+        );
+        expect(csam.headers.get("x-spacefast-undeployed"), label).toBeTruthy();
+        expect(csam.headers.get("cache-control"), label).toBe(
+          undeployed.headers.get("cache-control"),
+        );
+        expect(csam.headers.get("content-type"), label).toBe(
+          undeployed.headers.get("content-type"),
+        );
+        expect(await csam.text(), label).toBe(await undeployed.text());
+      }),
+    ),
   );
 
   // Health is the other public answer about a host: the same question asked

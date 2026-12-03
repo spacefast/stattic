@@ -133,6 +133,9 @@ function _stattic_dashboard_origin(): string {
 }
 function _stattic_request_scheme(): string { return 'https'; }
 function _stattic_platform_bearer_token_from_request(): ?string { return null; }
+// The visitor lane's dispatch key; these fixtures claim no deployment path.
+function _stattic_request_uri_path(string $uri): string { return explode('?', $uri, 2)[0]; }
+function _stattic_canonical_request_path(string $path): ?string { return $path; }
 function _stattic_normalize_hostname(string $host): string { return strtolower($host); }
 function _stattic_normalize_host_authority(string $host): string { return strtolower($host); }
 function _stattic_base64url_encode(string $value): string {
@@ -762,6 +765,9 @@ test("request.php computes _stattic_content_access_target once per request and d
       `<?php
 function _stattic_platform_bearer_token_from_request(): ?string { return null; }
 function _stattic_normalize_host_authority(string $host): string { return strtolower($host); }
+// The visitor lane's dispatch key; these fixtures claim no deployment path.
+function _stattic_request_uri_path(string $uri): string { return explode('?', $uri, 2)[0]; }
+function _stattic_canonical_request_path(string $path): ?string { return $path; }
 function _stattic_problem_response(int $status, string $code, string $message): never {
   echo json_encode(['status' => $status, 'code' => $code, 'calls' => $GLOBALS['TEST_TARGET_CALLS'] ?? 0]);
   exit(0);
@@ -803,6 +809,7 @@ function _stattic_content_version_model_revision(string $root, string $spaceId, 
 function _stattic_content_admin_request_path(string $path, array $selectors): bool { return true; }
 function _stattic_content_rest_request_path(string $path, array $selectors): bool { return true; }
 function _stattic_content_rest_access_path(string $path, array $selectors): string { return $path; }
+function _stattic_content_rest_route_path(string $path): ?string { return $path; }
 function _stattic_content_admin_platform_hold(string $root, string $host, ?array $target = null): ?string {
   $target ??= _stattic_content_access_target($root, $host);
   return $target['kind'] === 'absent' ? ($target['hold'] ?? null) : null;

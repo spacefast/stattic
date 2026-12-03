@@ -366,10 +366,13 @@ return static function (array $loader): void {
             }
             $restAccessPath = _stattic_content_rest_access_path($path, $restSelectors);
             $isRestRequest = _stattic_content_rest_request_path($path, $restSelectors);
-            // A REST path is claimed in the spelling WordPress routes, never
-            // its raw percent-encoded or `/index.php` form.
-            $deploymentPath = $path === '/' || ($isRestRequest && empty($restSelectors['rest_route']))
-                ? $restAccessPath : $path;
+            // A deployment owns the request only under the key the visitor
+            // lane then dispatches on (init.php), so the two never disagree:
+            // a spelling that lane refuses stays WordPress's, and a route
+            // declared under any spelling it serves is that route's.
+            $deploymentPath = $path === '/' ? $restAccessPath : _stattic_canonical_request_path(
+                _stattic_request_uri_path((string) ($_SERVER['REQUEST_URI'] ?? '/'))
+            );
             $wordpressRest = $releaseRoot . '/engine/shared/wordpress-rest.php';
             if (is_file($wordpressRest)) require_once $wordpressRest;
             $hasRestBoundary = function_exists('_stattic_wordpress_rest_origin_allowed');
@@ -390,7 +393,11 @@ return static function (array $loader): void {
             if (!$restOriginAllowed && !$identityRestRequest && !$platformCredentialPresented && $_COOKIE !== []) {
                 _stattic_problem_response(403, 'rest_origin_denied', 'Use this Space from its own origin.');
             }
-            if (_stattic_content_deployment_claims_path($privateRoot, $host, $deploymentPath, strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')), $accessTarget)) {
+            // WordPress's REST API on a SpacePress version is never a Functions
+            // route's, under whichever path spelling WordPress routes it. A
+            // `rest_route` selector does not lift that: the path stays REST.
+            $wordpressRestPath = _stattic_content_rest_route_path($path);
+            if ($deploymentPath !== null && _stattic_content_deployment_claims_path($privateRoot, $host, $deploymentPath, strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')), $accessTarget, $wordpressRestPath)) {
                 require $releaseRoot . '/engine/init.php';
                 return;
             }

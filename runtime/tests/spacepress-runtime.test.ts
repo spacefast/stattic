@@ -478,6 +478,8 @@ do_action('plugins_loaded');
 declare(strict_types=1);
 require_once __DIR__ . '/wp-load.php';
 $path = explode('?', (string) ($_SERVER['REQUEST_URI'] ?? '/'), 2)[0];
+// WordPress's index.php/wp-json rewrite serves the same REST route.
+$path = preg_replace('#^/index\\.php(?=/wp-json(?:/|$))#', '', $path);
 $route = str_starts_with($path, '/wp-json') ? substr($path, strlen('/wp-json')) : $path;
 $req = new WP_REST_Request(strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')), $route);
 $req->set_query_params($_GET);
@@ -644,8 +646,10 @@ beforeAll(async () => {
           },
           routes: [
             { method: null, path: "/worker", subtree: true },
-            // WordPress owns /wp-json on a SpacePress version: this route never wins.
+            // WordPress owns /wp-json on a SpacePress version, under every
+            // spelling it routes: these routes never win.
             { method: null, path: "/wp-json", subtree: true },
+            { method: null, path: "/index.php/wp-json", subtree: true },
           ],
           bypassCookies: [],
           capabilities: { logging: false },
@@ -849,6 +853,9 @@ test("static, CF Worker, and SpacePress hot-path requests load ZERO files under 
     "/wp-json",
     "/wp-json/spacepress/v1/actions/ping",
     "/wp-json/wp-abilities/v1/abilities/hybrid/ping/run",
+    "/index.php/wp-json/wp/v2/posts",
+    // A selector beside a REST path leaves that path WordPress's too.
+    "/index.php/wp-json/wp/v2/posts?rest_route=/wp/v2/posts",
   ]) {
     const res = await get(rt, HYBRID_HOST, restPath, {
       method: "POST",
@@ -858,10 +865,10 @@ test("static, CF Worker, and SpacePress hot-path requests load ZERO files under 
     expect(res.status, `${restPath}: ${await res.clone().text()}`).toBe(200);
     expect(res.headers.get("cache-control"), restPath).toBe("private, no-store");
     expect(spRestBodySchema.parse(await res.json()).route, restPath).toBe(
-      restPath.slice("/wp-json".length),
+      restPath.replace(/^(?:\/index\.php)?\/wp-json/, "").replace(/\?.*$/, ""),
     );
   }
-  expect(workerRequests.filter((r) => r.path.startsWith("/wp-json"))).toEqual([]);
+  expect(workerRequests.filter((r) => /^(?:\/index\.php)?\/wp-json/.test(r.path))).toEqual([]);
 
   // Retired PHP Functions return inline 410 `php_functions_retired` without loading deprecated files.
   const retired = await get(rt, LEGACY_PHP_HOST, "/hello", { headers: probeHeaders });

@@ -257,6 +257,8 @@ async function wpContext(host: string, requestPath: string, headers: Record<stri
   };
 }
 
+const APP_ROUTE_BODY = '{"served_by":"application route"}\n';
+
 const documentFixtures = {
   "/": "hello",
   "/about": "about",
@@ -304,6 +306,10 @@ beforeAll(async () => {
     versionId: "ver_wp_api_open",
     files: {
       "collision/index.html": files["collision/index.html"],
+      // Application routes under REST spellings: one where WordPress routes
+      // it, one only under the PATHINFO spelling the visitor lane serves.
+      "wp-json/sf-app/v1/hello.json": APP_ROUTE_BODY,
+      "index.php/wp-json/sf-app/v1/legacy.json": APP_ROUTE_BODY,
       ...modelReference,
       ...documentSeeds,
     },
@@ -838,6 +844,33 @@ test("a Space with no WordPress never claims /wp-json", async () => {
     expect(body).not.toContain("served_by");
   } finally {
     writeFileSync(frontController, saved);
+  }
+});
+
+test("a declared route owns a REST spelling exactly when the visitor lane serves it", async () => {
+  // The loader's ownership check and the visitor lane it hands off to agree on
+  // one path: a spelling that lane serves reaches the declared route...
+  for (const owned of [
+    "/wp-json/sf-app/v1/hello.json",
+    "/wp%2Djson/sf-app/v1/hello.json",
+    "/index.php/wp-json/sf-app/v1/legacy.json",
+  ]) {
+    // oxlint-disable-next-line no-await-in-loop -- sequential requests verify each spelling
+    const response = await get(runtime, OPEN_HOST, owned);
+    const body = await response.text();
+    expect(response.status, `${owned}: ${body.slice(0, 200)}`).toBe(200);
+    expect(body, owned).toContain("application route");
+  }
+  // ...and one it would refuse or not match stays WordPress's REST answer,
+  // never a visitor-lane rejection of a route WordPress serves.
+  for (const wordpress of [
+    "/index.php/wp-json/sf-app/v1/hello.json",
+    "/wp-json%2Fsf-app/v1/hello.json",
+  ]) {
+    // oxlint-disable-next-line no-await-in-loop -- sequential requests verify each spelling
+    const { status, body, context } = await wpContext(OPEN_HOST, wordpress);
+    expect(status, `${wordpress}: ${body.slice(0, 200)}`).toBe(200);
+    expect(context, wordpress).toMatchObject({ served_by: "wordpress" });
   }
 });
 

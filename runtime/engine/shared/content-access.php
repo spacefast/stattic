@@ -141,8 +141,13 @@ function _stattic_content_target_is_spacepress(string $privateRoot, array $targe
     ) !== null;
 }
 
-/** A declared application route owns the request before WordPress's default routes. */
-function _stattic_content_deployment_claims_path(string $privateRoot, string $host, string $path, string $method, ?array $target = null): bool
+/**
+ * A declared application route owns the request before WordPress's default routes.
+ * `$restPath` is the spelling WordPress routes when that differs from `$path`
+ * (`/index.php/wp-json/...`), so a SpacePress version keeps its REST API under
+ * every spelling WordPress serves, not only the canonical one.
+ */
+function _stattic_content_deployment_claims_path(string $privateRoot, string $host, string $path, string $method, ?array $target = null, ?string $restPath = null): bool
 {
     require_once __DIR__ . '/../runtime/serve.php';
     $target ??= _stattic_content_access_target($privateRoot, $host);
@@ -160,7 +165,7 @@ function _stattic_content_deployment_claims_path(string $privateRoot, string $ho
     if (_stattic_version_has_functions($versionDir)) {
         require_once __DIR__ . '/spacepress.php';
         require_once __DIR__ . '/../runtime/functions-dispatch.php';
-        if (!_stattic_spacepress_owns_rest_path($versionDir, $path)
+        if (!_stattic_spacepress_owns_rest_path($versionDir, $restPath ?? $path)
             && _stattic_resolve_functions_route_action($versionDir, ltrim($path, '/'), $method) !== null) {
             return true;
         }

@@ -228,8 +228,11 @@ function _stattic_platform_page_html(string $pageId, string $message, string $fr
     if ($pageId === 'access-route-not-found') {
         $description = '<p class="sf-copy">' . _stattic_html_escape(trim($message) !== '' ? trim($message) : 'This link may have expired or already been used.')
             . '</p><div class="sf-actions"><a class="sf-button" href="/">Go to the Space</a></div>';
-    } elseif ($pageId === 'sign-out' || $pageId === 'stats-privacy') {
+    } elseif ($pageId === 'sign-out') {
         $description .= $fragment;
+    } elseif ($pageId === 'stats-privacy') {
+        // Every state of the notice (choice, no Stats, own banner, refused) reads in one column.
+        $description .= '<div class="sf-privacy">' . $fragment . '</div>';
     } elseif ($pageId === 'sign-in-restart') {
         $description .= '<div class="sf-actions"><a class="sf-button" href="' . _stattic_html_escape(STATTIC_SHARE_OAUTH_START_PATH) . '?return=%2F">Sign In Again</a></div>';
     }
@@ -251,7 +254,11 @@ function _stattic_platform_page_html(string $pageId, string $message, string $fr
     // The stylesheet is generated from packages/common so these pages and the
     // compiled ones cannot drift apart again. Brand fonts still come from the
     // brand document — the built-in pages just no longer ask for any.
-    $css = _stattic_page_font_faces() . STATTIC_PAGE_CSS . ($pageId === 'access' ? STATTIC_ACCESS_PAGE_CSS : '');
+    $css = _stattic_page_font_faces() . STATTIC_PAGE_CSS . match ($pageId) {
+        'access' => STATTIC_ACCESS_PAGE_CSS,
+        'stats-privacy' => STATTIC_PRIVACY_PAGE_CSS,
+        default => '',
+    };
     $robots = (!$sitePage || $pageId === 'denied' || $pageId === 'access')
         ? '<meta name="robots" content="noindex">'
         : '';

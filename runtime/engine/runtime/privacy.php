@@ -37,13 +37,14 @@ function _stattic_spacefast_privacy_fragment(string $host, string $mode, ?string
         '<label class="sf-sub" style="display:flex;gap:10px;align-items:flex-start">'
         . '<input type="radio" name="choice" value="' . $value . '"' . ($choice === $value ? ' checked' : '') . '>'
         . '<span>' . $e($label) . '<br><small>' . $e($hint) . '</small></span></label>';
-    $section = static fn (string $title, string $body) =>
-        '<h2 class="sf-sub" style="font-weight:600;color:var(--sf-fg)">' . $e($title) . '</h2>' . $body;
+    // The column, heading and spacing styles are PRIVACY_PAGE_CSS
+    // (packages/common/src/utils/pages.ts); the page wraps this in `.sf-privacy`.
+    $section = static fn (string $title, string $body) => '<h2>' . $e($title) . '</h2>' . $body;
     $p = static fn (string $text) => '<p class="sf-copy">' . $text . '</p>';
-    return '<p class="sf-sub">' . $e($host) . '</p>'
+    return '<p class="sf-sub sf-privacy-host">' . $e($host) . '</p>'
         . $p('This site is hosted on <a href="https://spacefast.com/">Spacefast</a>, a service from <a href="https://automattic.com/">Automattic</a>. Spacefast also counts visits for the site’s owner, with Spacefast Stats. The owner sees totals such as how many people visited, which pages they read, how far they scrolled and where they came from. Nobody sees a list of individual visitors, and Stats never knows who a visitor is: it has no names, email addresses or accounts.')
-        . '<form method="post" action="' . $e(STATTIC_SPACEFAST_PRIVACY_PATH) . '" class="sf-card" style="margin-top:32px">'
-        . '<p class="sf-sub" style="font-weight:600;color:var(--sf-fg);margin-top:0">Your choice on this site</p>'
+        . '<form method="post" action="' . $e(STATTIC_SPACEFAST_PRIVACY_PATH) . '" class="sf-card">'
+        . '<h2>Your choice on this site</h2>'
         . $radio('accept', 'Count my visits and remember this browser', 'Keeps a random ID for this site so return visits count as one visitor.')
         . $radio('reject', 'Don’t count my visits', 'Stats collects nothing from your visits to this site. Only your choice is stored, in a cookie.')
         . '<p class="sf-sub">' . $e(_stattic_spacefast_privacy_default($mode, $private)) . ' If this site asks for your consent with its own tool, the answer you give there is used instead.</p>'
@@ -92,7 +93,7 @@ function _stattic_serve_spacefast_privacy(array $serving, string $requestHost, b
             'private' => !$isPublic,
             'allow_host_in_help_url' => $isPublic,
             'serving' => $serving,
-            'fragment' => '<p class="sf-sub">' . _stattic_html_escape($host) . '</p>'
+            'fragment' => '<p class="sf-sub sf-privacy-host">' . _stattic_html_escape($host) . '</p>'
                 . '<p class="sf-copy">This site doesn’t use Spacefast Stats.</p>',
         ]);
         exit;
@@ -107,7 +108,7 @@ function _stattic_serve_spacefast_privacy(array $serving, string $requestHost, b
             'private' => !$isPublic,
             'allow_host_in_help_url' => $isPublic,
             'serving' => $serving,
-            'fragment' => '<p class="sf-sub">' . _stattic_html_escape($host) . '</p>'
+            'fragment' => '<p class="sf-sub sf-privacy-host">' . _stattic_html_escape($host) . '</p>'
                 . '<p class="sf-copy">This site asks for consent with its own cookie banner. Use it to change your choice.</p>',
         ]);
         exit;

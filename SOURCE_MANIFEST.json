@@ -1,7 +1,7 @@
 {
-  "revision": "0765568456d2b6a686d0ae4424a1472580f75cec",
-  "sourceHash": "ccca2da7c45c792915f8a1bc308caa74d7e4954577cf16e9b5b42dd5623434b5",
-  "manifestSha256": "29c061709f811c3c7a9b512e0e1045576e195b03a20ca394a1eddb5f4a2b02b4",
+  "revision": "97d872cf383bfa9d450419c08134cedc7c517701",
+  "sourceHash": "f4c7948b652ac5ce40686db72ecae67dbde469b563ecf54f7bf2c543e1447060",
+  "manifestSha256": "27859db58bdb14c6907b100a8b0753790b31bc272ce87246dd16ab79658d115f",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "04afe26cf90fd4c4d23f6f8a9686fe576f1c77deb53c76f488059b2513e71401"
+      "sha256": "e5dbbf8222c8d5d89c3fd214eb59f447129e6af630a80d1d65fda4d445eaf28b"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "ba072ac5fa42c62125e5f67a92b775f64a5dd9d31ee32f6acc2ef549cc49caa9"
+      "sha256": "543ccd470c80995f34e007caef80e9831b704a1f194018421f6b6f79553dd143"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30305,7 +30305,7 @@
     },
     {
       "path": "runtime/engine/runtime/access-rules.php",
-      "sha256": "8215c5d9f606f6d3f57a1b105e6e50021e955c036121a86e1b0eccc592ce7288"
+      "sha256": "904ba5eb72f728dadf669a197023c50df836f05d7a006eba1284978c52bd46fb"
     },
     {
       "path": "runtime/engine/runtime/cli-invoke.php",
@@ -30349,7 +30349,7 @@
     },
     {
       "path": "runtime/engine/runtime/privacy.php",
-      "sha256": "dda222129978237905436f41950167dee4bcdc7b21acb75f84bad6b76342a155"
+      "sha256": "5f66a7233a84221d5e586733c13d36bb61c99341be85adefaf0cb1a08502f16b"
     },
     {
       "path": "runtime/engine/runtime/proxy.php",
@@ -30505,7 +30505,7 @@
     },
     {
       "path": "runtime/engine/shared/errors.php",
-      "sha256": "d16abdb746e3b371f9e3e6c1ea4c860db8f96912423a36e022ba4503cb041d2c"
+      "sha256": "a344ffb1ea1977a5906f9db7f48c0831d37aec03605b558ee74c6426c703a5e8"
     },
     {
       "path": "runtime/engine/shared/finalizer-protocol.generated.php",
@@ -30541,7 +30541,7 @@
     },
     {
       "path": "runtime/engine/shared/page-css.generated.php",
-      "sha256": "874dae99644444682313e47385c48cb3f4c9164873f98ff5db9835062b989cd0"
+      "sha256": "360838f38e739620d0c3827943c0aaf2d5bf30b7924ea0e303ef71dc1b1b2b5b"
     },
     {
       "path": "runtime/engine/shared/page-routes.php",
@@ -30749,7 +30749,7 @@
     },
     {
       "path": "runtime/tests/access-page.test.ts",
-      "sha256": "505832a884e1bca2c0780efe053b8aed02559808e9b1211e60c0483dd2b81b08"
+      "sha256": "f4a5cf1a241b94ac0b6d256480096359deeebf63f22c983de87ae2e18c7d312b"
     },
     {
       "path": "runtime/tests/access-rules-digest-parity.test.ts",
@@ -31345,7 +31345,7 @@
     },
     {
       "path": "runtime/tests/unit.php",
-      "sha256": "68c882f3d84c1966747971cb2323f26cfdf781bdfde6b506d353dd4304e5d4ef"
+      "sha256": "639bed5608d2c705bab3f5ac36e495e2e84d366da93a3722b0bbc91e6cb5ebb9"
     },
     {
       "path": "runtime/tests/uploads.test.ts",

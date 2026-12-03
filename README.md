@@ -2,7 +2,7 @@
 
 This repository mirrors the source corresponding to Spacefast's published
 Stattic runtime engine. The current snapshot comes from monorepo revision
-`46d0c09e33c54685db371cf1d6a337fd9bdb502b`.
+`c078cd53fc3c20235ef2fb3dba363bb8ca2a3d89`.
 
 Release tags use `runtime-<monorepo revision>` and point at the public source
 commit used for that release. The attached `runtime-engine.zip` is the

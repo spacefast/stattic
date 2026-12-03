@@ -1,7 +1,7 @@
 {
-  "revision": "46d0c09e33c54685db371cf1d6a337fd9bdb502b",
+  "revision": "c078cd53fc3c20235ef2fb3dba363bb8ca2a3d89",
   "sourceHash": "c27235c9f14995f425e0205c46cde32ebb5aa3491ff54b138c9eb177a474a1b1",
-  "manifestSha256": "6e0410c5ce59a2449aa85450cf299e3ad3ee92104dc9ce53bb309896483da9e3",
+  "manifestSha256": "45bbb89468d3bf06676152afae6c319503ca9d609be38340572b73c3af9e46d3",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "56aa75f0f4ceecffe28c00d5ddb275dcf94b7b6ece8cf0f3f90cdb44186a991c"
+      "sha256": "fa4859dd66547d43800b8fa17bd92ce5fe2437535e48911d1d6fe2d782e4dc76"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "1732b4832189d10138626cf3aeae07d3b0845ba72f8deb3de2608bd9fb96a53d"
+      "sha256": "31ba704f2acae225e571c730c65208e800b59f4a46b68f9f14482cbbbdfe23e0"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -29977,7 +29977,7 @@
     },
     {
       "path": "runtime/browser-specs/sign-in-flow.test.ts",
-      "sha256": "46052c98796e0087338eacaad3538e54edbe8205d702e394ff1318dbef909de0"
+      "sha256": "d55dcf07a7f807dae680d6cb8b08b12d19a64d44c1556bbb17061e9405495984"
     },
     {
       "path": "runtime/browser/sell-checkout-element.js",

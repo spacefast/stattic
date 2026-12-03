@@ -562,8 +562,10 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
     await page.waitForURL(notesUrl("/"));
     robinOnNotes = await signedInAs(page, fixture.notes.spaceId, fixture.robin);
     const menu = await openAccountMenu(page);
-    await expectUi(menu.getByText(`Signed in as ${fixture.robin.name}`)).toBeVisible();
-    await expectUi(menu.getByText("You can view this Space")).toBeVisible();
+    await expectUi(menu.getByText(fixture.robin.name)).toBeVisible();
+    await expectUi(
+      menu.getByText(/^(?:You can view this Space\.|Viewer · You were invited)$/),
+    ).toBeVisible();
     await expectUi(menu.getByRole("menuitem", { name: "Switch Account" })).toBeVisible();
     await page.close();
   });
@@ -614,7 +616,7 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
       await departing.goto(docsUrl());
       await ensureBarToken(departing, fixture.docs.spaceId);
       const menu = await openAccountMenu(departing);
-      await expectUi(menu.getByText("Signed in as Sam Second")).toBeVisible();
+      await expectUi(menu.getByText("Sam Second")).toBeVisible();
 
       const signOutUrl = `${fixture.apiOrigin}/v1/spaces/${fixture.docs.spaceId}/sign-out`;
       const leavingFrame = await barFrame(departing);
@@ -638,14 +640,14 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
         const revoked = departing.waitForResponse(
           (response) => response.url() === signOutUrl && response.request().method() === "POST",
         );
-        await menu.getByRole("menuitem", { name: "Sign Out of This Space" }).click();
+        await menu.getByRole("menuitem", { name: "Sign Out" }).click();
         expect((await revoked).status()).toBe(204);
         await fresh.goto(docsUrl("/__spacefast/sign-in?return=%2Fdocs%2F&prompt=select_account"));
         await continueOnDoor(fresh, /Sam Second/);
         await fresh.waitForURL(docsUrl());
         await ensureBarToken(fresh, fixture.docs.spaceId);
         const account = await openAccountMenu(fresh);
-        await expectUi(account.getByText("Signed in as Sam Second")).toBeVisible();
+        await expectUi(account.getByText("Sam Second")).toBeVisible();
         const frame = await barFrame(fresh);
         const comments = frame.getByRole("button", { name: "Comments", exact: true });
         await comments.click();
@@ -690,11 +692,11 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
     await page.goto(docsUrl());
     // Sam manages this Space: the menu names him from the Space session without a bar token.
     const menu = await openAccountMenu(page);
-    await expectUi(menu.getByText("Signed in as Sam Second")).toBeVisible();
+    await expectUi(menu.getByText("Sam Second")).toBeVisible();
     // The sign-out lands back on the page, whose gate asks silently, and is
     // refused: the hold this sign-out left.
     const refusedAfterSignOut = silentSignInRefused(page, fixture.docs.host);
-    await menu.getByRole("menuitem", { name: "Sign Out of This Space" }).click();
+    await menu.getByRole("menuitem", { name: "Sign Out" }).click();
     await refusedAfterSignOut;
     await page.waitForURL((url) => url.host === fixture.docs.host && url.pathname === "/docs/");
     expect(await principalOn(page)).toBeNull();

@@ -1,7 +1,7 @@
 {
-  "revision": "bb47a021447e7b79042156dc5107dabbbe721ed0",
-  "sourceHash": "c27235c9f14995f425e0205c46cde32ebb5aa3491ff54b138c9eb177a474a1b1",
-  "manifestSha256": "79167428465f6ca7bf3d14f590298ffbe41170b45ca1367b671b441b563966fd",
+  "revision": "f8a80c50cbd199bca53193031551c264bd63d343",
+  "sourceHash": "ccca2da7c45c792915f8a1bc308caa74d7e4954577cf16e9b5b42dd5623434b5",
+  "manifestSha256": "85620f4a18c1dc373ea0a7760db2533fdb6caddfc69fffbbbd8c093d863dba16",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "0bbb8abd632a3fb28b84d293bd9325831ed96dbe055eafef90eaf032bb7741d8"
+      "sha256": "ae470024de2c12fab7647c64a5e7b5397b3ed92dc151cb4b14deb652b60dd0bf"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "a8040ec228fc0da51287936526cb516adf52da6a3ce3616f63c656eb6b0925be"
+      "sha256": "1e45a61ddc979ed3cb6d662d6211553b9114c036a103a32c07ddc0191c94ae19"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30389,7 +30389,7 @@
     },
     {
       "path": "runtime/engine/runtime/space-client/consent.js",
-      "sha256": "0b258b5b4ae12230b656d8f0849724fb6f269a38db4f4cff80947e521354fb22"
+      "sha256": "a580e23332fa9ab2934a93efb52f908a3671ec58f90f92417d9e8bd077a599cf"
     },
     {
       "path": "runtime/engine/runtime/space-client/sdk.js",

@@ -4214,61 +4214,10 @@ function _stattic_access_lanes_fragment(
     return $html;
 }
 
-function _stattic_access_is_preview_surface(array $serving): bool
-{
-    if (!empty($serving['immutable'])) {
-        return true;
-    }
-    $routeName = is_string($serving['route_name'] ?? null) ? $serving['route_name'] : '';
-    return !in_array($routeName, ['', 'production', 'live'], true);
-}
-
-/**
- * Heading and preview context line for the access gate and unlock pages.
- * On a version or branch preview host, name the requested host rather than the
- * live Space's displayName so a visitor whose live Space is public sees why
- * this preview URL is gated.
- *
- * @return array{title: string, contextFragment: string}
- */
-function _stattic_access_gate_heading(
-    array $serving,
-    ?array $descriptor,
-    string $requestHost,
-    string $suffix = ' is private'
-): array {
-    $displayName = is_array($descriptor) && is_string($descriptor['displayName'] ?? null)
-        ? $descriptor['displayName']
-        : null;
-    if (!_stattic_access_is_preview_surface($serving)) {
-        return [
-            'title' => $displayName !== null ? $displayName . $suffix : '',
-            'contextFragment' => '',
-        ];
-    }
-    $host = _stattic_normalize_host_authority($requestHost);
-    if ($host === '') {
-        $host = _stattic_normalize_host_authority((string) ($_SERVER['HTTP_HOST'] ?? ''));
-    }
-    $title = $host !== ''
-        ? $host . $suffix
-        : ($displayName !== null ? $displayName . $suffix : '');
-    $preview = $serving['authorization']['accessPage']['publicPreview'] ?? null;
-    $hideDetails = is_array($preview) && ($preview['hideDetails'] ?? false) === true;
-    $copy = !$hideDetails && $displayName !== null && $displayName !== '' && $displayName !== $host
-        ? 'This is a preview of ' . $displayName . '.'
-        : 'This is a private preview.';
-    return [
-        'title' => $title,
-        'contextFragment' => '<p class="sf-copy sf-access-preview" style="margin:16px 0 0;max-width:none">'
-            . _stattic_html_escape($copy) . '</p>',
-    ];
-}
-
 // An unclaimed Space has no lane by construction, but its author does hold the
 // open link from the publish receipt: name it instead of dead-ending on the
 // uniform deny, which stays for fence and unusable-projection cases.
-function _stattic_render_unclaimed_notice(array $serving, string $requestHost = ''): never
+function _stattic_render_unclaimed_notice(array $serving): never
 {
     $projection = _stattic_authorization_projection_current($serving['authorization'] ?? null);
     if (
@@ -4279,13 +4228,15 @@ function _stattic_render_unclaimed_notice(array $serving, string $requestHost = 
         _stattic_render_scoped_deny($serving);
     }
     $descriptor = _stattic_access_page_descriptor($serving);
-    $heading = _stattic_access_gate_heading($serving, $descriptor, $requestHost);
+    $displayName = is_array($descriptor) && is_string($descriptor['displayName'] ?? null)
+        ? $descriptor['displayName']
+        : null;
     $notice = '<p class="sf-copy">Ask your agent or check your logs for the link you need to '
         . 'unlock this Space.</p>';
     _stattic_serve_access_denied_page(
         $serving,
-        $heading['title'],
-        $heading['contextFragment'],
+        $displayName !== null ? $displayName . ' is private' : '',
+        '',
         $notice,
         _stattic_access_clean_return_path()
     );
@@ -4304,9 +4255,7 @@ function _stattic_serve_access_denied_page(
         'status' => 403,
         'headers' => ['Cache-Control' => STATTIC_CACHE_CONTROL_PRIVATE_NO_STORE],
         'private' => true,
-        'message' => _stattic_access_is_preview_surface($serving)
-            ? 'This preview is private.'
-            : 'This Space is private.',
+        'message' => 'This Space is private.',
         'code' => 'access_denied',
         'customizable' => true,
         'serving' => $serving,
@@ -4327,7 +4276,7 @@ function _stattic_render_access_gate(array $serving, string $requestHost, array 
     _stattic_access_clear_public_site_data($serving);
     $lanes = _stattic_access_page_lanes($serving);
     if ($lanes === null) {
-        _stattic_render_unclaimed_notice($serving, $requestHost);
+        _stattic_render_unclaimed_notice($serving);
     }
     $host = _stattic_canonicalize_host($requestHost);
     $status = is_string($options['status'] ?? null) ? $options['status'] : _stattic_access_status_code();
@@ -4394,8 +4343,7 @@ function _stattic_render_access_gate(array $serving, string $requestHost, array 
         $status = 'session-expired';
     }
     $descriptor = $lanes['descriptor'];
-    $heading = _stattic_access_gate_heading($serving, $descriptor, $host);
-    $statusFragment = $heading['contextFragment'] . _stattic_access_status_fragment($status);
+    $statusFragment = _stattic_access_status_fragment($status);
     $returnPathOnly = parse_url($returnPath, PHP_URL_PATH);
     $watchScope = _stattic_scope_path(
         is_string($returnPathOnly) && $returnPathOnly !== '' ? $returnPathOnly : '/'
@@ -4413,7 +4361,10 @@ function _stattic_render_access_gate(array $serving, string $requestHost, array 
         _stattic_access_identity_account_email($identity),
         $requestWatch
     );
-    _stattic_serve_access_denied_page($serving, $heading['title'], $statusFragment, $lanesFragment, $returnPath);
+    $title = is_string($descriptor['displayName'])
+        ? $descriptor['displayName'] . ' is private'
+        : '';
+    _stattic_serve_access_denied_page($serving, $title, $statusFragment, $lanesFragment, $returnPath);
 }
 
 function _stattic_access_test_connect_origin(): string
@@ -6990,7 +6941,7 @@ function _stattic_access_handle_unlock(array $serving, string $requestHost, stri
     _stattic_access_redirect_if_admitted($serving, $requestHost, $returnTo);
     $lanes = _stattic_access_page_lanes($serving);
     if ($lanes === null) {
-        _stattic_render_unclaimed_notice($serving, $requestHost);
+        _stattic_render_unclaimed_notice($serving);
     }
     $status = _stattic_access_status_code();
     $accounts = is_string($lanes['account']) && _stattic_share_oauth_is_account_url($lanes['account']);
@@ -7026,7 +6977,7 @@ function _stattic_access_handle_unlock(array $serving, string $requestHost, stri
     if ($csrf === null) {
         _stattic_render_scoped_deny($serving);
     }
-    _stattic_access_render_unlock_card($serving, $lanes, $returnTo, $status, $csrf, $accounts, $host);
+    _stattic_access_render_unlock_card($serving, $lanes, $returnTo, $status, $csrf, $accounts);
 }
 
 function _stattic_access_render_unlock_card(
@@ -7035,8 +6986,7 @@ function _stattic_access_render_unlock_card(
     string $returnTo,
     string $status,
     string $csrf,
-    bool $accounts,
-    string $requestHost = ''
+    bool $accounts
 ): never {
     require_once __DIR__ . '/../shared/brand.php';
     $descriptor = $lanes['descriptor'];
@@ -7071,23 +7021,19 @@ function _stattic_access_render_unlock_card(
     $html .= '</div>';
     $html .= '<script src="' . _stattic_html_escape(STATTIC_ACCESS_CLIENT_SCRIPT_PATH)
         . '" defer></script>';
-    $heading = _stattic_access_gate_heading($serving, $descriptor, $requestHost, '');
-    $statusFragment = $heading['contextFragment']
-        . ($status === 'invalid-password' ? '' : _stattic_access_status_fragment($status));
+    $statusFragment = $status === 'invalid-password' ? '' : _stattic_access_status_fragment($status);
     _stattic_serve_page('access', [
         'status' => 401,
         'headers' => _stattic_unlock_response_headers(),
         'private' => true,
-        'message' => _stattic_access_is_preview_surface($serving)
-            ? 'This preview is locked.'
-            : 'This Space is locked.',
+        'message' => 'This Space is locked.',
         'code' => 'access_locked',
         'customizable' => true,
         'serving' => $serving,
         'fragment' => $statusFragment . $html,
         'status_fragment' => $statusFragment,
         'lanes_fragment' => $html,
-        'title' => $heading['title'],
+        'title' => is_string($descriptor['displayName']) ? $descriptor['displayName'] : '',
         'request_path' => parse_url($returnTo, PHP_URL_PATH) ?: '/',
     ]);
     exit;

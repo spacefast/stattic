@@ -1456,6 +1456,93 @@ test("a routing rebuild keeps the published version after an interrupted activat
   }
 });
 
+test("already-indexed historical versions skip metadata.json reads during route and intent updates", async () => {
+  const spaceId = "spc_indexed_historical";
+  const live = "indexed-historical.test";
+  const alias = "indexed-historical-alias.test";
+  const histHost = "indexed-historical--v1.test";
+  const v2Host = "indexed-historical--v2.test";
+  const unindexedHost = "indexed-historical--v1-new.test";
+  const config = publicAccessConfig({}, "live_and_all_versions");
+
+  await deploy(rt, {
+    spaceId,
+    versionId: "ver_hist_1",
+    files: { "index.html": "Historical v1" },
+    activate: {
+      route_name: "production",
+      config,
+      production_hostnames: [live],
+      version_hostnames: [{ hostname: histHost, version_id: "ver_hist_1" }],
+    },
+  });
+
+  // Simulate a historical version finalized before post-finalize.json existed,
+  // and make metadata.json unreadable so any attempt to decode it fails closed.
+  const histRoot = versionRoot(rt, spaceId, "ver_hist_1");
+  rmSync(path.join(histRoot, "post-finalize.json"), { force: true });
+  const histMetadata = path.join(histRoot, "metadata.json");
+  chmodSync(histMetadata, 0o000);
+  try {
+    await deploy(rt, {
+      spaceId,
+      versionId: "ver_hist_2",
+      files: { "index.html": "Next v2" },
+      activate: {
+        route_name: "production",
+        config,
+        production_hostnames: [live],
+        version_hostnames: [
+          { hostname: histHost, version_id: "ver_hist_1" },
+          { hostname: v2Host, version_id: "ver_hist_2" },
+        ],
+      },
+    });
+
+    const spacePath = `${RUNTIME_HTTP_API_BASE}/spaces/${spaceId}`;
+    await apiJson(
+      rt,
+      "PUT",
+      `${spacePath}/hostname-intent`,
+      "update_hostname_intent",
+      { space_id: spaceId },
+      {
+        production_hostnames: [live, alias],
+        version_hostnames: [
+          { hostname: histHost, version_id: "ver_hist_1" },
+          { hostname: v2Host, version_id: "ver_hist_2" },
+        ],
+      },
+    );
+
+    expect(await (await get(rt, histHost, "/")).text()).toBe("Historical v1");
+    expect(await (await get(rt, live, "/")).text()).toBe("Next v2");
+    expect(await (await get(rt, alias, "/")).text()).toBe("Next v2");
+
+    // A brand-new unindexed binding to the same historical version must still
+    // run full admission verification (and fail closed when metadata.json is unreadable).
+    const refused = await api(
+      rt,
+      "PUT",
+      `${spacePath}/hostname-intent`,
+      "update_hostname_intent",
+      { space_id: spaceId },
+      {
+        production_hostnames: [live, alias],
+        version_hostnames: [
+          { hostname: histHost, version_id: "ver_hist_1" },
+          { hostname: unindexedHost, version_id: "ver_hist_1" },
+          { hostname: v2Host, version_id: "ver_hist_2" },
+        ],
+      },
+    );
+    expect(refused.status).toBe(503);
+    expect(await errorCode(refused)).toBe("private_storage_unavailable");
+  } finally {
+    chmodSync(histMetadata, 0o644);
+  }
+});
+
 test("a Functions version dispatches its compiled routes; everything else routes normally", async () => {
   const host = "functions-routes.test";
   await deploy(rt, {

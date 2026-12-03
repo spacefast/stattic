@@ -102,7 +102,13 @@ function _stattic_functions_config_read(string $versionRoot): array
 /** @return array|false|null A finalize record, an unreadable record, or a released build without one. */
 function _stattic_read_post_finalize_progress(string $versionRoot): array|false|null
 {
-    $read = _sf_pointer_read('post-finalize', $versionRoot . '/post-finalize.json');
+    $path = $versionRoot . '/post-finalize.json';
+    // Absence is the common case for historical versions: avoid the pointer
+    // reader's warning-emitting open before verifying absence.
+    if (!is_file($path) && _sf_path_verifiably_absent($path)) {
+        return null;
+    }
+    $read = _sf_pointer_read('post-finalize', $path);
     if ($read['kind'] === 'absent') return null;
     $progress = $read['value'];
     if (!is_array($progress) || !_stattic_is_sha256_hex($progress['input_sha256'] ?? null)

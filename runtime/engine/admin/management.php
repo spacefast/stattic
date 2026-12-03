@@ -645,9 +645,10 @@ function _stattic_runtime_refuse_pending_finalize(): never
     _stattic_problem_response(503, 'private_storage_unavailable', 'The version is still committing finalize artifacts. Retry shortly.');
 }
 
-function _stattic_runtime_require_hostname_versions_complete(string $privateRoot, string $spaceId, array $routes, ?array $activation = null): void
+function _stattic_runtime_require_hostname_versions_complete(string $privateRoot, string $spaceId, array $routes, ?array $activation = null, array &$versionStateCache = []): void
 {
     $routing = [];
+    $routing['version_state'] = &$versionStateCache;
     if ($activation !== null) {
         $routing['targets'][$activation['route_name']] = $activation;
     }
@@ -1595,7 +1596,8 @@ function _stattic_runtime_put_hostname_intent(string $privateRoot, string $space
 {
     $body = _stattic_json_body();
     $routes = _stattic_runtime_routes_from_hostname_intent('production', $body);
-    _stattic_runtime_require_hostname_versions_complete($privateRoot, $spaceId, $routes);
+    $versionStateCache = [];
+    _stattic_runtime_require_hostname_versions_complete($privateRoot, $spaceId, $routes, null, $versionStateCache);
     $spaceRoot = _stattic_space_root($privateRoot, $spaceId);
     $previous = _stattic_runtime_space_routing_doc($spaceRoot, 'intent');
     $previousPriorities = _stattic_runtime_access_sweep_entries($previous, null)['priorities'];
@@ -1614,7 +1616,7 @@ function _stattic_runtime_put_hostname_intent(string $privateRoot, string $space
                     $privateRoot . '/routes/index.lock',
                 ], $previousPriorities);
             }
-        });
+        }, $versionStateCache);
     }
     if ($previous !== null && !_stattic_runtime_hostname_intent_changed($previous, $routes)) {
         _stattic_json_response(200, [
@@ -1635,7 +1637,7 @@ function _stattic_runtime_put_hostname_intent(string $privateRoot, string $space
     );
     _stattic_runtime_prepare_purge($privateRoot, $spaceId, $hostnames, 'hostname_intent_updated', $priorities);
     _stattic_runtime_store_hostname_intent_from_snapshot($privateRoot, $spaceId, $routes, $previous, $claims);
-    _stattic_runtime_update_route_index($privateRoot, $spaceId);
+    _stattic_runtime_update_route_index($privateRoot, $spaceId, null, $versionStateCache);
     // Purge each changed mapping's whole host, including additions that may
     // have cached a miss. Unchanged retained-version hosts keep their cache.
     _stattic_json_response(200, [
@@ -1843,10 +1845,11 @@ function _stattic_runtime_write_route_pointer(string $privateRoot, string $space
     // and a route write carrying no intent must not start rejecting bodies it
     // never inspected.
     $intentRoutes = $storeIntent ? _stattic_runtime_routes_from_hostname_intent($routeName, $body) : [];
+    $versionStateCache = [];
     _stattic_runtime_require_hostname_versions_complete($privateRoot, $spaceId, $intentRoutes, [
         'route_name' => $routeName,
         'version_id' => $versionId,
-    ]);
+    ], $versionStateCache);
     $intentChanged = $storeIntent
         && _stattic_runtime_hostname_intent_changed($previousIntent, $intentRoutes);
     $operationId = is_string($claims['operation_id'] ?? null)
@@ -1875,7 +1878,7 @@ function _stattic_runtime_write_route_pointer(string $privateRoot, string $space
     ) {
         // Repair a receipt persisted before the route-index generation was
         // published, before claiming the activation is already complete.
-        _stattic_runtime_update_route_index($privateRoot, $spaceId);
+        _stattic_runtime_update_route_index($privateRoot, $spaceId, null, $versionStateCache);
         return [
             'changed_paths' => [],
             'unchanged' => true,
@@ -1894,7 +1897,7 @@ function _stattic_runtime_write_route_pointer(string $privateRoot, string $space
     ) {
         // The guard above proves the receipt is present, so the event id is the
         // stored one. The durable queue independently owns any pending purge.
-        _stattic_runtime_update_route_index($privateRoot, $spaceId);
+        _stattic_runtime_update_route_index($privateRoot, $spaceId, null, $versionStateCache);
         return [
             'changed_paths' => [],
             'unchanged' => true,
@@ -2007,7 +2010,7 @@ function _stattic_runtime_write_route_pointer(string $privateRoot, string $space
     // it: that record is a promise the activation is already SERVING. The
     // activation event id is the response's and the pointer's receipt. The
     // journal copy is a diagnostic, never a delivery.
-    _stattic_runtime_update_route_index($privateRoot, $spaceId);
+    _stattic_runtime_update_route_index($privateRoot, $spaceId, null, $versionStateCache);
     $activationEventId = _stattic_runtime_management_event_id($claims, $routeEvent);
     _stattic_runtime_journal_management_diagnostic($privateRoot, $claims, $routeEvent);
     _stattic_runtime_store_route_activation_event_id(

@@ -488,15 +488,15 @@ function _stattic_runtime_rebuild_route_index(string $privateRoot): void
     });
 }
 
-function _stattic_runtime_update_route_index(string $privateRoot, string $spaceId, ?callable $beforePublish = null): void
+function _stattic_runtime_update_route_index(string $privateRoot, string $spaceId, ?callable $beforePublish = null, array &$versionStateCache = []): void
 {
-    _stattic_runtime_with_route_index_lock($privateRoot, static function () use ($privateRoot, $spaceId, $beforePublish): void {
+    _stattic_runtime_with_route_index_lock($privateRoot, static function () use ($privateRoot, $spaceId, $beforePublish, &$versionStateCache): void {
         // The overlay carries this Space's access state and route->version map,
         // and is what the serve path reads for both; it swaps before the route
         // pointer so a host that becomes reachable already has its access
         // answer on disk.
         _stattic_runtime_sync_space_overlay($privateRoot, $spaceId, $beforePublish);
-        _stattic_runtime_publish_route_index($privateRoot, $beforePublish);
+        _stattic_runtime_publish_route_index($privateRoot, $beforePublish, $spaceId, $versionStateCache);
     });
     // A version's preview database and media go with its last hostname.
     require_once __DIR__ . '/../shared/spacepress-preview.php';
@@ -505,11 +505,16 @@ function _stattic_runtime_update_route_index(string $privateRoot, string $spaceI
 }
 
 // Callers hold the index lock.
-function _stattic_runtime_publish_route_index(string $privateRoot, ?callable $beforePublish = null): void
+function _stattic_runtime_publish_route_index(string $privateRoot, ?callable $beforePublish = null, ?string $lockedSpaceId = null, array &$versionStateCache = []): void
 {
     $contributions = [];
     foreach (_stattic_runtime_space_roots_strict($privateRoot) as $spaceRoot) {
-        $contributions[] = _stattic_runtime_space_index_contribution($privateRoot, basename((string) $spaceRoot));
+        $contributionSpaceId = basename((string) $spaceRoot);
+        if ($lockedSpaceId !== null && $contributionSpaceId === $lockedSpaceId) {
+            $contributions[] = _stattic_runtime_space_index_contribution($privateRoot, $contributionSpaceId, $versionStateCache);
+        } else {
+            $contributions[] = _stattic_runtime_space_index_contribution($privateRoot, $contributionSpaceId);
+        }
     }
     $index = _stattic_runtime_index_from_contributions($privateRoot, $contributions);
     $split = _stattic_runtime_split_route_index($index['hostnames'], $index['host_routes']);
@@ -550,7 +555,7 @@ function _stattic_runtime_read_route_shard(string $path): ?array
     return ['hostnames' => $existing['hostnames'], 'host_routes' => $existing['host_routes']];
 }
 
-function _stattic_runtime_space_index_contribution(string $privateRoot, string $spaceId): array
+function _stattic_runtime_space_index_contribution(string $privateRoot, string $spaceId, array &$versionStateCache = []): array
 {
     $contribution = ['space_id' => $spaceId, 'hostnames' => [], 'routes' => [], 'canonical' => [], 'tombstones' => [], 'tombstone_reason' => null, 'tombstone_category' => null];
     $spaceRoot = _stattic_space_root($privateRoot, $spaceId);
@@ -558,6 +563,7 @@ function _stattic_runtime_space_index_contribution(string $privateRoot, string $
     if ($routesConfig !== null) {
         // Safe to memoize: nothing writes pointers while a contribution is built.
         $routing = [];
+        $routing['version_state'] = &$versionStateCache;
         foreach ($routesConfig['routes'] as $route) {
             if (!is_array($route)) {
                 continue;
@@ -853,9 +859,22 @@ function _stattic_runtime_resolve_route_target(string $privateRoot, string $spac
     return null;
 }
 
+function _stattic_runtime_cached_version_finalize_state(string $privateRoot, string $spaceId, string $versionId, array &$routing): string
+{
+    return $routing['version_state']['finalize'][$spaceId][$versionId]
+        ??= _stattic_version_finalize_state(_stattic_version_root($privateRoot, $spaceId, $versionId));
+}
+
 function _stattic_runtime_cached_version_admission(string $privateRoot, string $spaceId, string $versionId, array &$routing): string
 {
-    return $routing['admission'][$versionId] ??= _stattic_runtime_version_admission_state(_stattic_version_root($privateRoot, $spaceId, $versionId));
+    if (isset($routing['version_state']['admission'][$spaceId][$versionId])) {
+        return $routing['version_state']['admission'][$spaceId][$versionId];
+    }
+    $state = _stattic_runtime_cached_version_finalize_state($privateRoot, $spaceId, $versionId, $routing);
+    return $routing['version_state']['admission'][$spaceId][$versionId] = $state === 'unrecorded'
+        && _stattic_version_functions_routes_state(_stattic_version_root($privateRoot, $spaceId, $versionId)) !== 'ready'
+        ? 'dispatch_unknown'
+        : $state;
 }
 
 function _stattic_runtime_published_route_version(string $privateRoot, string $spaceId, string $routeName, array &$routing): ?string
@@ -870,9 +889,21 @@ function _stattic_runtime_published_route_version(string $privateRoot, string $s
 function _stattic_runtime_admitted_binding_version(string $privateRoot, string $spaceId, array $route, array $resolved, array &$routing, bool $publishing = false): ?string
 {
     $desiredVersion = $resolved['version_id'];
+    $routeName = $resolved['route_name'] ?? null;
+    // For a direct version binding with no post-finalize.json, both
+    // 'unrecorded' and 'dispatch_unknown' admit the version whenever the
+    // published route index already carries that binding. Checking the cached
+    // route shard first avoids reading and JSON-decoding multi-MB metadata.json
+    // files for thousands of historical versions under the space write lock.
+    if (
+        $routeName === null
+        && _stattic_runtime_cached_version_finalize_state($privateRoot, $spaceId, $desiredVersion, $routing) === 'unrecorded'
+        && _stattic_runtime_index_has_binding($privateRoot, $spaceId, $route, null, $desiredVersion, $routing)
+    ) {
+        return $desiredVersion;
+    }
     $desiredState = _stattic_runtime_cached_version_admission($privateRoot, $spaceId, $desiredVersion, $routing);
     $held = in_array($desiredState, ['pending', 'dispatch_unknown'], true);
-    $routeName = $resolved['route_name'] ?? null;
     $location = _stattic_runtime_route_path_prefix($route);
     $version = $desiredVersion;
     if ($routeName !== null && ($held || ($publishing && $location === '/'))) {
@@ -904,7 +935,14 @@ function _stattic_runtime_index_has_binding(string $privateRoot, string $spaceId
     $name = str_contains($hostname, '*')
         ? ($pointer['wildcards'] ?? null)
         : ($pointer['shards'][_stattic_runtime_route_host_shard($hostname)] ?? null);
-    $shard = is_string($name) ? _stattic_v4_include_artifact($privateRoot . '/routes/' . $name) : null;
+    if (is_string($name)) {
+        if (!array_key_exists($name, $routing['shards'] ?? [])) {
+            $routing['shards'][$name] = _stattic_v4_include_artifact($privateRoot . '/routes/' . $name);
+        }
+        $shard = $routing['shards'][$name];
+    } else {
+        $shard = null;
+    }
     if ($shard === false) {
         throw new RuntimeException('Runtime route shard is unavailable.');
     }

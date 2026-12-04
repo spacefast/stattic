@@ -20,6 +20,7 @@ import path from "node:path";
 import { z } from "zod";
 
 import { prepareZeroV2SourcePublish } from "../../packages/cli/src/zero-v2-source-publish.ts";
+import { runtimeLogEntrySchema } from "../../packages/common/src/contracts/partner.ts";
 import {
   RUNTIME_HTTP_API_BASE,
   RUNTIME_INSTANCE_ID,
@@ -60,6 +61,7 @@ test("a SpacePress preview seeds its own SQLite database and promote initializes
       rootPassword: "disposable-zero-v2-proof",
       flavor: "mariadb",
     });
+    const phpLog = path.join(work, "php-error.log");
     const directVersion = "ver_direct_receipt";
     const previewVersion = "ver_worker_recovery";
     const blockedArtifact = path.join(work, "block-finalize-artifact");
@@ -95,7 +97,7 @@ process.exit(result.status ?? 1);`,
     });
     const workerHost = `127.0.0.1:${edge.port}`;
     rt = await startRuntime({
-      phpIni: { "curl.cainfo": tls.certificate },
+      phpIni: { "curl.cainfo": tls.certificate, error_log: phpLog },
       env: {
         SPACEFAST_FUNCTIONS_DISPATCH_TOKEN: "disposable-preview-dispatch",
         SPACEFAST_RUNTIME_BIN: native,
@@ -235,6 +237,12 @@ add_action('sf_preview_test_job', static function () {
     writeFileSync(
       path.join(project, "sp/app/page.tsx"),
       "export default function Home(){return <main><h1>SpacePress preview page</h1></main>;}",
+    );
+    mkdirSync(path.join(project, "sp/app/broken"));
+    const renderFailure = "Test render exception <internal>";
+    writeFileSync(
+      path.join(project, "sp/app/broken/page.tsx"),
+      `export default function Broken(){throw new Error(${JSON.stringify(renderFailure)});}`,
     );
     const publish = async (versionId: string, note: string, column = "") => {
       config(column);
@@ -445,6 +453,55 @@ add_action('sf_preview_test_job', static function () {
     assert.match(body, /SpacePress preview page/);
     assert.ok(existsSync(path.join(previewDir("ver_next"), "ready.json")));
     assert.deepEqual(await titles(versionHost("ver_next")), ["Preview note"]);
+
+    const failures = await Promise.all(
+      (
+        [
+          [LIVE, "ver_live"],
+          [versionHost("ver_next"), "ver_next"],
+        ] as const
+      ).map(async ([host, versionId]) => {
+        const response = await get(rt!, host, "/broken/");
+        const html = await response.text();
+        const requestId = response.headers.get("x-spacefast-request-id");
+        assert.equal(response.status, 500, html + rt!.diagnostics());
+        assert.match(html, /Something went wrong/);
+        assert.doesNotMatch(html, /Test render exception|JsError/);
+        assert.match(requestId ?? "", /^spr_[a-f0-9]{24}$/);
+        assert.ok(html.includes(`<code>${requestId}</code>`));
+        return { requestId, versionId };
+      }),
+    );
+    assert.notEqual(failures[0]?.requestId, failures[1]?.requestId);
+    const marker = "sf-log/1 ";
+    const appLogs = readFileSync(phpLog, "utf8")
+      .split("\n")
+      .filter((line) => line.includes(marker))
+      .map((line) =>
+        runtimeLogEntrySchema.parse(JSON.parse(line.slice(line.indexOf(marker) + marker.length))),
+      );
+    for (const { requestId, versionId } of failures) {
+      const entries = appLogs.filter((entry) => entry.requestId === requestId);
+      assert.deepEqual(
+        entries.map((entry) => ({
+          level: entry.level,
+          versionId: entry.versionId,
+          handlerName: entry.handlerName,
+          message: entry.message,
+          source: entry.metadata["spacefast.source"],
+        })),
+        [
+          {
+            level: "error",
+            versionId,
+            handlerName: "broken",
+            message: `SpacePress page broken failed: SpacePress\\JsError: ${renderFailure}`,
+            source: "box",
+          },
+        ],
+      );
+    }
+
     // Action Scheduler enqueue, unique deduplication, claim, and run work end-to-end
     // on the preview's SQLite database without touching live MySQL tables.
     const asProbe = await get(

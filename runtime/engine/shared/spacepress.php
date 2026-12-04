@@ -288,6 +288,9 @@ function _stattic_spacepress_bind_wordpress(): void
         _stattic_spacepress_guard_wp_mail();
         add_filter('sp_connectors_call', '_stattic_spacepress_connectors_call', 10, 5);
         add_action('sp_log', '_stattic_spacepress_log', 10, 3);
+        if (!$initializing) {
+            require_once __DIR__ . '/spacepress-page-log.php';
+        }
 
         add_filter('automatic_updater_disabled', '__return_true');
         add_filter('auto_update_core', '__return_false');

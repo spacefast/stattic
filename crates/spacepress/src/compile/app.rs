@@ -364,7 +364,7 @@ impl Compiler<'_, '_> {
         if name == "LoginForm" {
             self.route_private();
         }
-        if !matches!(name, "Link" | "Pagination" | "Search") {
+        if !matches!(name, "FileList" | "Link" | "Pagination" | "Search") {
             self.route_opaque(name);
         }
         let ExprKind::Object(fields) = &props.kind else {
@@ -389,6 +389,7 @@ impl Compiler<'_, '_> {
             "EmailBody" | "EmailText" => &["children"],
             "EmailButton" => &["href", "children"],
             "Content" | "Html" => &["value"],
+            "FileList" => &["paths"],
             "Comments" => &["for", "className"],
             "Live" => &["id", "children"],
             "LoginForm" => &["className", "submitLabel", "notices", "links"],
@@ -511,6 +512,24 @@ impl Compiler<'_, '_> {
                         "\\SpacePress\\Render\\Live::region({}, fn () => {children})",
                         php_str(&id)
                     ),
+                    Ty::Html,
+                ))
+            }
+            "FileList" => {
+                let Some(paths) = get("paths") else {
+                    return err_help(
+                        span,
+                        "`<FileList>` needs `paths`",
+                        "write `<FileList paths={['/downloads/guide.pdf']} />`",
+                    );
+                };
+                let out = self.expr(paths)?;
+                let out = self.finish_value(out, paths.span)?;
+                if !assignable(&out.ty, &Ty::Array(Box::new(Ty::Str))) {
+                    return err(paths.span, "`<FileList paths>` takes an array of strings");
+                }
+                Ok(Out::atom(
+                    format!("\\SpacePress\\Render\\FileList::render({})", out.php),
                     Ty::Html,
                 ))
             }

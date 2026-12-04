@@ -562,7 +562,21 @@ pub(crate) fn compile_response_table(
         );
     }
 
-    if let Some(residue) = rules.residue() {
+    // For a homepage selected over an inferred listing, route through the
+    // existing rewrite lane so admission checks both / and the file's own URL.
+    let homepage_source = if input.serving_config.get("listingInferred") == Some(&Value::Bool(true))
+        && table
+            .get("/")
+            .is_some_and(|entry| entry.status == 200 && entry.action.is_none())
+    {
+        served_by.get("/").copied()
+    } else {
+        None
+    };
+    if homepage_source.is_some() {
+        table.insert("/".into(), ResponseEntry::not_found());
+    }
+    if let Some(residue) = rules.residue(homepage_source) {
         let mut entry = ResponseEntry::bodyless(0, BTreeMap::new());
         entry.action = Some(residue);
         entry.cache_class = None;
@@ -623,6 +637,7 @@ pub(crate) fn compile_response_table(
             continue;
         }
         rules.bind(entry, key);
+        entry.rules_first |= key == "/" && homepage_source.is_some();
     }
 
     table
@@ -957,13 +972,30 @@ impl<'a> RuleIndex<'a> {
     /// ordered-rule shape the serve path walks — an exact map keyed by path
     /// plus first-segment-bucketed patterns — so `order` still decides between
     /// them and redirects stay first-match-wins.
-    fn residue(&self) -> Option<Value> {
+    fn residue(&self, homepage_source: Option<&str>) -> Option<Value> {
         let mut placed_hostnames = BTreeSet::new();
-        let redirects_exact: Map<String, Value> = self
+        let mut redirects_exact: Map<String, Value> = self
             .redirects_exact
             .iter()
             .map(|(path, rules)| (path.clone(), hoist_bucket(rules, &mut placed_hostnames)))
             .collect();
+        if let Some(path) = homepage_source {
+            let destination = path
+                .split('/')
+                .map(|segment| spacepress::uri::encode(segment, true))
+                .collect::<Vec<_>>()
+                .join("/");
+            // An omitted order sorts last, after publisher rules for /.
+            redirects_exact
+                .entry("/")
+                .or_insert_with(|| Value::Array(Vec::new()))
+                .as_array_mut()
+                .expect("exact redirect bucket")
+                .push(json!({
+                    "action": "rewrite", "destination": format!("/{destination}"),
+                    "status": 200, "force": true,
+                }));
+        }
         let redirects_pattern = hoist_rules(self.redirects_pattern, &mut placed_hostnames);
         let headers_exact: Map<String, Value> = self
             .headers_exact

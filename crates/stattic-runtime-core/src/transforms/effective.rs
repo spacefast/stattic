@@ -326,20 +326,20 @@ pub fn resolve_effective_config(input: ResolveEffectiveInput) -> ResolveEffectiv
         })
         .flatten();
     let inferred_index = fallback_homepage.clone().or(inferred_index);
-    let listing = config
-        .get("listing")
-        .and_then(Value::as_bool)
-        .unwrap_or(listing_default && !spa_fallback);
+    let declared_index = config.get_mut("index").and_then(|value| {
+        let path = value.as_str()?.trim_start_matches('/').to_owned();
+        *value = Value::String(path.clone());
+        Some(path)
+    });
+    let listing_override = config.get("listing").and_then(Value::as_bool);
+    let listing = listing_override.unwrap_or(listing_default && !spa_fallback);
+    let listing_inferred = listing && listing_override.is_none();
     config
         .entry("listing")
         .or_insert_with(|| Value::Bool(listing));
     // `index` names the homepage only. A directory URL always resolves its
     // `index.html`, the file every static generator and prerenderer writes, so
     // pinning an app shell as the homepage never hides prerendered subpages.
-    let declared_index = config
-        .get("index")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
     let index = config
         .entry("index")
         .or_insert_with(|| {
@@ -388,8 +388,8 @@ pub fn resolve_effective_config(input: ResolveEffectiveInput) -> ResolveEffectiv
         });
     }
     // Folders answer only their `index.html`, as on every major static host. A
-    // custom `index` names the homepage alone, so say which folders that
-    // leaves without a page instead of letting them 404 after a green publish.
+    // custom `index` names the homepage alone, so explain how to make a
+    // nested file with the same name answer its own folder URL.
     // Only a name the publisher wrote counts: an inferred homepage (the lone
     // root file, a 200-fallback shell, a root `404.html`) never renamed folder
     // indexes, and its nested namesakes lose nothing.
@@ -408,7 +408,7 @@ pub fn resolve_effective_config(input: ResolveEffectiveInput) -> ResolveEffectiv
                 severity: "warning",
                 code: "custom_index_not_folder_index",
                 message: format!(
-                    "index \"{name}\" names only the homepage. Folders serve their own index.html, so /{first}/ has no page: rename {first}/{name} to {first}/index.html."
+                    "index \"{name}\" names only the homepage. To serve {first}/{name} at /{first}/, rename it to {first}/index.html."
                 ),
                 path: "index",
                 details: Some(json!({
@@ -422,13 +422,13 @@ pub fn resolve_effective_config(input: ResolveEffectiveInput) -> ResolveEffectiv
     {
         let (message, details) = if public_html.is_empty() {
             (
-                "No HTML files were found in the root of this version, so it serves in files mode with directory listing enabled.".into(),
+                "Spacefast generated a file page because this version has no homepage.".into(),
                 json!({ "publicHtmlCount": 0, "rootHtmlCount": 0 }),
             )
         } else {
             (
                 format!(
-                    "{} HTML files are possible homepage candidates, so the version serves in files mode until an index is selected.",
+                    "Spacefast generated a file page because {} HTML files could be the homepage. Set an index to choose one.",
                     public_html.len()
                 ),
                 json!({ "publicHtmlCount": public_html.len(), "rootHtmlCount": root_html.len() }),
@@ -466,7 +466,7 @@ pub fn resolve_effective_config(input: ResolveEffectiveInput) -> ResolveEffectiv
         });
     }
 
-    let serving = json!({
+    let mut serving = json!({
         "index": index,
         "fallback": fallback,
         "cleanUrls": clean_urls,
@@ -482,6 +482,10 @@ pub fn resolve_effective_config(input: ResolveEffectiveInput) -> ResolveEffectiv
     runtime.insert("clean_urls".into(), Value::Bool(clean_urls));
     runtime.insert("listing".into(), Value::Bool(listing));
     runtime.insert("viewer".into(), Value::Bool(listing));
+    if listing_inferred {
+        serving["listingInferred"] = Value::Bool(true);
+        runtime.insert("listingInferred".into(), Value::Bool(true));
+    }
     runtime.insert("meta".into(), serving["meta"].clone());
     if let Some(inject) = inject {
         runtime.insert("inject".into(), inject);
@@ -541,6 +545,9 @@ pub fn build_runtime_payload(input: RuntimePayloadInput) -> Value {
             target.into(),
             serving.get(source).cloned().unwrap_or(Value::Null),
         );
+    }
+    if serving.get("listingInferred").and_then(Value::as_bool) == Some(true) {
+        payload.insert("listingInferred".into(), Value::Bool(true));
     }
     if !inject.is_empty() {
         payload.insert("inject".into(), Value::Object(inject));
@@ -1323,6 +1330,11 @@ mod tests {
             .issues
             .iter()
             .any(|issue| issue.code == "files_mode_inferred"));
+
+        let chosen = resolve(json!({ "index": "home.html" }).as_object().cloned());
+        assert_eq!(chosen.serving["index"], "home.html");
+        assert_eq!(chosen.serving["listing"], true);
+        assert_eq!(chosen.serving["listingInferred"], true);
 
         let spa = resolve(Some(Map::from_iter([(
             "fallback".into(),

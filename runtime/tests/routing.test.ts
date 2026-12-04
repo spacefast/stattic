@@ -1075,22 +1075,21 @@ test("W7.1 a clean URL never resolves to a literal `<name>.html/` directory inde
   expect((await get(rt, "htmldir.test", "/weird")).status).toBe(404);
 });
 
-test("a version with no index compiles a directory listing per directory", async () => {
+test("uploads without a homepage get a file page without configuration", async () => {
   await deploy(rt, {
     spaceId: "spc_files",
     versionId: "ver_files_1",
-    metadata: { mode: "files", title: "Drop" },
+    metadata: { title: "Drop" },
     files: {
       "report.pdf.txt": "report\n",
       "notes.md": "---\nraw: true\n---\n# notes\n",
-      "data/items.json": "[]\n",
-      "SF.JSONC": '{ "private": true }\n',
-      ".SF/CONFIG.JSON": '{ "private": true }\n',
+      "data/résumé & notes!(2026).txt": "download\n",
+      "SF.JSONC": '{ "private": true }',
+      ".SF/CONFIG.JSON": '{ "private": true }',
     },
-    serving: { config: { listing: true, viewer: false } },
     activate: {
       route_name: "production",
-      config: publicAccessConfig({ mode: "files" }),
+      config: publicAccessConfig(),
       production_hostnames: ["files.test"],
       version_hostnames: [],
     },
@@ -1108,13 +1107,63 @@ test("a version with no index compiles a directory listing per directory", async
   expect(html.indexOf('href="/data/"')).toBeLessThan(html.indexOf('href="/notes.md"'));
   expect(html.indexOf('href="/notes.md"')).toBeLessThan(html.indexOf('href="/report.pdf.txt"'));
 
-  const nested = await get(rt, "files.test", "/data/", { headers: { accept: "text/html" } });
+  const nested = await get(rt, "files.test", "/data/");
+  const downloadPath = "/data/r%C3%A9sum%C3%A9%20%26%20notes%21%282026%29.txt";
   expect(nested.status).toBe(200);
-  expect(await nested.text()).toContain('href="/data/items.json"');
+  expect(await nested.text()).toContain(`href="${downloadPath}">résumé &amp; notes!(2026).txt</a>`);
+  expect(await (await get(rt, "files.test", downloadPath)).text()).toBe("download\n");
 
   const canonical = await get(rt, "files.test", "/data");
   expect(canonical.status).toBe(308);
   expect(canonical.headers.get("location")).toBe("/data/");
+});
+
+const CHOSEN_HOMEPAGE = "<h1>Chosen homepage</h1>\n";
+const PREPARED_HOMEPAGE = {
+  serving: {
+    config: {
+      index: "home.html",
+      listing: true,
+      listingInferred: true,
+      pages: { routes: { "/": { index: "index-root" } }, previews: {} },
+    },
+  },
+  pageArtifacts: { "index-root": "<h1>Prepared listing</h1>\n" },
+};
+
+test.each([
+  ["homepage", { serving: { config: { index: "/home.html" } } }, true],
+  ["prepared-homepage", PREPARED_HOMEPAGE, true],
+  ["missing-homepage", { serving: { config: { index: "missing.html" } } }, false],
+  ["explicit-listing", { serving: { config: { index: "home.html", listing: true } } }, false],
+] as const)("directory listing and homepage precedence for %s", async (kind, publish, homepage) => {
+  const hostname = `${kind}.test`;
+  await deploy(rt, {
+    spaceId: `spc_${kind.replaceAll("-", "_")}`,
+    versionId: "ver_listing_precedence_1",
+    files: {
+      "home.html": CHOSEN_HOMEPAGE,
+      "about.html": "<h1>About</h1>\n",
+      "downloads/guide.txt": "download\n",
+    },
+    ...publish,
+    activate: {
+      route_name: "production",
+      config: publicAccessConfig(),
+      production_hostnames: [hostname],
+      version_hostnames: [],
+    },
+  });
+
+  const root = await get(rt, hostname, "/");
+  expect(root.status).toBe(200);
+  const body = await root.text();
+  if (homepage) expect(body).toBe(CHOSEN_HOMEPAGE);
+  else expect(body).toContain('href="/downloads/"');
+
+  const directory = await get(rt, hostname, "/downloads/");
+  expect(directory.status).toBe(200);
+  expect(await directory.text()).toContain('href="/downloads/guide.txt"');
 });
 
 test("committed index documents answer their directory even when the index knob is off", async () => {
@@ -1140,6 +1189,32 @@ test("committed index documents answer their directory even when the index knob 
   const slashless = await get(rt, "indexoff.test", "/docs");
   expect(slashless.status).toBe(308);
   expect(slashless.headers.get("location")).toBe("/docs/");
+});
+
+test("a private index document leaves its public directory listing visible", async () => {
+  const hostname = "private-index.test";
+  const listing = '<h1>Downloads</h1><a href="/downloads/guide.txt">Guide</a>\n';
+  await deploy(rt, {
+    spaceId: "spc_private_index",
+    versionId: "ver_private_index_1",
+    files: { "downloads/index.html": "<h1>Private document</h1>", "downloads/guide.txt": "guide" },
+    serving: {
+      private_sources: ["downloads/index.html"],
+      config: { pages: { routes: { "/downloads/": { index: "index-downloads" } }, previews: {} } },
+    },
+    pageArtifacts: { "index-downloads": listing },
+    activate: {
+      route_name: "production",
+      config: publicAccessConfig(),
+      production_hostnames: [hostname],
+      version_hostnames: [],
+    },
+  });
+
+  const directory = await get(rt, hostname, "/downloads/");
+  expect(directory.status).toBe(200);
+  expect(await directory.text()).toBe(listing);
+  expect((await get(rt, hostname, "/downloads/index.html")).status).toBe(404);
 });
 
 test("a single HTML file becomes the version's index", async () => {

@@ -1,7 +1,7 @@
 {
-  "revision": "746c5d8864f5e186eee3d498f393247bf3911f13",
-  "sourceHash": "45549b57a746e654daf854d551a28fde8d997d451e84e4d53da891f2c1e7a1b3",
-  "manifestSha256": "3d794c379f217793e0ac5754de2ee1bf5b4f2a8e54d9c1e477f06c4d8b98a794",
+  "revision": "6414065ebed70c20a8516dcd71c1c281bcbba6e6",
+  "sourceHash": "1cc6aa7eca22b06e11133c53b6fd8a4b3fd5faaaa26c129570756642d6df640e",
+  "manifestSha256": "00ea2a93b749b7366f75c3da9409497202a5d6f2d5ccea5c2b231aab0278707b",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "2bbd991a8d84cf8b39be5639b183353d07f786731a6988a80fa22c7359ea6ffb"
+      "sha256": "b0c9fcc11b61b62c982bb0861286e0cf818125c01456ba13299c2fd09d89c746"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "ae9e1ba10e3a90bcfd5e63f720b138dcb3c09108cbe6d8c6f9a5345ff562b0d5"
+      "sha256": "ceb130f92fc2ebe08b0c5c548b09a27e3bd52b5c35a1d44442a79ea4286e581e"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -69,11 +69,11 @@
     },
     {
       "path": "crates/spacepress/LICENSING.md",
-      "sha256": "17de3b900b43c211ca14d36fd06ca16e5b8fdc4d919e5098ce10a5099884a16a"
+      "sha256": "48cb8275d6b43e57488bd9aafd137ff211e7482432ab94a1630154fb50ab3b09"
     },
     {
       "path": "crates/spacepress/SOURCE.json",
-      "sha256": "23e121aede3cf62ad8507c5fd1b42bfdf66d190d61d6d715a8b867968917d337"
+      "sha256": "e532434ebcfd1eb1e579ccfb7dda67da313db56d5f0d20677a806b1c4a677589"
     },
     {
       "path": "crates/spacepress/build.rs",
@@ -1202,6 +1202,18 @@
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/Email.php",
       "sha256": "abd158aab885af618baf11fc281afc4ade76f997b88becc41f69f15c890fc397"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Render/FileList.html",
+      "sha256": "2bbb2fea0110797393e3013d1c394d05b64d9ee3b3b5d5b3b195c717b37f23f6"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Render/FileList.php",
+      "sha256": "f841903621120d6311efe4c7fab8862de1a93d3649994d9318b9f480304f727f"
+    },
+    {
+      "path": "crates/spacepress/runtime/SpacePress/Render/FileListRow.html",
+      "sha256": "a7e265d61fc5d4b2240929e61423d9a292554fa67d6678f0540dd49c0280c5d4"
     },
     {
       "path": "crates/spacepress/runtime/SpacePress/Render/Forms.php",
@@ -15565,7 +15577,7 @@
     },
     {
       "path": "crates/spacepress/src/app.rs",
-      "sha256": "343b05f9b59f76794d5592c859e5542b9be1ed150aff4b985917964e8598ca42"
+      "sha256": "dd1f1ea396d929c322b8727e43210f5a4a9f01b53bb8548461671c8dbf42a199"
     },
     {
       "path": "crates/spacepress/src/app_plugin.rs",
@@ -15809,7 +15821,7 @@
     },
     {
       "path": "crates/spacepress/src/compile/app.rs",
-      "sha256": "a838453a8497b2879b1a8a553b6a33cb267568c0a7a8127f7ff390da3b7ef3d9"
+      "sha256": "26a77f09c29a5bda68e79b6e1ea2461388e155859efd1b2f74d2b264f7751ff4"
     },
     {
       "path": "crates/spacepress/src/compile/classes.rs",
@@ -15876,6 +15888,10 @@
       "sha256": "763d1b55c4f4ce186e5b6227a9b47752b7ca7a29d0854ac703b9ba31eaefdafe"
     },
     {
+      "path": "crates/spacepress/src/file_list.rs",
+      "sha256": "a5a3a8f320e61eacb0d377e8a55da1ed8fee27774dd5b31f6ae8d7a68667f4a5"
+    },
+    {
       "path": "crates/spacepress/src/frontend.rs",
       "sha256": "c16f3f247b106606d104e5f28b4a3c94e34df634a4d106d27408be9740f2c654"
     },
@@ -15905,7 +15921,7 @@
     },
     {
       "path": "crates/spacepress/src/lib.rs",
-      "sha256": "28ad43d9d561e91c4410a39cce0c315c401a43ff42358d280e7d0e676d5b49cc"
+      "sha256": "b8f16bce073f5b5f03f8156fca7dea842b6dcbbadfc443c1de5a89dc2d214562"
     },
     {
       "path": "crates/spacepress/src/lint.rs",
@@ -16093,7 +16109,7 @@
     },
     {
       "path": "crates/spacepress/src/uri.rs",
-      "sha256": "a083f0dbf7b9ded47fad792045cbe10f6953e7dffdc1f2158212ca5ef216ff92"
+      "sha256": "e28e94b99f7416592cf49be9c353ff73cc604f8f2a3cf36c0025f925fc1397e2"
     },
     {
       "path": "crates/spacepress/src/value.rs",
@@ -16457,7 +16473,7 @@
     },
     {
       "path": "crates/stattic-runtime-core/src/artifacts.rs",
-      "sha256": "cb67adfab4359f4318a6e907113b186131120febc94fe17f87f4f0fdc12af082"
+      "sha256": "5c2352a18c29518c0f6758c7376b450659ecede1e81a9312fff7e08b284b1a30"
     },
     {
       "path": "crates/stattic-runtime-core/src/catalog.rs",
@@ -16625,7 +16641,7 @@
     },
     {
       "path": "crates/stattic-runtime-core/src/responses.rs",
-      "sha256": "a813de1d10cebc5a030fd8ebe46a50099d542fc3e095f68d8a58f338bb4f656b"
+      "sha256": "8e770e516209fcbee55a5843d6d46b44cf281e59b679f9a3224e27f84c5fbee7"
     },
     {
       "path": "crates/stattic-runtime-core/src/route_inventory.rs",
@@ -16681,7 +16697,7 @@
     },
     {
       "path": "crates/stattic-runtime-core/src/transforms/effective.rs",
-      "sha256": "6d946faae76a7a3ebcde3e4a69e707f44191dcb9fd8f08267c0b9e871c25ed15"
+      "sha256": "daa824105a4c5fb7ed3466654e5e7fa0866655322b89fb835a45ea55994a8c7f"
     },
     {
       "path": "crates/stattic-runtime-core/src/transforms/html.rs",
@@ -30765,7 +30781,7 @@
     },
     {
       "path": "runtime/tests/access-rules.test.ts",
-      "sha256": "454140adfd8d1b274a7d0d28d8997c17829f541f5f6a8e0d836e8eed3445d00d"
+      "sha256": "5a694c44684bdcedb9b333459bb9c6b72de9d27cb9c8b35e41207ff1f3b39846"
     },
     {
       "path": "runtime/tests/access-security-helpers.test.ts",
@@ -31217,7 +31233,7 @@
     },
     {
       "path": "runtime/tests/routing.test.ts",
-      "sha256": "53954b3f96631e1c6b3694e3ec39f9a92c414d133d6919764298fb77d4a37ecc"
+      "sha256": "2748279b5d8665f291a6e700d70c623f1da71c337ef57d8d36988b012f23fe11"
     },
     {
       "path": "runtime/tests/run-ci.sh",

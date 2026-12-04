@@ -585,6 +585,7 @@ pub const EXPORTS: &[&str] = &[
     "apiReference",
     "Comments",
     "Content",
+    "FileList",
     "Html",
     "Image",
     "Link",

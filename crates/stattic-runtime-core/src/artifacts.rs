@@ -25,6 +25,9 @@ use crate::serving_paths::DIRECTORY_INDEX_SUFFIX;
 use crate::storage::put_blob;
 use crate::transforms::{resolve_effective_config, ResolveEffectiveInput};
 
+#[cfg(not(target_family = "wasm"))]
+const INFERRED_LISTING_MAX_ENTRIES: usize = 5_000;
+
 /// The committed paths that are publicly served: not convention/config files,
 /// not dotfiles. Explicit compressed files keep their own public URLs.
 pub fn public_files(files: &BTreeMap<String, FileMeta>, private: &BTreeSet<String>) -> Vec<String> {
@@ -86,6 +89,17 @@ pub fn compile_listings(
     if public.is_empty() {
         return Ok(Vec::new());
     }
+    let listing_inferred = config.get("listingInferred").and_then(Value::as_bool) == Some(true);
+    let root_has_index = listing_inferred
+        && config
+            .get("index")
+            .and_then(Value::as_str)
+            .is_some_and(|index| public.iter().any(|path| path == index));
+    let entry_limit = if listing_inferred {
+        INFERRED_LISTING_MAX_ENTRIES
+    } else {
+        usize::MAX
+    };
     let mut directories = BTreeMap::<String, (BTreeSet<String>, BTreeSet<String>)>::new();
     directories.entry(String::new()).or_default();
     for path in &public {
@@ -124,11 +138,9 @@ pub fn compile_listings(
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();
     for (directory, (dirs, names)) in directories {
-        let index = if directory.is_empty() {
-            "index.html".into()
-        } else {
-            format!("{directory}/index.html")
-        };
+        if names.contains("index.html") || (directory.is_empty() && root_has_index) {
+            continue;
+        }
         let route_path = if directory.is_empty() {
             "/".to_string()
         } else {
@@ -143,9 +155,6 @@ pub fn compile_listings(
             .and_then(Value::as_object)
             .and_then(|route| route.get("index"))
             .and_then(Value::as_str);
-        if files.contains_key(&index) {
-            continue;
-        }
         if let Some(artifact) = compiled_listing {
             let page = read_bounded(
                 &page_artifacts_root.join(format!("{artifact}.html")),
@@ -199,38 +208,22 @@ pub fn compile_listings(
         let mut fragments = Vec::new();
         let mut dirs: Vec<_> = dirs.into_iter().collect();
         dirs.sort_by(|left, right| natural_case_cmp(left, right));
-        for name in dirs {
-            let fragment = format!(
-                "<li><a href=\"/{}{}/\">{}/</a></li>",
-                escape_attr(&prefix),
-                escape_attr(&name),
-                escape_html(&name)
-            );
-            rows.push(ListingRow {
-                path: format!("{prefix}{name}/"),
-                sha: put_blob(blob_root, fragment.as_bytes())?,
-            });
-            fragments.push(fragment);
-        }
         let mut names: Vec<_> = names.into_iter().collect();
         names.sort_by(|left, right| natural_case_cmp(left, right));
-        for name in names {
-            if name == "index.html" {
-                continue;
-            }
-            let fragment = format!(
-                "<li><a href=\"/{}{}\">{}</a></li>",
-                escape_attr(&prefix),
-                escape_attr(&name),
-                escape_html(&name)
-            );
+        let paths = dirs
+            .into_iter()
+            .map(|name| format!("{prefix}{name}/"))
+            .chain(names.into_iter().map(|name| format!("{prefix}{name}")));
+        for path in paths.take(entry_limit) {
+            let fragment = spacepress::file_list::row(&format!("/{path}"));
             rows.push(ListingRow {
-                path: format!("{prefix}{name}"),
+                path,
                 sha: put_blob(blob_root, fragment.as_bytes())?,
             });
             fragments.push(fragment);
         }
-        let shell = format!("<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><style>{}body{{font-family:system-ui;margin:2rem;line-height:1.5}}</style></head><body><main><h1>{}</h1><ul>{LISTING_ROWS_MARKER}</ul></main></body></html>", escape_html(heading), theme, escape_html(heading));
+        let list = spacepress::file_list::list(LISTING_ROWS_MARKER);
+        let shell = format!("<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><style>{}body{{font-family:system-ui;margin:2rem;line-height:1.5}}</style></head><body><main><h1>{}</h1>{list}</main></body></html>", escape_html(heading), theme, escape_html(heading));
         let page = shell.replace(LISTING_ROWS_MARKER, &fragments.join(""));
         compiled.push(CompiledListing {
             directory,
@@ -412,13 +405,13 @@ pub fn resolve_serving_config(
     result.retain(|key, _| {
         matches!(
             key.as_str(),
-            "index" | "fallback" | "clean_urls" | "listing" | "viewer"
+            "index" | "fallback" | "clean_urls" | "listing" | "viewer" | "listingInferred"
         )
     });
     if let Some(viewer) = config.get("viewer") {
         result.insert("viewer".into(), viewer.clone());
     }
-    for key in ["spacefast_sdk", "pages"] {
+    for key in ["spacefast_sdk", "pages", "listingInferred"] {
         if let Some(value) = config.get(key) {
             result.insert(key.into(), value.clone());
         }
@@ -689,6 +682,42 @@ mod tests {
             fragment_source(temp.path(), &root.page_sha).unwrap()
         );
         assert!(listings.iter().any(|listing| listing.directory == "docs"));
+    }
+
+    #[test]
+    fn inferred_listings_bound_both_the_page_and_the_scoped_rows() {
+        let temp = tempdir().unwrap();
+        let config = json!({"listing":true,"listingInferred":true});
+        let entries = (1..=INFERRED_LISTING_MAX_ENTRIES)
+            .map(|number| format!("file{number}.txt"))
+            .chain(std::iter::once("docs/guide.txt".into()));
+        let files = entries
+            .map(|path| {
+                let info = file_meta(&path, b"content", None);
+                (path, info)
+            })
+            .collect();
+        let listings = compile_listings(
+            temp.path(),
+            temp.path(),
+            &files,
+            config.as_object().unwrap(),
+            &Map::new(),
+            &Map::new(),
+            &Map::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let root = listings
+            .iter()
+            .find(|listing| listing.directory.is_empty())
+            .unwrap();
+        let html = fragment_source(temp.path(), &root.page_sha).unwrap();
+
+        assert_eq!(root.rows.len(), INFERRED_LISTING_MAX_ENTRIES);
+        assert_eq!(root.rows[0].path, "docs/");
+        assert_eq!(html.matches("<li>").count(), INFERRED_LISTING_MAX_ENTRIES);
+        assert!(!html.contains(&format!("href=\"/file{INFERRED_LISTING_MAX_ENTRIES}.txt\"")));
     }
 
     // Adapted from the donor's finalize-level

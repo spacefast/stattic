@@ -80,6 +80,8 @@ const CACHE_VERSION = "ver_access_cache";
 const SCOPED_HOST = "scoped.access.test";
 const SCOPED_SPACE = "spc_access_scoped";
 const SCOPED_VERSION = "ver_access_scoped";
+const SCOPED_HOMEPAGE_HOST = "scoped-homepage.test";
+const SCOPED_HOMEPAGE_SPACE = "spc_scoped_homepage";
 const SESSION_HOST = "session.access.test";
 const SESSION_VERSION_HOST = "session-version.access.test";
 const SESSION_SPACE = "spc_access_session";
@@ -129,6 +131,7 @@ function spaceForHost(host: string): string {
     [PATH_SPACE, [PATH_HOST]],
     [CACHE_SPACE, [CACHE_HOST]],
     [SCOPED_SPACE, [SCOPED_HOST]],
+    [SCOPED_HOMEPAGE_SPACE, [SCOPED_HOMEPAGE_HOST]],
     [SESSION_SPACE, [SESSION_HOST, SESSION_VERSION_HOST]],
     [AUTHORITY_LRU_SPACE, [AUTHORITY_LRU_HOST]],
     [BOUNDARY_SPACE, [BOUNDARY_HOST, BOUNDARY_VERSION_HOST]],
@@ -2068,6 +2071,66 @@ test("Open callbacks union Link and member refs while a scoped Grant blocks broa
   const admitted = await get(runtime, SCOPED_HOST, "/docs/", { headers: { cookie: scopedPerson } });
   expect(admitted.status).toBe(200);
   expect(admitted.headers.get("cache-control")).toStartWith("private");
+});
+
+test("an inferred file page omits paths outside the visitor’s scope", async () => {
+  const hostname = "scoped-files.test";
+  await deploy(runtime, {
+    spaceId: "spc_scoped_files",
+    versionId: "ver_scoped_files_1",
+    files: { "report.txt": "published", "docs/secret.txt": "restricted" },
+    activate: {
+      route_name: "production",
+      config: projection({
+        mode: "public",
+        overrides: [{ scope: "/docs", mode: "limited" }],
+      }),
+      production_hostnames: [hostname],
+      version_hostnames: [],
+    },
+  });
+
+  const page = await get(runtime, hostname, "/");
+  expect(page.status).toBe(200);
+  const body = await page.text();
+  expect(body).toContain('href="/report.txt">report.txt</a>');
+  expect(body).not.toContain('href="/docs/"');
+  expect(body).not.toContain("secret.txt");
+  expect((await get(runtime, hostname, "/docs/secret.txt")).status).toBe(403);
+});
+
+test("a homepage selected over an inferred listing requires access to its source", async () => {
+  const homepage = "<h1>Member homepage</h1>\n";
+  const member = "member:mem_homepage";
+  await deploy(runtime, {
+    spaceId: SCOPED_HOMEPAGE_SPACE,
+    versionId: "ver_scoped_homepage_1",
+    files: {
+      "about.html": "<h1>About</h1>",
+      "contact.html": "<h1>Contact</h1>",
+      "docs/member home.html": homepage,
+    },
+    serving: { config: { index: "/docs/member home.html" } },
+    activate: {
+      route_name: "production",
+      config: projection({
+        mode: "public",
+        overrides: [{ scope: "/docs", mode: "limited" }],
+        memberRefs: [member],
+      }),
+      production_hostnames: [SCOPED_HOMEPAGE_HOST],
+      version_hostnames: [],
+    },
+  });
+
+  expect((await get(runtime, SCOPED_HOMEPAGE_HOST, "/")).status).toBe(403);
+  const cookie = await openAuthorities(SCOPED_HOMEPAGE_HOST, [member]);
+  const admitted = await get(runtime, SCOPED_HOMEPAGE_HOST, "/", {
+    headers: { cookie },
+  });
+  expect(admitted.status).toBe(200);
+  expect(admitted.headers.get("cache-control")).toStartWith("private");
+  expect(await admitted.text()).toBe(homepage);
 });
 
 test("a scope exclusion cannot be widened by an alternate spelling of the same path", async () => {

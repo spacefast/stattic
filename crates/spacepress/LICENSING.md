@@ -13,7 +13,7 @@ of WordPress. Everything else is MIT.
 | Path | What |
 |---|---|
 | `migrate/zero/wp/` | the offline WordPress importer, licensed under GPL-2.0-or-later |
-| `runtime/SpacePress/` | the PHP runtime, shipped as the `spacepress-runtime` plugin |
+| `runtime/SpacePress/` | the PHP runtime, shipped as the `spacepress-runtime` plugin (excluding the MIT markup templates listed below) |
 | `runtime/identity/` | the `spacepress-identity` plugin and its screens |
 | `runtime/admin/` | the `spacepress-admin` plugin and its screens, emitted unless `admin: false` |
 | `runtime/wp-plugin/` | the `spacepress-runtime` and `spacepress-app` plugin templates |
@@ -26,6 +26,7 @@ and every plugin that `spacepress build` and `spacepress plugin` emit from them.
 |---|---|
 | `src/`, `crates/`, `build.rs`, `Cargo.toml`, `Cargo.lock` | the Rust compiler and CLI |
 | `runtime/client/` | the typed TypeScript client |
+| `runtime/SpacePress/Render/FileList.html`, `runtime/SpacePress/Render/FileListRow.html` | shared HTML templates read by the static host renderer and the PHP runtime |
 | `types/` | the `"spacepress"` type declarations |
 | `packages/` | the npm packages, except the bundled WordPress code in `@spacepress/blocks` (below) |
 | `examples/`, `www/`, `skills/`, `scripts/`, `tests/` | examples, the website and documentation, agent skills, tooling and tests |

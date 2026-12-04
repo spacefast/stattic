@@ -2621,9 +2621,17 @@ function _stattic_runtime_read_version_source_route(
     $path = _stattic_runtime_version_files_param('path');
     $view = _stattic_runtime_version_files_param('view') ?? 'source';
     $channel = _stattic_runtime_version_files_param('channel');
+    $includeInternal = _stattic_runtime_version_files_flag('include_internal');
     if ($channel !== null) {
         if (!$readOnly || $view !== 'served') _stattic_problem_response(422, 'runtime_version_source_request_invalid', 'channel requires a served evidence read.');
         $channel = _stattic_runtime_id($channel, 'channel');
+    }
+    if ($includeInternal && ($readOnly || $view !== 'source' || $channel !== null || $uploadId !== null || $sha256 !== null)) {
+        _stattic_problem_response(
+            422,
+            'runtime_version_source_request_invalid',
+            'include_internal requires a finalized source path read.'
+        );
     }
     $rawMaxBytes = _stattic_runtime_version_files_param('max_bytes');
     if (!in_array($view, STATTIC_RUNTIME_VERSION_FILE_VIEWS, true)) {
@@ -2689,7 +2697,8 @@ function _stattic_runtime_read_version_source_route(
                 $versionId,
                 $path,
                 $view,
-                $readOnly
+                $readOnly,
+                $includeInternal
             );
         }
     } else {

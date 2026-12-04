@@ -6888,6 +6888,44 @@ check(
     'hideDetails preview gate names the preview host without disclosing the Space name'
 );
 
+// --- Internal SpacePress source bundle resolution (includeInternal) ---
+$spBundleBase = realpath(sys_get_temp_dir()) . '/sf-sp-bundle-resolve-' . bin2hex(random_bytes(6));
+$spBundleRoot = $spBundleBase . '/.stattic/storage';
+$spBundleSpace = 'spc_bundle_resolve';
+$spBundleVersion = 'ver_bundle_resolve';
+$spBundleVersionRoot = _stattic_version_root($spBundleRoot, $spBundleSpace, $spBundleVersion);
+mkdir($spBundleVersionRoot, 0o777, true);
+$spBundleSha = str_repeat('a', 64);
+file_put_contents(
+    $spBundleVersionRoot . '/metadata.json',
+    json_encode([
+        'spaceId' => $spBundleSpace,
+        'versionId' => $spBundleVersion,
+        STATTIC_RUNTIME_VERSION_CATALOG_KEY => [
+            'format' => STATTIC_RUNTIME_VERSION_CATALOG_FORMAT,
+            'spaceId' => $spBundleSpace,
+            'versionId' => $spBundleVersion,
+            'paths' => [
+                '.spacepress-source/app.spacepress.json' => [
+                    'source' => ['sha256' => $spBundleSha, 'size' => 128, 'contentType' => 'application/json'],
+                    'public' => false,
+                ],
+            ],
+            'variants' => [],
+        ],
+    ])
+);
+check(
+    _stattic_runtime_resolve_version_file($spBundleRoot, $spBundleSpace, $spBundleVersion, '.spacepress-source/app.spacepress.json', 'source', false, false) === null,
+    'version file resolution keeps internal SpacePress bundles hidden by default'
+);
+$spBundleResolved = _stattic_runtime_resolve_version_file($spBundleRoot, $spBundleSpace, $spBundleVersion, '.spacepress-source/app.spacepress.json', 'source', false, true);
+check(
+    is_array($spBundleResolved) && ($spBundleResolved['sha'] ?? null) === $spBundleSha && ($spBundleResolved['size'] ?? null) === 128,
+    'version file resolution returns internal SpacePress bundles when includeInternal is enabled'
+);
+_stattic_job_runner_unit_rm_recursive($spBundleBase);
+
 if ($failures !== []) {
     fwrite(STDERR, "unit.php FAILED:\n");
     foreach ($failures as $failure) {

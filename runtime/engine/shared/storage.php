@@ -1285,13 +1285,14 @@ function _stattic_runtime_resolve_version_file(
     string $versionId,
     string $path,
     string $view,
-    bool $readOnly = false
+    bool $readOnly = false,
+    bool $includeInternal = false
 ): ?array {
     if (!in_array($view, STATTIC_RUNTIME_VERSION_FILE_VIEWS, true)) {
         return null;
     }
     $path = _stattic_runtime_file_path_or_null($path, $readOnly);
-    if ($path === null || _stattic_path_is_internal_artifact($path)) {
+    if ($path === null || (!$includeInternal && _stattic_path_is_internal_artifact($path))) {
         return null;
     }
     // Warm path for catalogs past the whole-sidecar ceiling: one opcached

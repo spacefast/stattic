@@ -443,12 +443,15 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
     await expectUi(page.getByRole("heading", { name: "Shared with You" })).toBeVisible();
     const docsRow = page.getByRole("listitem").filter({ hasText: fixture.docs.title });
     await docsRow.getByRole("button", { name: "Accept" }).click();
+    const opened = context.waitForEvent("page");
     await docsRow.getByRole("link", { name: "Open" }).click();
-    await continueOnDoor(page, /^Continue as Robin$/);
+    const spacePage = await opened;
+    await continueOnDoor(spacePage, /^Continue as Robin$/);
     // An invite opens the whole Space, so it lands on its front page.
-    await page.waitForURL(docsUrl("/"));
-    await expectUi(page.getByRole("heading", { name: "flow-docs home" })).toBeVisible();
-    robinOnDocs = await signedInAs(page, fixture.docs.spaceId, fixture.robin);
+    await spacePage.waitForURL(docsUrl("/"));
+    await expectUi(spacePage.getByRole("heading", { name: "flow-docs home" })).toBeVisible();
+    robinOnDocs = await signedInAs(spacePage, fixture.docs.spaceId, fixture.robin);
+    await spacePage.close();
     await page.close();
   });
 
@@ -564,16 +567,19 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
     await page.goto(`${fixture.dashboardOrigin}/shared`);
     const notesRow = page.getByRole("listitem").filter({ hasText: fixture.notes.title });
     await notesRow.getByRole("button", { name: "Accept" }).click();
+    const opened = context.waitForEvent("page");
     await notesRow.getByRole("link", { name: "Open" }).click();
-    await continueOnDoor(page, /^Continue as Robin$/);
-    await page.waitForURL(notesUrl("/"));
-    robinOnNotes = await signedInAs(page, fixture.notes.spaceId, fixture.robin);
-    const menu = await openAccountMenu(page);
+    const spacePage = await opened;
+    await continueOnDoor(spacePage, /^Continue as Robin$/);
+    await spacePage.waitForURL(notesUrl("/"));
+    robinOnNotes = await signedInAs(spacePage, fixture.notes.spaceId, fixture.robin);
+    const menu = await openAccountMenu(spacePage);
     await expectUi(menu.getByText(fixture.robin.name)).toBeVisible();
     await expectUi(
       menu.getByText(/^(?:You can view this Space\.|Viewer · You were invited)$/),
     ).toBeVisible();
     await expectUi(menu.getByRole("menuitem", { name: "Switch Account" })).toBeVisible();
+    await spacePage.close();
     await page.close();
   });
 

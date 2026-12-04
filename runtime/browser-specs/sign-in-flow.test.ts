@@ -452,21 +452,15 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
     await page.close();
   });
 
-  // 3. The bar appears for him, and its Comments button joins today's
-  //    Comments as his account.
+  // 3. The bar appears for him, mounts Comments at rest with a verified ticket
+  //    for his account so pins and drawings show on the page, and its Comments
+  //    button opens the docked tool strip and Comments drawer.
   await checkpoint("3 the bar's Comments as Robin, with a verified ticket", async () => {
     const page = await context.newPage();
-    await page.goto(docsUrl());
-    const frame = await barFrame(page);
-    const comments = frame.getByRole("button", { name: "Comments", exact: true });
-    await expectUi(comments).toBeVisible();
-    // Who this page is signed in as right before the click.
-    const current = await signedInAs(page, fixture.docs.spaceId, fixture.robin);
-    // Comments load only when asked for: nothing before the click.
-    expect(await page.locator("spacefast-collab").count()).toBe(0);
-    // The Space bar's own live-notice watcher may also ask the same ticket
-    // endpoint on load; collect every ticket response and match the one
-    // Comments joins the page's Cast room with.
+    // Comments mounts at rest once the bar frame is ready, and the Space bar's
+    // live-notice watcher may also ask the same ticket endpoint on load; listen
+    // before navigation so every ticket response is captured, then match the
+    // one Comments joins the page's Cast room with.
     const tickets = new Set<string>();
     const onTicket = (response: PlaywrightResponse) => {
       if (
@@ -484,7 +478,6 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
         })
         .catch(() => {});
     };
-    page.on("response", onTicket);
     const expectedResource = `resource_${fixture.docs.spaceId}`;
     const expectedRoom = `space:${fixture.docs.spaceId}:path:${encodeURIComponent("/docs")}`;
     const matchingJoin = () =>
@@ -495,14 +488,29 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
           join.resource === expectedResource &&
           join.room === expectedRoom,
       );
+    let current: string;
     let ticket: string;
+    let comments: ReturnType<Frame["getByRole"]>;
+    page.on("response", onTicket);
     try {
-      await comments.click();
-      await expectUi(comments).toHaveAttribute("aria-pressed", "true");
-      // Comments joined Cast with a ticket minted from `/__spacefast/comments/ticket`,
+      await page.goto(docsUrl());
+      const frame = await barFrame(page);
+      comments = frame.getByRole("button", { name: "Comments", exact: true });
+      await expectUi(comments).toBeVisible();
+      // Who this page is signed in as at rest, before clicking Comments.
+      current = await signedInAs(page, fixture.docs.spaceId, fixture.robin);
+      // Today's Comments overlay mounts at rest under the Space bar so pins and
+      // drawings show on load, with no standalone orb and with Comments mode
+      // still closed (button unpressed, docked tool strip hidden).
+      await expectUi(page.locator("spacefast-collab")).toHaveCount(1);
+      await expectUi(page.locator("spacefast-collab .sf-pins-host")).toHaveCount(1);
+      expect(await page.locator("spacefast-collab .sf-orb").count()).toBe(0);
+      await expectUi(comments).toHaveAttribute("aria-pressed", "false");
+      await expectUi(page.locator("spacefast-collab .sf-bar-dock")).toHaveCount(0);
+      // Comments joined Cast at rest with a ticket minted from `/__spacefast/comments/ticket`,
       // which the platform verifies (signature, issuer, audience) for the room it joined.
       //   The join names the docs Space's own Cast resource and exactly the
-      //   room of the page it was opened on: `/docs/`, whose room key carries
+      //   room of the page it loaded on: `/docs/`, whose room key carries
       //   the page path without its trailing slash.
       await expectUi
         .poll(() => matchingJoin() !== undefined)
@@ -528,12 +536,11 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
     expect(await accountOf(fixture.docs.spaceId, claims.sub)).toBe(
       await accountOf(fixture.docs.spaceId, current),
     );
-    // Today's Comments overlay, with the bar as its only way in: no orb. The
-    // button reveals pins on the page with a docked tool strip; its Sidebar
-    // button opens the Comments drawer. That a comment can then be started is
-    // bar-comments.test.ts's.
-    await expectUi(page.locator("spacefast-collab .sf-pins-host")).toHaveCount(1);
-    expect(await page.locator("spacefast-collab .sf-orb").count()).toBe(0);
+    // Clicking Comments opens Comments mode: button pressed, docked tool strip
+    // visible, and its Sidebar button opens the Comments drawer. That a comment
+    // can then be started is bar-comments.test.ts's.
+    await comments.click();
+    await expectUi(comments).toHaveAttribute("aria-pressed", "true");
     await expectUi(page.locator("spacefast-collab .sf-bar-dock")).toBeVisible();
     await page
       .locator("spacefast-collab .sf-bar-dock")

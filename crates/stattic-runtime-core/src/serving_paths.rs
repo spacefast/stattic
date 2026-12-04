@@ -26,6 +26,15 @@ pub(crate) fn php_like(path: &str) -> bool {
 /// generator and prerenderer writes this name for nested pages.
 pub(crate) const DIRECTORY_INDEX_SUFFIX: &str = "/index.html";
 
+/// Canonical `/wp-content/uploads/` layout shared with `@spacefast/common/utils/uploads-layout`.
+/// One Atomic box backs one Space, so paths never embed a Space ID.
+#[allow(dead_code)]
+pub(crate) const SPACEFAST_UPLOADS_ASSETS_PREFIX: &str = "/wp-content/uploads/a";
+#[allow(dead_code)]
+pub(crate) const SPACEFAST_UPLOADS_VERSIONS_PREFIX: &str = "/wp-content/uploads/v";
+#[allow(dead_code)]
+pub(crate) const SPACEFAST_UPLOADS_LIVE_LINK: &str = "/wp-content/uploads/c";
+
 const EXACT_PRIVATE_PATHS: &[&str] = &[
     ".well-known/spacefast-runtime",
     ".well-known/stattic-runtime",

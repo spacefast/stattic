@@ -264,15 +264,9 @@ function _stattic_functions_relay_serve(string $privateRoot, string $spaceId, st
             if ($previewScope !== null && $databases !== []) {
                 try {
                     // Migrating is the platform's work, not the Worker's: it
-                    // runs on a full grant, outside the frame's operation budget,
-                    // whatever the credential itself may do.
-                    _stattic_db_broker_grant(['db.read', 'db.write']);
-                    try {
-                        _stattic_preview_d1_ensure($privateRoot, $spaceId, $versionId, $databases);
-                    } finally {
-                        _stattic_db_broker_grant($grant);
-                        _stattic_db_broker_reset_metrics();
-                    }
+                    // runs directly on the broker connection, outside the
+                    // frame's grant and operation budget.
+                    _stattic_preview_d1_ensure($privateRoot, $spaceId, $versionId, $databases);
                 } catch (RuntimeException|JsonException $error) {
                     $message = str_starts_with($error->getMessage(), 'D1_') ? $error->getMessage() : 'D1_ERROR: database operation failed.';
                     _stattic_response_send(200, json_encode(['ok' => false, 'code' => 'd1_error', 'message' => $message], JSON_THROW_ON_ERROR), 'application/json; charset=utf-8', ['Cache-Control' => 'no-store']);

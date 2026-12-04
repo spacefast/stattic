@@ -1,7 +1,7 @@
 {
-  "revision": "cf9f17855e21029cea355aba832a524eed92bc5c",
-  "sourceHash": "7d4817bb6b1e89af31d35ba07ef0743f9dee893ec0778ff27bdd63c9274853a6",
-  "manifestSha256": "02b6fea3c3f109e8f975f5adfe8d661314694e09cfdbd9f20d832523422d137b",
+  "revision": "411fb521d3f07263bd0ae08da96aad314d04360b",
+  "sourceHash": "7b5b4a1b7cad43d55a8d652abadf85e8dcf28bf9f021058ab96c2647154440da",
+  "manifestSha256": "88f6607b837108e7a6d035f41e192b7d1bd278b49495612ee5e0b8e72d76b822",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "4f7eecf18c8ef40183c7be8b6fa233d6ad5e59c17764565e14d517d074865c11"
+      "sha256": "a866a85bef6a2ea1b288e3c6de7d3ae69347469707bea62932739f1600da19ca"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "524f49f0bd0de783e563c9e33aa21839fa0e52ff97cfe3ddfb43b0e2f7ea0f77"
+      "sha256": "16a3947f63db91e77c895ae560048656be116a58019559afd3d3a8ab91a22301"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30037,7 +30037,7 @@
     },
     {
       "path": "runtime/engine/admin/generate.php",
-      "sha256": "56ed4002f9bebe3e31a02a43ed809c558fe1a6cddf3ea478fa8aed661b01ddeb"
+      "sha256": "4727f0619f4158486751a0f2320edefeb391477dcb006d21a155baaa61cee424"
     },
     {
       "path": "runtime/engine/admin/generated-blob.php",
@@ -30337,7 +30337,7 @@
     },
     {
       "path": "runtime/engine/runtime/functions-relay.php",
-      "sha256": "e384652b447319c18bab214185a1b366ed181f71567adc4532ec315ce377b97b"
+      "sha256": "ee1d0abcb430d099f4c53f65d18bf2eaaca7e0e1cb74094ec373506607af8324"
     },
     {
       "path": "runtime/engine/runtime/headers.php",
@@ -30481,7 +30481,7 @@
     },
     {
       "path": "runtime/engine/shared/d1-broker.php",
-      "sha256": "dfd51f740fd15bb34e7d6fcfd7948189786d53e3cd6a30e0f13e5435b468c472"
+      "sha256": "e324519565692c3bff425593cc8928171c0e8dc99b77e2b899a6b94185a7c01e"
     },
     {
       "path": "runtime/engine/shared/d1-sql.php",
@@ -30917,7 +30917,7 @@
     },
     {
       "path": "runtime/tests/db-broker.test.ts",
-      "sha256": "6ae09ac55f8637c2b3a1acdda099bdff014e6cac20ea138f0ec3bfe78e1c50e9"
+      "sha256": "79e4bab43c488f2ac440a3093a90bd4f3cdffd748d8e97ff687a78def7c4a29e"
     },
     {
       "path": "runtime/tests/dispatch.test.ts",

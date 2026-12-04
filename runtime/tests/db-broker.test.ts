@@ -579,17 +579,22 @@ async function d1(input: {
   preview?: string;
   databases?: typeof d1Databases;
   migrate?: boolean;
+  capabilities?: string[];
   operations?: D1Operation[];
+  env?: Record<string, string>;
 }) {
-  const result = await php({
-    action: "d1",
-    space: input.space ?? "spc_d1",
-    preview: input.preview,
-    databases: input.databases ?? d1Databases,
-    migrate: input.migrate ?? false,
-    capabilities: ["db.read", "db.write"],
-    operations: input.operations?.map((operation) => JSON.stringify({ d1: "DB", ...operation })),
-  });
+  const result = await php(
+    {
+      action: "d1",
+      space: input.space ?? "spc_d1",
+      preview: input.preview,
+      databases: input.databases ?? d1Databases,
+      migrate: input.migrate ?? false,
+      capabilities: input.capabilities ?? ["db.read", "db.write"],
+      operations: input.operations?.map((operation) => JSON.stringify({ d1: "DB", ...operation })),
+    },
+    input.env,
+  );
   return { ...result, responses: result.responses?.map((response) => JSON.parse(response)) };
 }
 
@@ -750,3 +755,98 @@ test("a preview's D1 migrations, reads and writes never reach live tables or ano
   const live = await d1({ space, operations: [{ sql: "SELECT slug FROM links" }] });
   expect(live.responses?.[0]).toEqual({ ok: true, rows: [{ slug: "live" }] });
 });
+
+test("D1 migrations run outside the per-request tenant operation budget and grant, up to the migration statement cap", async () => {
+  const space = "spc_d1_large_history";
+  // 10 files × 9 statements = 90 statements (previously 4 + 10 + 3×90 = 284 > 256).
+  // One table per file keeps every ALTER TABLE on InnoDB's instant path.
+  const initialMigrations = Array.from({ length: 10 }, (_file, fileIndex) => {
+    const prefix = String(fileIndex + 1).padStart(4, "0");
+    const table = `records_${fileIndex}`;
+    const statements = [
+      `CREATE TABLE ${table} (id INTEGER PRIMARY KEY AUTOINCREMENT, c0 TEXT);`,
+      ...Array.from(
+        { length: 8 },
+        (_col, colIndex) => `ALTER TABLE ${table} ADD COLUMN c${colIndex + 1} TEXT;`,
+      ),
+    ];
+    return { name: `${prefix}_step.sql`, sql: statements.join("\n") };
+  });
+  const baseDatabases = [{ binding: "DB", databaseName: "large", migrations: initialMigrations }];
+
+  // Fresh live scope migrates all 90 statements even with a 1-op tenant budget
+  // and a read-only tenant grant, leaving that 1-op budget intact for the query.
+  const freshLive = await d1({
+    space,
+    databases: baseDatabases,
+    migrate: true,
+    capabilities: ["db.read"],
+    env: { SPACEFAST_ZERO_DB_OPERATIONS: "1" },
+    operations: [{ sql: "SELECT id FROM records_0" }],
+  });
+  expect(freshLive.error).toBeUndefined();
+  expect(freshLive.responses).toEqual([{ ok: true, rows: [] }]);
+
+  // Incremental live publish appending an 11th migration succeeds without re-running prior files.
+  const nextDatabases = [
+    {
+      binding: "DB",
+      databaseName: "large",
+      migrations: [
+        ...initialMigrations,
+        {
+          name: "0011_extra.sql",
+          sql: "ALTER TABLE records_0 ADD COLUMN final_note TEXT;",
+        },
+      ],
+    },
+  ];
+  expect(await d1({ space, databases: nextDatabases, migrate: true })).toEqual({ responses: [] });
+  expect(
+    (
+      await d1({
+        space,
+        databases: nextDatabases,
+        operations: [
+          { sql: "INSERT INTO records_0 (c0, final_note) VALUES ('ok', 'appended')" },
+          { sql: "SELECT c0, final_note FROM records_0" },
+        ],
+      })
+    ).responses?.[1],
+  ).toEqual({ ok: true, rows: [{ c0: "ok", final_note: "appended" }] });
+
+  // Fresh preview scope has an empty ledger and must replay all 91 statements from scratch.
+  const freshPreview = await d1({
+    space,
+    preview: "ver_large_preview",
+    databases: nextDatabases,
+    migrate: true,
+    capabilities: ["db.read"],
+    env: { SPACEFAST_ZERO_DB_OPERATIONS: "1" },
+    operations: [{ sql: "SELECT c0, final_note FROM records_0" }],
+  });
+  expect(freshPreview.error).toBeUndefined();
+  expect(freshPreview.responses).toEqual([{ ok: true, rows: [] }]);
+
+  // Over STATTIC_DB_MIGRATION_STATEMENTS_MAX (1024) statements is refused before touching MySQL.
+  const tablesBefore = mysql.exec("SHOW TABLES");
+  const tooMany = [
+    {
+      binding: "DB",
+      databaseName: "oversized",
+      migrations: Array.from({ length: 5 }, (_file, fileIndex) => {
+        const prefix = String(fileIndex + 1).padStart(4, "0");
+        const statements = Array.from(
+          { length: 205 },
+          (_stmt, stmtIndex) =>
+            `CREATE TABLE t_${fileIndex}_${stmtIndex} (id INTEGER PRIMARY KEY);`,
+        );
+        return { name: `${prefix}_many.sql`, sql: statements.join("\n") };
+      }),
+    },
+  ];
+  expect((await d1({ space, databases: tooMany, migrate: true })).error).toStartWith(
+    "D1_CONFIG_INVALID:",
+  );
+  expect(mysql.exec("SHOW TABLES")).toBe(tablesBefore);
+}, 30_000);

@@ -1883,7 +1883,6 @@ function _stattic_runtime_apply_d1_migrations(array $functions, string $privateR
     if ($databases === []) return;
     require_once __DIR__ . '/../shared/d1-broker.php';
     _stattic_db_broker_bind_provider();
-    _stattic_db_broker_grant(['db.read', 'db.write']);
     try {
         _sf_d1_migrate($spaceId, $databases, $previewVersionId, $allowApplied);
         if ($previewVersionId !== null) {

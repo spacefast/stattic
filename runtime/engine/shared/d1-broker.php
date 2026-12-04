@@ -39,7 +39,12 @@ function _sf_d1_plan(string $spaceId, array $database, ?string $previewVersionId
         $names[$file] = true;
         $statements = [];
         foreach (SpacefastD1Sql::statements($sql) as $tokens) {
-            if (++$count > 256) throw new RuntimeException('D1_CONFIG_INVALID: too many migration statements.');
+            if (++$count > STATTIC_DB_MIGRATION_STATEMENTS_MAX) {
+                throw new RuntimeException(sprintf(
+                    'D1_CONFIG_INVALID: migration history has more than %d statements for one database.',
+                    STATTIC_DB_MIGRATION_STATEMENTS_MAX
+                ));
+            }
             $statements[] = SpacefastD1Sql::fromTokens($tokens)->migration($scope, $schema);
         }
         $plan[] = ['name' => $file, 'sha256' => hash('sha256', $sql), 'statements' => $statements];
@@ -55,54 +60,124 @@ function _sf_d1_run(array $operation): array
 }
 
 /**
+ * Run one platform migration statement directly on the broker's mysqli link,
+ * outside the per-request tenant operation budget, capability grant, and
+ * prepared-statement cache. Parameterless DDL runs through `query()` because
+ * MySQL cannot prepare every DDL shape. Parameterized statements use explicit
+ * `prepare()`/`bind_param()`/`execute()`/`close()` rather than
+ * `mysqli::execute_query()`, which corrupts the Zend heap on reused persistent
+ * (`p:`) connections in PHP 8.5 after a subsequent failed `prepare()`.
+ *
+ * @param list<int|float|string|null> $params
+ * @return list<array<string,mixed>>
+ */
+function _sf_d1_migrate_query(mysqli $link, string $sql, array $params = []): array
+{
+    if ($params === []) {
+        $result = $link->query($sql);
+        if ($result === false) {
+            $error = _stattic_db_broker_driver_error('d1_migration_failed', $link);
+            throw new RuntimeException($error['message']);
+        }
+        if (!$result instanceof mysqli_result) {
+            return [];
+        }
+        try {
+            return $result->fetch_all(MYSQLI_ASSOC);
+        } finally {
+            $result->free();
+        }
+    }
+
+    $bindings = _stattic_db_broker_bindings($params);
+    if (isset($bindings['code'])) {
+        throw new RuntimeException((string) $bindings['message']);
+    }
+    $stmt = $link->prepare($sql);
+    if (!$stmt instanceof mysqli_stmt) {
+        $error = _stattic_db_broker_driver_error('d1_migration_failed', $link);
+        throw new RuntimeException($error['message']);
+    }
+    try {
+        if (!_stattic_db_broker_bind_params($stmt, $bindings['types'], $bindings['values']) || !$stmt->execute()) {
+            $error = _stattic_db_broker_driver_error('d1_migration_failed', $link, $stmt);
+            throw new RuntimeException($error['message']);
+        }
+        if ($stmt->field_count === 0) {
+            return [];
+        }
+        $result = $stmt->get_result();
+        if (!$result instanceof mysqli_result) {
+            $error = _stattic_db_broker_driver_error('d1_migration_failed', $link, $stmt);
+            throw new RuntimeException($error['message']);
+        }
+        try {
+            return $result->fetch_all(MYSQLI_ASSOC);
+        } finally {
+            $result->free();
+        }
+    } finally {
+        $stmt->close();
+    }
+}
+
+/**
  * The database lock serializes migrations across versions and PHP workers.
  * `$allowApplied` lets a version declare fewer migrations than the scope has
  * applied (a rollback): its own files must still match, and nothing runs.
  */
 function _sf_d1_migrate(string $spaceId, array $databases, ?string $previewVersionId = null, bool $allowApplied = false): void
 {
+    if ($databases === []) return;
     // Parse every migration before creating tables, so unsupported SQL leaves no partial schema.
     $plans = array_map(fn ($database) => _sf_d1_plan($spaceId, $database, $previewVersionId), $databases);
-    $operations = array_sum(array_map(fn ($plan) => 4 + count($plan['migrations']) + 3 * array_sum(array_map(fn ($m) => count($m['statements']), $plan['migrations'])), $plans));
-    if ($operations > _stattic_db_broker_operation_budget()) throw new RuntimeException('D1_MIGRATION_LIMIT: migration plan exceeds the publish database operation budget.');
+    $link = _stattic_db_broker_connection();
+    if (!$link instanceof mysqli) {
+        throw new RuntimeException((string) ($link['message'] ?? 'D1_ERROR: database connection failed.'));
+    }
     foreach ($plans as $plan) {
         $names = _sf_d1_scope_names($plan['scope']);
         $ledger = SpacefastD1Sql::quote($names['ledger']);
         $lock = $names['lock'];
-        $acquired = _sf_d1_run(['mode' => 'query', 'sql' => 'SELECT GET_LOCK(?, 10) AS acquired', 'params' => [$lock]]);
-        if (($acquired['rows'][0]['acquired'] ?? null) !== 1) throw new RuntimeException('D1_MIGRATION_BUSY: another publish is migrating this database.');
+        $acquired = _sf_d1_migrate_query($link, 'SELECT GET_LOCK(?, 10) AS acquired', [$lock]);
+        if ((int) ($acquired[0]['acquired'] ?? 0) !== 1) throw new RuntimeException('D1_MIGRATION_BUSY: another publish is migrating this database.');
         try {
-            _sf_d1_run(['mode' => 'execute', 'sql' => "CREATE TABLE IF NOT EXISTS $ledger (name VARBINARY(255) PRIMARY KEY, digest CHAR(64) NOT NULL, completed INT NOT NULL, pending TINYINT NOT NULL)"]);
-            $rows = _sf_d1_run(['mode' => 'query', 'sql' => "SELECT name, digest, completed, pending FROM $ledger ORDER BY name"]);
-            $appliedNames = array_column($rows['rows'], 'name');
+            _sf_d1_migrate_query($link, "CREATE TABLE IF NOT EXISTS $ledger (name VARBINARY(255) PRIMARY KEY, digest CHAR(64) NOT NULL, completed INT NOT NULL, pending TINYINT NOT NULL)");
+            $rows = _sf_d1_migrate_query($link, "SELECT name, digest, completed, pending FROM $ledger ORDER BY name");
+            $appliedNames = array_column($rows, 'name');
             $declaredNames = array_column($plan['migrations'], 'name');
             $prefix = $allowApplied && count($declaredNames) < count($appliedNames)
                 ? array_slice($appliedNames, 0, count($declaredNames)) === $declaredNames
                 : $appliedNames === array_slice($declaredNames, 0, count($appliedNames));
             if (!$prefix) throw new RuntimeException('D1_MIGRATION_CHANGED: new migrations must follow applied files in filename order.');
-            $applied = array_column($rows['rows'], null, 'name');
+            $applied = array_column($rows, null, 'name');
             foreach ($applied as $file => $row) {
                 $declared = array_values(array_filter($plan['migrations'], fn ($m) => $m['name'] === $file));
                 if ($declared === [] && $allowApplied) continue;
-                if ($declared === [] || !hash_equals($row['digest'], $declared[0]['sha256'])) throw new RuntimeException('D1_MIGRATION_CHANGED: preserve applied migrations and append new files.');
-                if ($row['pending'] !== 0) throw new RuntimeException('D1_MIGRATION_INTERRUPTED: the previous DDL outcome requires recovery before publishing.');
+                if ($declared === [] || !hash_equals((string) $row['digest'], $declared[0]['sha256'])) throw new RuntimeException('D1_MIGRATION_CHANGED: preserve applied migrations and append new files.');
+                if ((int) $row['pending'] !== 0) throw new RuntimeException('D1_MIGRATION_INTERRUPTED: the previous DDL outcome requires recovery before publishing.');
             }
             foreach ($plan['migrations'] as $migration) {
                 $row = $applied[$migration['name']] ?? null;
                 if ($row === null) {
-                    _sf_d1_run(['mode' => 'execute', 'sql' => "INSERT INTO $ledger (name,digest,completed,pending) VALUES (?,?,0,0)", 'params' => [$migration['name'], $migration['sha256']]]);
+                    _sf_d1_migrate_query($link, "INSERT INTO $ledger (name,digest,completed,pending) VALUES (?,?,0,0)", [$migration['name'], $migration['sha256']]);
                 }
+                $completed = $row === null ? 0 : (int) $row['completed'];
                 foreach ($migration['statements'] as $index => $sql) {
-                    if ($index < ($row['completed'] ?? 0)) continue;
-                    _sf_d1_run(['mode' => 'execute', 'sql' => "UPDATE $ledger SET pending=1 WHERE name=?", 'params' => [$migration['name']]]);
+                    if ($index < $completed) continue;
+                    _sf_d1_migrate_query($link, "UPDATE $ledger SET pending=1 WHERE name=?", [$migration['name']]);
                     // MySQL DDL commits implicitly. Record an intent first; after a crash an
                     // ambiguous outcome must never be replayed or reported as successful.
-                    _sf_d1_run(['mode' => 'execute', 'sql' => $sql]);
-                    _sf_d1_run(['mode' => 'execute', 'sql' => "UPDATE $ledger SET completed=?, pending=0 WHERE name=?", 'params' => [$index + 1, $migration['name']]]);
+                    _sf_d1_migrate_query($link, $sql);
+                    _sf_d1_migrate_query($link, "UPDATE $ledger SET completed=?, pending=0 WHERE name=?", [$index + 1, $migration['name']]);
                 }
             }
         } finally {
-            _sf_d1_run(['mode' => 'query', 'sql' => 'SELECT RELEASE_LOCK(?)', 'params' => [$lock]]);
+            try {
+                _sf_d1_migrate_query($link, 'SELECT RELEASE_LOCK(?)', [$lock]);
+            } catch (Throwable) {
+                // Best-effort lock release; do not mask an in-flight migration error.
+            }
         }
     }
 }

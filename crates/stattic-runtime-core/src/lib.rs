@@ -43,6 +43,8 @@ mod spacepress_config;
 #[cfg(not(target_family = "wasm"))]
 pub mod storage;
 pub mod transforms;
+#[cfg(not(target_family = "wasm"))]
+pub mod uploads_mirror;
 // Version-root artifacts: filesystem-native, reached only from the native
 // finalizer, and now naming the catalog file the native catalog module owns.
 #[cfg(not(target_family = "wasm"))]

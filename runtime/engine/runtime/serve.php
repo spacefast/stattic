@@ -483,6 +483,55 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
         require_once __DIR__ . '/../shared/page-routes.php';
     }
     $entry = _stattic_v4_entry($versionDir, $root, $requestPath);
+    if ($entry === null) {
+        // Mixed-rollout fallback: builds targeting `/wp-content/uploads/a` are
+        // answered directly by Nginx once finalized into uploads, and fall back
+        // to the version's response table on boxes without a materialized tree.
+        // Restrict to static non-HTML blobs and update `$requestPath` so
+        // redirects, access grants, and `_headers` enforce both paths.
+        $uploadsAssetPath = _stattic_v4_uploads_asset_fallback_path($requestPath);
+        if ($uploadsAssetPath !== null) {
+            $candidate = _stattic_v4_entry($versionDir, $root, $uploadsAssetPath);
+            $contentType = is_array($candidate)
+                ? strtolower((string) ($candidate[STATTIC_RUNTIME_RESPONSE_ENTRY_HEADERS]['content-type'] ?? ''))
+                : '';
+            if (
+                is_array($candidate)
+                && is_string($candidate[STATTIC_RUNTIME_RESPONSE_ENTRY_BLOB] ?? null)
+                && !is_array($candidate[STATTIC_RUNTIME_RESPONSE_ENTRY_ACTION] ?? null)
+                && ($candidate[STATTIC_RUNTIME_RESPONSE_ENTRY_STATUS] ?? 200) === 200
+                && !str_starts_with($contentType, 'text/html')
+            ) {
+                $requestPath = $uploadsAssetPath;
+                $entry = $candidate;
+            }
+        }
+    }
+    if ($entry === null) {
+        // Live-link fallback: when an edge rewrite targets `/wp-content/uploads/c/...`
+        // (e.g. `/` -> `/wp-content/uploads/c/index.html`) after `c` was unlinked
+        // on private->public transition or rollback to a pruned version, resolve
+        // the clean path in the live version's response table BEFORE redirects
+        // and access enforcement so auth and headers always run.
+        $uploadsLivePath = _stattic_v4_uploads_live_fallback_path($requestPath);
+        if ($uploadsLivePath !== null) {
+            $cleanLivePath = $uploadsLivePath === '/index.html'
+                ? '/'
+                : (str_ends_with($uploadsLivePath, '/index.html')
+                    ? substr($uploadsLivePath, 0, -strlen('index.html'))
+                    : $uploadsLivePath);
+            $resolvedPath = $cleanLivePath;
+            $candidate = _stattic_v4_entry($versionDir, $root, $cleanLivePath);
+            if ($candidate === null && $cleanLivePath !== $uploadsLivePath) {
+                $candidate = _stattic_v4_entry($versionDir, $root, $uploadsLivePath);
+                $resolvedPath = $uploadsLivePath;
+            }
+            if (is_array($candidate)) {
+                $requestPath = $resolvedPath;
+                $entry = $candidate;
+            }
+        }
+    }
     if ($entry === null && str_starts_with(strtolower($requestPath), STATTIC_ZERO_CANONICAL_NAMESPACE_PATH . '/')) {
         // Tables frozen before the /__zero cutover only know the legacy
         // spellings; a canonical control request folds onto them.
@@ -1027,6 +1076,37 @@ function _stattic_v4_serve_artifact_page(
                 : STATTIC_DEFAULT_EDGE_CACHE_CONTROL,
         ],
     ]);
+}
+
+const STATTIC_UPLOADS_ASSETS_PREFIX = '/wp-content/uploads/a';
+const STATTIC_UPLOADS_LIVE_PREFIX = '/wp-content/uploads/c';
+
+function _stattic_v4_uploads_strip_prefix(string $requestPath, string $basePrefix): ?string
+{
+    $prefix = $basePrefix . '/';
+    if (!str_starts_with($requestPath, $prefix)) {
+        return null;
+    }
+    $relative = substr($requestPath, strlen($basePrefix));
+    if (
+        strlen($relative) <= 1
+        || str_contains($relative, "\0")
+        || str_contains($relative, '\\')
+        || preg_match('~(?:^|/)\.\.(?:/|$)~', $relative) === 1
+    ) {
+        return null;
+    }
+    return $relative;
+}
+
+function _stattic_v4_uploads_asset_fallback_path(string $requestPath): ?string
+{
+    return _stattic_v4_uploads_strip_prefix($requestPath, STATTIC_UPLOADS_ASSETS_PREFIX);
+}
+
+function _stattic_v4_uploads_live_fallback_path(string $requestPath): ?string
+{
+    return _stattic_v4_uploads_strip_prefix($requestPath, STATTIC_UPLOADS_LIVE_PREFIX);
 }
 
 // A single table by default; sharded by sha256(key)[0:2] once the one file

@@ -501,7 +501,14 @@ function _stattic_runtime_update_route_index(string $privateRoot, string $spaceI
     // A version's preview database and media go with its last hostname.
     require_once __DIR__ . '/../shared/spacepress-preview.php';
     $overlay = _stattic_runtime_current_space_overlay($privateRoot, $spaceId);
-    _stattic_spacepress_preview_prune($privateRoot, $spaceId, $overlay['versions'] ?? []);
+    $publishedVersions = $overlay['versions'] ?? [];
+    _stattic_spacepress_preview_prune($privateRoot, $spaceId, $publishedVersions);
+    if (function_exists('_stattic_runtime_prune_uploads_versions')) {
+        _stattic_runtime_prune_uploads_versions($privateRoot, $spaceId, $publishedVersions);
+    }
+    if (function_exists('_stattic_runtime_prune_orphan_uploads_assets')) {
+        _stattic_runtime_prune_orphan_uploads_assets($privateRoot);
+    }
 }
 
 // Callers hold the index lock.

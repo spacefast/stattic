@@ -1959,6 +1959,18 @@ function _stattic_runtime_write_route_pointer(string $privateRoot, string $space
         $config,
         $configDigest
     );
+    if ($routeName === 'production') {
+        $uploadsAllowed = _stattic_runtime_config_allows_public_uploads($config)
+            || (defined('AT_PRIVACY_MODEL') && AT_PRIVACY_MODEL === 'wp_uploads');
+        if ($uploadsAllowed) {
+            $uploadsTag = is_string($body['uploads_version_tag'] ?? null) && trim($body['uploads_version_tag']) !== ''
+                ? trim($body['uploads_version_tag'])
+                : $versionId;
+            _stattic_runtime_activate_uploads_live_link($privateRoot, $uploadsTag);
+        } else {
+            _stattic_runtime_retire_uploads_tree($privateRoot);
+        }
+    }
     _stattic_runtime_store_unified_access_from_config($privateRoot, $spaceId, $body['config'] ?? null);
     if ($storeIntent) {
         _stattic_runtime_store_hostname_intent_from_snapshot(
@@ -2153,6 +2165,428 @@ function _stattic_runtime_write_route(string $privateRoot, string $spaceId, stri
         ...($configDigest !== null ? ['config_digest' => $configDigest] : []),
         'updated_at' => gmdate('c'),
     ]);
+}
+
+/**
+ * Whether a route config grants unrestricted, site-wide anonymous read access
+ * with no path exclusions, constraints, content-type limits, or preview expiry.
+ * Only such Spaces (or boxes with `AT_PRIVACY_MODEL === 'wp_uploads'`) may
+ * expose materialized outputs under `/wp-content/uploads/{a,v,c}`.
+ */
+function _stattic_runtime_config_allows_public_uploads(array $config): bool
+{
+    if (($config['anonymous_expires_at'] ?? null) !== null) {
+        return false;
+    }
+    if (($config['content_types'] ?? null) !== null) {
+        return false;
+    }
+    $authorization = $config['authorization'] ?? null;
+    if (!is_array($authorization)) {
+        return false;
+    }
+    if (($authorization['fence'] ?? null) !== 'none') {
+        return false;
+    }
+    if (($authorization['spaceClaimed'] ?? false) !== true) {
+        return false;
+    }
+    $accessPage = is_array($authorization['accessPage'] ?? null) ? $authorization['accessPage'] : [];
+    if (($accessPage['previewTerms'] ?? null) !== null) {
+        return false;
+    }
+    $grants = $authorization['grants'] ?? null;
+    if (!is_array($grants)) {
+        return false;
+    }
+    foreach ($grants as $grant) {
+        if (!is_array($grant)) {
+            continue;
+        }
+        $audience = is_array($grant['audience'] ?? null) ? $grant['audience'] : [];
+        if (($audience['kind'] ?? null) !== 'public') {
+            continue;
+        }
+        $capabilities = $grant['capabilities'] ?? null;
+        if (!is_array($capabilities) || !in_array('page.view', $capabilities, true)) {
+            continue;
+        }
+        $target = is_array($grant['target'] ?? null) ? $grant['target'] : [];
+        $targetKind = $target['kind'] ?? null;
+        if ($targetKind !== 'live' && $targetKind !== 'all_versions') {
+            continue;
+        }
+        $resources = is_array($grant['resources'] ?? null) ? $grant['resources'] : [];
+        $include = $resources['include'] ?? null;
+        $exclude = $resources['exclude'] ?? [];
+        if (!is_array($include) || !in_array('/**', $include, true)) {
+            continue;
+        }
+        if (is_array($exclude) && count($exclude) > 0) {
+            continue;
+        }
+        $constraints = $grant['constraints'] ?? [];
+        if (is_array($constraints) && count($constraints) > 0) {
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Retire the native uploads mirror (`c`, `v/`, `a/`) when a Space is no longer
+ * unrestrictedly public without `AT_PRIVACY_MODEL === 'wp_uploads'`.
+ * Unlinks `c` and moves `v/` and `a/` aside atomically under the route-index
+ * lock before recursive deletion so Nginx immediately stops serving files past
+ * Spacefast access control and cannot race with activation or pruning.
+ */
+function _stattic_runtime_retire_uploads_tree(string $privateRoot): void
+{
+    if ($privateRoot === '') {
+        return;
+    }
+    $uploadsRoot = dirname(rtrim($privateRoot, '/'), 2) . '/wp-content/uploads';
+    $trashed = [];
+    _stattic_runtime_with_route_index_lock($privateRoot, static function () use ($uploadsRoot, &$trashed): void {
+        $liveLink = $uploadsRoot . '/c';
+        if (is_link($liveLink) || file_exists($liveLink)) {
+            @unlink($liveLink);
+        }
+        foreach (['v', 'a'] as $subdir) {
+            $dir = $uploadsRoot . '/' . $subdir;
+            if (!is_link($dir) && !is_dir($dir)) {
+                continue;
+            }
+            if (is_link($dir)) {
+                @unlink($dir);
+                continue;
+            }
+            $trash = $uploadsRoot . '/.retired-' . $subdir . '-' . getmypid() . '-' . bin2hex(random_bytes(4));
+            if (@rename($dir, $trash)) {
+                $trashed[] = $trash;
+            } else {
+                // Never defer deletion of live `v/` or `a/` past lock release:
+                // delete synchronously while still holding `routes/index.lock`.
+                _stattic_runtime_rm_uploads_tree($dir);
+            }
+        }
+    });
+    foreach ($trashed as $path) {
+        _stattic_runtime_rm_uploads_tree($path);
+    }
+}
+
+/**
+ * Atomically flip `<docroot>/wp-content/uploads/c` -> `v/<versionTag>` under
+ * the route-index lock (serializing with route publication and uploads pruning)
+ * when this version has a materialized uploads tree.
+ *
+ * Never leaves `c` pointing at a previous deployment when the target is absent
+ * or the atomic flip fails: removes the stale link so Nginx falls back to
+ * `serve.php`, and throws `RuntimeException` if the stale link cannot be
+ * removed so activation fails closed.
+ */
+function _stattic_runtime_activate_uploads_live_link(string $privateRoot, string $versionTag): bool
+{
+    if (
+        $privateRoot === ''
+        || str_contains($versionTag, '..')
+        || preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/D', $versionTag) !== 1
+    ) {
+        return false;
+    }
+    $uploadsRoot = dirname(rtrim($privateRoot, '/'), 2) . '/wp-content/uploads';
+    $activated = false;
+    _stattic_runtime_with_route_index_lock(
+        $privateRoot,
+        static function () use ($uploadsRoot, $versionTag, &$activated): void {
+            $liveLink = $uploadsRoot . '/c';
+            $removeStaleLink = static function () use ($liveLink): void {
+                if (is_link($liveLink) || file_exists($liveLink)) {
+                    @unlink($liveLink);
+                    clearstatcache(true, $liveLink);
+                    if (is_link($liveLink) || file_exists($liveLink)) {
+                        throw new RuntimeException('Failed to remove stale uploads live link: ' . $liveLink);
+                    }
+                }
+            };
+            if (!is_dir($uploadsRoot . '/v/' . $versionTag)) {
+                // Never leave `c` pointing at a previous version when the target
+                // version's uploads tree is absent (e.g. retired on privatization or
+                // pruned before rollback); unlinking lets Nginx fall back to serve.php.
+                $removeStaleLink();
+                return;
+            }
+            $tmpLink = $uploadsRoot . '/.c.' . getmypid() . '.' . bin2hex(random_bytes(4)) . '.tmp';
+            if (!@symlink('v/' . $versionTag, $tmpLink)) {
+                $removeStaleLink();
+                return;
+            }
+            if (!@rename($tmpLink, $liveLink)) {
+                @unlink($tmpLink);
+                $removeStaleLink();
+                return;
+            }
+            $activated = true;
+        }
+    );
+    return $activated;
+}
+
+/**
+ * Remove a directory tree confined strictly under `<docroot>/wp-content/uploads/v/`.
+ * Never follows symlinks.
+ */
+function _stattic_runtime_rm_uploads_tree(string $path): void
+{
+    if (is_link($path) || !is_dir($path)) {
+        @unlink($path);
+        return;
+    }
+    foreach (scandir($path) ?: [] as $entry) {
+        if ($entry === '.' || $entry === '..') {
+            continue;
+        }
+        _stattic_runtime_rm_uploads_tree($path . '/' . $entry);
+    }
+    @rmdir($path);
+}
+
+/**
+ * Prune retired `<docroot>/wp-content/uploads/v/<tag>` directories while
+ * keeping every currently served version, the active `c -> v/<tag>` symlink
+ * target, and up to `$keepRecent` newest remaining versions for instant
+ * rollback. Serializes the protection snapshot and atomic rename-to-trash under
+ * the route-index lock (same lock as route publication and live-link
+ * activation) so a version targeted by `c` can never be pruned; recursive
+ * deletion of `.pruned-*` trash trees runs after releasing the lock.
+ * Fails closed (prunes nothing) if any route pointer is unreadable.
+ * Never touches `<docroot>/wp-content/uploads/a/`.
+ */
+function _stattic_runtime_prune_uploads_versions(
+    string $privateRoot,
+    string $spaceId,
+    array $publishedVersions = [],
+    int $keepRecent = 2
+): int {
+    if ($privateRoot === '') {
+        return 0;
+    }
+    $uploadsRoot = dirname(rtrim($privateRoot, '/'), 2) . '/wp-content/uploads';
+    $versionsDir = $uploadsRoot . '/v';
+    if (!is_dir($versionsDir)) {
+        return 0;
+    }
+
+    $trashed = [];
+    $leftovers = [];
+    $removed = 0;
+
+    _stattic_runtime_with_route_index_lock(
+        $privateRoot,
+        static function () use (
+            $privateRoot,
+            $spaceId,
+            $publishedVersions,
+            $keepRecent,
+            $uploadsRoot,
+            $versionsDir,
+            &$trashed,
+            &$leftovers,
+            &$removed
+        ): void {
+            if (!is_dir($versionsDir)) {
+                return;
+            }
+            $protected = [];
+            $liveLink = $uploadsRoot . '/c';
+            if (is_link($liveLink)) {
+                $target = @readlink($liveLink);
+                if (is_string($target) && str_starts_with($target, 'v/')) {
+                    $activeTag = substr($target, 2);
+                    if ($activeTag !== '' && !str_contains($activeTag, '/') && !str_contains($activeTag, '..')) {
+                        $protected[$activeTag] = true;
+                    }
+                }
+            }
+            foreach ($publishedVersions as $versionId) {
+                if (is_string($versionId) && $versionId !== '') {
+                    $protected[$versionId] = true;
+                }
+            }
+
+            if ($spaceId !== '' && _stattic_id_valid($spaceId)) {
+                if (function_exists('_stattic_runtime_current_space_overlay')) {
+                    $overlay = _stattic_runtime_current_space_overlay($privateRoot, $spaceId);
+                    foreach ($overlay['versions'] ?? [] as $versionId) {
+                        if (is_string($versionId) && $versionId !== '') {
+                            $protected[$versionId] = true;
+                        }
+                    }
+                }
+                $spaceRoot = _stattic_space_root($privateRoot, $spaceId);
+                try {
+                    $intent = _stattic_runtime_space_routing_doc($spaceRoot, 'intent') ?? ['routes' => []];
+                    $tombstones = array_fill_keys(
+                        array_filter((_stattic_runtime_space_routing_doc($spaceRoot, 'tombstones') ?? [])['hostnames'] ?? [], 'is_string'),
+                        true
+                    );
+                } catch (\Throwable) {
+                    // Fail closed: an unreadable intent/tombstones doc prevents pruning without failing activation.
+                    return;
+                }
+                foreach ($intent['routes'] ?? [] as $route) {
+                    $target = is_array($route) && is_array($route['target'] ?? null) ? $route['target'] : [];
+                    if (
+                        ($target['type'] ?? null) === 'version'
+                        && is_string($target['version_id'] ?? null)
+                        && !isset($tombstones[(string) ($route['hostname'] ?? '')])
+                    ) {
+                        $protected[$target['version_id']] = true;
+                    }
+                }
+                $routesDir = $spaceRoot . '/routes';
+                if (is_dir($routesDir)) {
+                    $routeEntries = @scandir($routesDir);
+                    // Fail closed: an unreadable routes directory could hide any live route pointer.
+                    if ($routeEntries === false) {
+                        return;
+                    }
+                    foreach ($routeEntries as $routeEntry) {
+                        if (!str_ends_with($routeEntry, '.json')) {
+                            continue;
+                        }
+                        $route = _stattic_runtime_read_json($routesDir . '/' . $routeEntry);
+                        // Fail closed: an unreadable route pointer could reference any version.
+                        if (!is_array($route) || !is_string($route['version_id'] ?? null)) {
+                            return;
+                        }
+                        $protected[$route['version_id']] = true;
+                    }
+                }
+            }
+
+            $candidates = [];
+            foreach (scandir($versionsDir) ?: [] as $entry) {
+                if ($entry === '.' || $entry === '..') {
+                    continue;
+                }
+                $entryPath = $versionsDir . '/' . $entry;
+                if (str_starts_with($entry, '.pruned-')) {
+                    $leftovers[] = $entryPath;
+                    continue;
+                }
+                if (
+                    str_starts_with($entry, '.')
+                    || str_contains($entry, '..')
+                    || preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/D', $entry) !== 1
+                    || isset($protected[$entry])
+                ) {
+                    continue;
+                }
+                $mtime = @filemtime($entryPath);
+                $candidates[$entry] = is_int($mtime) ? $mtime : 0;
+            }
+
+            if ($keepRecent > 0 && count($candidates) > 0) {
+                arsort($candidates, SORT_NUMERIC);
+                $kept = 0;
+                foreach (array_keys($candidates) as $tag) {
+                    if ($kept >= $keepRecent) {
+                        break;
+                    }
+                    unset($candidates[$tag]);
+                    $kept++;
+                }
+            }
+
+            foreach (array_keys($candidates) as $tag) {
+                $src = $versionsDir . '/' . $tag;
+                $trash = $versionsDir . '/.pruned-' . $tag . '-' . getmypid() . '-' . bin2hex(random_bytes(4));
+                if (@rename($src, $trash)) {
+                    $trashed[] = $trash;
+                    $removed++;
+                }
+            }
+        }
+    );
+
+    foreach ($leftovers as $path) {
+        _stattic_runtime_rm_uploads_tree($path);
+    }
+    foreach ($trashed as $path) {
+        _stattic_runtime_rm_uploads_tree($path);
+    }
+    return $removed;
+}
+
+/**
+ * Reclaim orphaned files under `<docroot>/wp-content/uploads/a/` whose CAS
+ * hardlink has already been removed (`nlink === 1`) and whose inode status
+ * change time (`ctime`) is older than `$minAgeSeconds`. Skips completely when
+ * uploads and private storage are on different filesystems (where `fs::copy`
+ * leaves every file at `nlink === 1`), skips dotfiles (in-flight `.sf-a-*`
+ * temps), and skips `a/sp/` (SpacePress assets are hardlinked from per-version
+ * `.zero-compiled`/`.spacepress-compiled` directories rather than the Space CAS).
+ */
+function _stattic_runtime_prune_orphan_uploads_assets(string $privateRoot, int $minAgeSeconds = 3600): int
+{
+    if ($privateRoot === '') {
+        return 0;
+    }
+    $assetsDir = dirname(rtrim($privateRoot, '/'), 2) . '/wp-content/uploads/a';
+    if (!is_dir($assetsDir)) {
+        return 0;
+    }
+    $assetsStat = @lstat($assetsDir);
+    $privateStat = @lstat($privateRoot);
+    if (
+        !is_array($assetsStat)
+        || !is_array($privateStat)
+        || ($assetsStat['dev'] ?? -1) !== ($privateStat['dev'] ?? -2)
+    ) {
+        return 0;
+    }
+    $cutoff = time() - max(0, $minAgeSeconds);
+    $removed = 0;
+    $walk = static function (string $dir, bool $isRoot) use (&$walk, $cutoff, &$removed): void {
+        foreach (scandir($dir) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..' || str_starts_with($entry, '.')) {
+                continue;
+            }
+            if ($isRoot && $entry === 'sp') {
+                continue;
+            }
+            $path = $dir . '/' . $entry;
+            if (is_link($path)) {
+                continue;
+            }
+            if (is_dir($path)) {
+                $walk($path, false);
+                continue;
+            }
+            if (!is_file($path)) {
+                continue;
+            }
+            $st = @lstat($path);
+            if (!is_array($st)) {
+                continue;
+            }
+            // CAS blobs have deterministic content_mtime (1970-2015); use ctime
+            // so newly unlinked orphans still respect the full grace window.
+            if (($st['nlink'] ?? 2) === 1 && ($st['ctime'] ?? PHP_INT_MAX) <= $cutoff) {
+                if (@unlink($path)) {
+                    $removed++;
+                }
+            }
+        }
+        if (!$isRoot) {
+            @rmdir($dir);
+        }
+    };
+    $walk($assetsDir, true);
+    return $removed;
 }
 
 // Serve-time plan entitlements, read fresh on every route compile. An explicit

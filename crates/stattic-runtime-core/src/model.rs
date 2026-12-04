@@ -27,6 +27,14 @@ pub struct SiteFinalizeInput {
     pub zero_endpoints: Vec<RuntimeZeroEndpoint>,
     #[serde(default)]
     pub zero_runs: Vec<RuntimeZeroRun>,
+    /// Optional public `/wp-content/uploads` directory to hardlink finalized
+    /// immutable assets (`a/`) and version outputs (`v/<tag>/`) into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploads_root: Option<String>,
+    /// Optional short version directory name under `<uploads_root>/v/`.
+    /// Defaults to `version_id` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploads_version_tag: Option<String>,
 }
 
 /// The result envelope of a v2 site finalize

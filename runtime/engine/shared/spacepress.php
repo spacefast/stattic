@@ -19,6 +19,7 @@ const SPACEFAST_SPACEPRESS_API_PREFIX = '/wp-json/spacepress/v1';
 const SPACEFAST_SPACEPRESS_IDENTITY_API_PREFIX = '/wp-json/spacepress-identity/v1';
 const SPACEFAST_SPACEPRESS_AUTH_PREFIX = '/__spacefast/auth';
 const SPACEFAST_SPACEPRESS_ASSETS_URL = '/wp-content/spacepress-assets';
+const SPACEFAST_SPACEPRESS_UPLOADS_ASSETS_URL = '/wp-content/uploads/a/sp';
 // SpacePress names its host only through this label ("Managed by Spacefast").
 const SPACEFAST_SPACEPRESS_HOST_LABEL = 'Spacefast';
 
@@ -265,8 +266,44 @@ function _stattic_spacepress_define_host_constants(string $privateRoot): void
     }
     _stattic_spacepress_retire_public_assets($privateRoot);
     if (!defined('SP_ASSETS_URL')) {
-        define('SP_ASSETS_URL', SPACEFAST_SPACEPRESS_ASSETS_URL);
+        $serving = is_array($GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['serving'] ?? null)
+            ? $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['serving']
+            : [];
+        define('SP_ASSETS_URL', _stattic_spacepress_uploads_assets_url($privateRoot, $serving));
     }
+}
+
+/**
+ * Use `/wp-content/uploads/a/sp` for SpacePress browser bundles when the
+ * hardlinked uploads asset pool is present AND safe for this Space's privacy
+ * posture (public Space or Atomic `privacy_model=wp_uploads` active).
+ * Otherwise stay on the PHP-gated `SPACEFAST_SPACEPRESS_ASSETS_URL`.
+ */
+function _stattic_spacepress_uploads_assets_url(string $privateRoot, array $serving = []): string
+{
+    if ($privateRoot === '') {
+        return SPACEFAST_SPACEPRESS_ASSETS_URL;
+    }
+    $uploadsSpDir = dirname(rtrim($privateRoot, '/'), 2) . SPACEFAST_SPACEPRESS_UPLOADS_ASSETS_URL;
+    if (!is_dir($uploadsSpDir)) {
+        return SPACEFAST_SPACEPRESS_ASSETS_URL;
+    }
+    $uploadsGuarded = defined('AT_PRIVACY_MODEL') && AT_PRIVACY_MODEL === 'wp_uploads';
+    if ($uploadsGuarded) {
+        return SPACEFAST_SPACEPRESS_UPLOADS_ASSETS_URL;
+    }
+    // Require unrestricted site-wide public access (not merely any partial public grant).
+    $unrestrictedPublic = function_exists('_stattic_runtime_config_allows_public_uploads')
+        ? _stattic_runtime_config_allows_public_uploads($serving)
+        : (($serving['public_exposure']['public'] ?? false) === true
+            && ($serving['anonymous_expires_at'] ?? null) === null
+            && ($serving['content_types'] ?? null) === null
+            && (($serving['authorization']['fence'] ?? null) === 'none')
+            && (($serving['authorization']['spaceClaimed'] ?? false) === true));
+    if ($unrestrictedPublic) {
+        return SPACEFAST_SPACEPRESS_UPLOADS_ASSETS_URL;
+    }
+    return SPACEFAST_SPACEPRESS_ASSETS_URL;
 }
 
 /**
@@ -1442,13 +1479,15 @@ function _stattic_spacepress_path_claimed(string $path, array $manifest): bool
 function _stattic_spacepress_try_serve_asset(array $context, string $root, array $manifest, string $path, string $method): bool
 {
     $spacepressPrefix = SPACEFAST_SPACEPRESS_ASSETS_URL . '/';
+    $uploadsPrefix = SPACEFAST_SPACEPRESS_UPLOADS_ASSETS_URL . '/';
     $legacyAssetPrefix = '/__tp/assets/';
     $isLegacyAsset = _stattic_spacepress_is_legacy_typedpress($manifest)
         && str_starts_with($path, $legacyAssetPrefix);
-    if (!str_starts_with($path, $spacepressPrefix) && !$isLegacyAsset) {
+    $isUploadsAsset = str_starts_with($path, $uploadsPrefix);
+    if (!str_starts_with($path, $spacepressPrefix) && !$isUploadsAsset && !$isLegacyAsset) {
         return false;
     }
-    $prefix = $isLegacyAsset ? $legacyAssetPrefix : $spacepressPrefix;
+    $prefix = $isLegacyAsset ? $legacyAssetPrefix : ($isUploadsAsset ? $uploadsPrefix : $spacepressPrefix);
     if (!in_array($method, ['GET', 'HEAD'], true)) {
         _stattic_method_not_allowed('GET, HEAD');
     }

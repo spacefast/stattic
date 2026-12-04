@@ -194,6 +194,16 @@ function _stattic_runtime_finalize_with_rust(
     if ($uploadId !== '') {
         $input['uploadId'] = $uploadId;
     }
+    $uploadsGuardedByBox = defined('AT_PRIVACY_MODEL') && AT_PRIVACY_MODEL === 'wp_uploads';
+    $materializeUploads = ($body['uploads_materialize'] ?? null) === true
+        || ($uploadsGuardedByBox && _stattic_config_value('SPACEFAST_UPLOADS_MATERIALIZE') === '1');
+    if ($materializeUploads) {
+        $input['uploadsRoot'] = dirname($canonicalPrivateRoot, 2) . '/wp-content/uploads';
+        $uploadsTag = is_string($body['uploads_version_tag'] ?? null) && trim($body['uploads_version_tag']) !== ''
+            ? trim($body['uploads_version_tag'])
+            : $versionId;
+        $input['uploadsVersionTag'] = $uploadsTag;
+    }
 
     $incomingRoot = $canonicalPrivateRoot . '/runtime/finalizer-inputs';
     $inputPath = $incomingRoot . '/' . ($uploadId !== '' ? $uploadId : 'refinalize') . '-' . bin2hex(random_bytes(6)) . '.json';

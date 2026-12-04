@@ -211,6 +211,8 @@ fn self_test_finalize(root: &Path) -> Result<(), CliError> {
             body: serde_json::json!({ "serving": { "config": {} } }),
             zero_endpoints: Vec::new(),
             zero_runs: Vec::new(),
+            uploads_root: None,
+            uploads_version_tag: None,
         },
         true,
     )?;

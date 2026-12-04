@@ -512,8 +512,50 @@ pub fn finalize_site(input: SiteFinalizeInput, dry_run: bool) -> Result<SiteFina
                 return Err(error);
             }
         }
+        if let Some(uploads_root) = input
+            .uploads_root
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            let version_tag = input
+                .uploads_version_tag
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or(&input.version_id);
+            let explicit_immutable: BTreeSet<String> = input
+                .body
+                .get("serving")
+                .and_then(|serving| serving.get("immutable_assets"))
+                .and_then(Value::as_array)
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|path| path.trim_start_matches('/').to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let spacepress_compiled = find_spacepress_compiled_dir(&stage_root);
+            let uploads_files = result.production_variant_files.as_ref().unwrap_or(&files);
+            let blobs_root = blob_root(&private_root, &input.space_id);
+            if let Err(error) = crate::uploads_mirror::materialize_uploads_tree(
+                &crate::uploads_mirror::UploadsMirrorInput {
+                    uploads_root: Path::new(uploads_root),
+                    version_tag,
+                    blobs_root: &blobs_root,
+                    files: uploads_files,
+                    public_paths: &result.public_files,
+                    explicit_immutable: &explicit_immutable,
+                    variant_overridden_paths: &result.variant_overridden_paths,
+                    spacepress_compiled_dir: spacepress_compiled.as_deref(),
+                },
+            ) {
+                let _ = remove_any(&stage_root);
+                return Err(error);
+            }
+        }
         fs::rename(&stage_root, &version_root).map_err(|source| FinalizeError::Io {
-            path: version_root,
+            path: version_root.clone(),
             source,
         })?;
     }
@@ -656,6 +698,30 @@ fn validate_zero_generation(
 }
 
 /// What one finalize produced, beyond the immutable version it published.
+/// Locate the compiled SpacePress directory inside a staged version directory,
+/// matching PHP's `_stattic_spacepress_version_root`: SpacePress compiles into
+/// `.zero-compiled` (with legacy `.spacepress-compiled` fallback), and only
+/// `spacepress.hosted.v1` / `typedpress.hosted.v1` manifests qualify so Zero v2
+/// builds are never treated as SpacePress asset trees.
+fn find_spacepress_compiled_dir(stage_root: &Path) -> Option<PathBuf> {
+    for candidate_name in [".spacepress-compiled", ".zero-compiled"] {
+        let candidate = stage_root.join(candidate_name);
+        let Ok(raw) = fs::read_to_string(candidate.join("manifest.json")) else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if matches!(
+            manifest.get("format").and_then(Value::as_str),
+            Some("spacepress.hosted.v1" | "typedpress.hosted.v1")
+        ) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 struct FinalizePipelineResult {
     diagnostics: Vec<RuntimeDiagnostic>,
     zero_endpoint_count: usize,
@@ -663,6 +729,16 @@ struct FinalizePipelineResult {
     /// existed.
     catalog_digests: Option<CatalogDigests>,
     delta: Option<CatalogDelta>,
+    /// Finalizer's authoritative public file set (excludes `serving.private_sources`,
+    /// Zero/SpacePress private paths, and internal files).
+    public_files: BTreeSet<String>,
+    /// Production channel's compiled file map when `template_variants` overrides
+    /// the production channel, so `/wp-content/uploads/v/<tag>/` serves exact
+    /// production output instead of base template bytes.
+    production_variant_files: Option<BTreeMap<String, FileMeta>>,
+    /// Paths whose served bytes differ across channel template variants; kept
+    /// out of the channel-shared `uploads/a/` pool.
+    variant_overridden_paths: BTreeSet<String>,
     /// Everything but `total_ms`, which only the caller can close out.
     telemetry: FinalizeTelemetry,
 }
@@ -1493,12 +1569,39 @@ fn run_finalize_pipeline(
     for workspace in ["files", "files-original", "files-variants"] {
         remove_any(&stage_root.join(workspace))?;
     }
+    let mut variant_overridden_paths = BTreeSet::new();
+    for route_files in variant_files.values() {
+        for (path, meta) in route_files {
+            if files
+                .get(path)
+                .is_none_or(|base_meta| base_meta.sha256 != meta.sha256)
+            {
+                variant_overridden_paths.insert(path.clone());
+            }
+        }
+    }
+    let production_route_name = input
+        .body
+        .get("channels")
+        .and_then(Value::as_array)
+        .and_then(|channels| {
+            channels.iter().find_map(|channel| {
+                (channel.get("name").and_then(Value::as_str) == Some("production"))
+                    .then(|| channel.get("route_name").and_then(Value::as_str))
+                    .flatten()
+            })
+        })
+        .unwrap_or("production");
+    let production_variant_files = variant_files.get(production_route_name).cloned();
     telemetry.artifacts_write_ms = elapsed_ms(artifacts_started);
     Ok(FinalizePipelineResult {
         diagnostics,
         zero_endpoint_count,
         catalog_digests: Some(catalog_digests),
         delta,
+        public_files: public_set,
+        production_variant_files,
+        variant_overridden_paths,
         telemetry,
     })
 }
@@ -2796,6 +2899,8 @@ mod tests {
             body,
             zero_endpoints: Vec::new(),
             zero_runs: Vec::new(),
+            uploads_root: None,
+            uploads_version_tag: None,
         }
     }
 
@@ -5224,6 +5329,8 @@ export default defineSpaceConfig({
                 body: json!({"serving":{"config":{"listing":true,"viewer":true},"redirects_exact":{},"redirects_pattern":[],"headers_exact":{},"headers_pattern":[]}}),
                 zero_endpoints: Vec::new(),
                 zero_runs: Vec::new(),
+                uploads_root: None,
+                uploads_version_tag: None,
             },
             false,
         );
@@ -7863,5 +7970,228 @@ export default defineSpaceConfig({
                 "diagnostic `{expected}` must include a non-empty fix"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finalize_site_hardlinks_public_outputs_into_uploads_layout_when_enabled() {
+        use std::os::unix::fs::MetadataExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let private = temp.path().join("private");
+        let uploads = temp.path().join("wp-content/uploads");
+        let files: &[(&str, &[u8])] = &[
+            (
+                "index.html",
+                b"<!doctype html><html><body>hello</body></html>",
+            ),
+            (
+                "confidential.html",
+                b"<!doctype html><html><body>secret</body></html>",
+            ),
+            ("_next/static/chunks/app-1a2b3c4d.js", b"console.log('ok');"),
+            ("_astro/styles.9f8e7d6c.css", b"body{margin:0}"),
+        ];
+        let manifest = accept_blobs(&private, files);
+        let mut input = fixture_input(&private, manifest, json!({"mode": "website"}), json!({}));
+        input.body["serving"]["private_sources"] = json!(["confidential.html"]);
+        input.uploads_root = Some(uploads.to_string_lossy().into_owned());
+        input.uploads_version_tag = Some("7".into());
+
+        // An invalid uploads tag fails before committing `version_root` so retries still run.
+        let mut bad_input = input.clone();
+        bad_input.uploads_version_tag = Some("../bad".into());
+        assert!(finalize_site(bad_input, false).is_err());
+        assert!(!private.join("spaces/s/versions/v").exists());
+
+        let output = finalize_site(input, false).expect("finalize with uploads_root");
+        assert_eq!(output.file_count, 4);
+        assert!(!uploads.join("v/7/confidential.html").exists());
+        assert!(!uploads.join("a/confidential.html").exists());
+
+        let blobs = blob_root(&private, "s");
+        let catalog = read_version_catalog(&private.join("spaces/s/versions/v"))
+            .unwrap()
+            .unwrap();
+        let chunk_sha = &catalog.paths["_next/static/chunks/app-1a2b3c4d.js"]
+            .served
+            .as_ref()
+            .unwrap()
+            .sha256;
+        let astro_sha = &catalog.paths["_astro/styles.9f8e7d6c.css"]
+            .served
+            .as_ref()
+            .unwrap()
+            .sha256;
+        let index_sha = &catalog.paths["index.html"].served.as_ref().unwrap().sha256;
+
+        let chunk_dst = uploads.join("a/_next/static/chunks/app-1a2b3c4d.js");
+        let astro_dst = uploads.join("a/_astro/styles.9f8e7d6c.css");
+        let index_dst = uploads.join("v/7/index.html");
+
+        assert!(chunk_dst.is_file());
+        assert!(astro_dst.is_file());
+        assert!(index_dst.is_file());
+        assert_eq!(
+            fs::metadata(blob_path(&blobs, chunk_sha)).unwrap().ino(),
+            fs::metadata(&chunk_dst).unwrap().ino()
+        );
+        assert_eq!(
+            fs::metadata(blob_path(&blobs, astro_sha)).unwrap().ino(),
+            fs::metadata(&astro_dst).unwrap().ino()
+        );
+        assert_eq!(
+            fs::metadata(blob_path(&blobs, index_sha)).unwrap().ino(),
+            fs::metadata(&index_dst).unwrap().ino()
+        );
+
+        let live_link = crate::uploads_mirror::activate_uploads_live_link(&uploads, "7").unwrap();
+        assert_eq!(fs::read_link(&live_link).unwrap(), PathBuf::from("v/7"));
+        assert!(fs::read_to_string(live_link.join("index.html"))
+            .unwrap()
+            .contains("hello"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finalize_site_materializes_spacepress_compiled_assets_from_zero_compiled() {
+        let temp = tempfile::tempdir().unwrap();
+        let private = temp.path().join("private");
+        let uploads = temp.path().join("wp-content/uploads");
+        let config = r#"import { defineConfig, f, table } from "spacepress";
+export const notes = table({ title: f.text() });
+export default defineConfig({ name: "hosted" });"#;
+        let files: &[(&str, &[u8])] = &[
+            ("spacepress.config.ts", config.as_bytes()),
+            (
+                "public/index.html",
+                b"<!doctype html><html><body>sp</body></html>",
+            ),
+        ];
+        let manifest = accept_blobs(&private, files);
+        let mut input = fixture_input(
+            &private,
+            manifest,
+            json!({"mode": "website"}),
+            json!({"zero_generation": "spacepress"}),
+        );
+        input.uploads_root = Some(uploads.to_string_lossy().into_owned());
+        input.uploads_version_tag = Some("sp-v1".into());
+        finalize_site(input, false).expect("finalize spacepress with uploads_root");
+
+        // SpacePress compiles into `.zero-compiled` and its browser bundles
+        // must be hardlinked into `<uploads>/a/sp/`.
+        let compiled_dir = private.join("spaces/s/versions/v/.zero-compiled");
+        assert!(compiled_dir.join("manifest.json").is_file());
+        let sp_uploads = uploads.join("a/sp");
+        assert!(
+            sp_uploads.is_dir(),
+            "expected uploads/a/sp to be materialized"
+        );
+        let mut mirrored_sp_files = Vec::new();
+        for entry in walkdir::WalkDir::new(&sp_uploads) {
+            let entry = entry.unwrap();
+            if entry.file_type().is_file() {
+                mirrored_sp_files.push(
+                    entry
+                        .path()
+                        .strip_prefix(&sp_uploads)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+        assert!(
+            !mirrored_sp_files.is_empty(),
+            "expected at least one SpacePress browser asset under uploads/a/sp"
+        );
+        assert!(
+            mirrored_sp_files.iter().all(|path| !path.ends_with(".php")),
+            "PHP files must never be mirrored into uploads/a/sp: {mirrored_sp_files:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finalize_site_uploads_mirror_uses_production_channel_template_variant() {
+        let temp = tempfile::tempdir().unwrap();
+        let private = temp.path().join("private");
+        let uploads = temp.path().join("wp-content/uploads");
+        let files: &[(&str, &[u8])] = &[
+            (
+                "index.html",
+                b"<!doctype html><html><body>{{ vars.GREETING }}</body></html>",
+            ),
+            (
+                "assets/config-Ab12Cd34.js",
+                b"export const GREETING = '{{ vars.GREETING }}';",
+            ),
+            (
+                "sf.jsonc",
+                br#"{"templates":["index.html","assets/config-Ab12Cd34.js"]}"#,
+            ),
+        ];
+        let manifest = accept_blobs(&private, files);
+        // Release 1 (no channel overrides) pools `assets/config-Ab12Cd34.js` into `a/`.
+        let mut r1 = fixture_input(
+            &private,
+            manifest.clone(),
+            json!({"mode": "website"}),
+            json!({
+                "serving": {"config": {}},
+                "variable_scopes": [{
+                    "kind": "space",
+                    "values": { "GREETING": { "value": "hello" } }
+                }],
+            }),
+        );
+        r1.version_id = "v0".into();
+        r1.uploads_root = Some(uploads.to_string_lossy().into_owned());
+        r1.uploads_version_tag = Some("var-v0".into());
+        finalize_site(r1, false).expect("finalize baseline without channel overrides");
+        assert!(uploads.join("a/assets/config-Ab12Cd34.js").is_file());
+
+        // Release 2 introduces channel-specific overrides: `v/var-v1/` gets the
+        // production variant AND the previously pooled `a/` copy is withdrawn.
+        let mut input = fixture_input(
+            &private,
+            manifest,
+            json!({"mode": "website"}),
+            json!({
+                "serving": {"config": {}},
+                "variable_scopes": [{
+                    "kind": "space",
+                    "values": {
+                        "GREETING": {
+                            "value": "hello",
+                            "channelValues": {"production": "howdy", "preview": "welcome"}
+                        }
+                    }
+                }],
+                "channels": [
+                    {"name": "production", "route_name": "production"},
+                    {"name": "preview", "route_name": "preview"}
+                ]
+            }),
+        );
+        input.uploads_root = Some(uploads.to_string_lossy().into_owned());
+        input.uploads_version_tag = Some("var-v1".into());
+        finalize_site(input, false).expect("finalize with production template variant");
+
+        let mirrored_index = fs::read_to_string(uploads.join("v/var-v1/index.html")).unwrap();
+        assert!(
+            mirrored_index.contains("howdy") && !mirrored_index.contains("hello"),
+            "production uploads mirror must serve production variant bytes, got: {mirrored_index}"
+        );
+        // Channel-varying assets are withdrawn from the channel-shared `a/` pool
+        // and tombstoned while their production variant still lives under `v/<tag>/`.
+        assert!(!uploads.join("a/assets/config-Ab12Cd34.js").exists());
+        assert!(uploads
+            .join("a/.conflicts/assets/config-Ab12Cd34.js")
+            .is_file());
+        let mirrored_asset =
+            fs::read_to_string(uploads.join("v/var-v1/assets/config-Ab12Cd34.js")).unwrap();
+        assert!(mirrored_asset.contains("howdy"));
     }
 }

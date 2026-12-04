@@ -6893,6 +6893,207 @@ check(
     'hideDetails preview gate names the preview host without disclosing the Space name'
 );
 
+// Uploads native serving: atomic `c -> v/<tag>` symlink flip and mixed-rollout `/wp-content/uploads/a` fallback
+check(
+    _stattic_v4_uploads_asset_fallback_path('/wp-content/uploads/a/_next/static/chunks/main.js') === '/_next/static/chunks/main.js',
+    'uploads asset fallback strips /wp-content/uploads/a for Next immutable chunks'
+);
+check(
+    _stattic_v4_uploads_asset_fallback_path('/wp-content/uploads/a/_astro/hero.a1b2c3d4.css') === '/_astro/hero.a1b2c3d4.css',
+    'uploads asset fallback strips /wp-content/uploads/a for Astro immutable assets'
+);
+check(
+    _stattic_v4_uploads_asset_fallback_path('/wp-content/uploads/a/../secret') === null
+        && _stattic_v4_uploads_asset_fallback_path('/wp-content/uploads/a/') === null
+        && _stattic_v4_uploads_asset_fallback_path('/wp-content/uploads/c/index.html') === null
+        && _stattic_v4_uploads_asset_fallback_path('/index.html') === null
+        && _stattic_v4_uploads_live_fallback_path('/wp-content/uploads/c/index.html') === '/index.html'
+        && _stattic_v4_uploads_live_fallback_path('/wp-content/uploads/c/../secret') === null
+        && _stattic_v4_uploads_live_fallback_path('/wp-content/uploads/a/chunk.js') === null,
+    'uploads fallbacks strip /wp-content/uploads/{a,c} safely and reject traversal'
+);
+$uploadsLinkBox = sys_get_temp_dir() . '/sf-uploads-link-' . bin2hex(random_bytes(4));
+$uploadsPrivateRoot = $uploadsLinkBox . '/.stattic/storage';
+$uploadsPublicRoot = $uploadsLinkBox . '/wp-content/uploads';
+mkdir($uploadsPrivateRoot, 0755, true);
+mkdir($uploadsPublicRoot . '/v/1', 0755, true);
+mkdir($uploadsPublicRoot . '/v/2', 0755, true);
+file_put_contents($uploadsPublicRoot . '/v/1/index.html', '<h1>v1</h1>');
+file_put_contents($uploadsPublicRoot . '/v/2/index.html', '<h1>v2</h1>');
+check(
+    _stattic_runtime_activate_uploads_live_link($uploadsPrivateRoot, 'missing') === false
+        && _stattic_runtime_activate_uploads_live_link($uploadsPrivateRoot, '../evil') === false,
+    'uploads live link ignores missing versions and rejects traversal tags'
+);
+check(
+    _stattic_runtime_activate_uploads_live_link($uploadsPrivateRoot, '1') === true
+        && readlink($uploadsPublicRoot . '/c') === 'v/1'
+        && file_get_contents($uploadsPublicRoot . '/c/index.html') === '<h1>v1</h1>',
+    'uploads live link activates v/1 via relative symlink c -> v/1'
+);
+check(
+    _stattic_runtime_activate_uploads_live_link($uploadsPrivateRoot, '2') === true
+        && readlink($uploadsPublicRoot . '/c') === 'v/2'
+        && file_get_contents($uploadsPublicRoot . '/c/index.html') === '<h1>v2</h1>',
+    'uploads live link atomically flips c -> v/2 on next release'
+);
+check(
+    _stattic_runtime_activate_uploads_live_link($uploadsPrivateRoot, '1') === true
+        && readlink($uploadsPublicRoot . '/c') === 'v/1',
+    'uploads live link atomically rolls back c -> v/1'
+);
+// Activating a version whose uploads dir was pruned unlinks stale `c` so Nginx falls back to serve.php
+check(
+    _stattic_runtime_activate_uploads_live_link($uploadsPrivateRoot, 'pruned-v0') === false
+        && !is_link($uploadsPublicRoot . '/c'),
+    'uploads live link unlinks stale c when target version uploads tree is absent'
+);
+// If replacing `c` fails AND stale `c` cannot be removed (e.g. non-empty directory),
+// activation must serialize on `routes/index.lock` and fail closed instead of
+// leaving stale `c` serving old files.
+mkdir($uploadsPublicRoot . '/c', 0755, true);
+file_put_contents($uploadsPublicRoot . '/c/stale.html', 'stale');
+$lockPath = $uploadsPrivateRoot . '/routes/index.lock';
+@mkdir(dirname($lockPath), 0755, true);
+$holderScript = sprintf(
+    '$f = fopen(%s, "c+"); flock($f, LOCK_EX); echo "locked\n"; fflush(STDOUT); fgets(STDIN); flock($f, LOCK_UN); fclose($f);',
+    var_export($lockPath, true)
+);
+$holder = proc_open([PHP_BINARY, '-r', $holderScript], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $holderPipes);
+check(is_resource($holder) && trim((string) fgets($holderPipes[1])) === 'locked', 'lock holder acquired routes/index.lock');
+$activatorScript = sprintf(
+    'require_once %s; try { _stattic_runtime_activate_uploads_live_link(%s, "1"); echo "ok\n"; } catch (RuntimeException) { echo "threw\n"; }',
+    var_export(dirname(__DIR__) . '/engine/admin/management.php', true),
+    var_export($uploadsPrivateRoot, true)
+);
+$activator = proc_open([PHP_BINARY, '-r', $activatorScript], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $activatorPipes);
+stream_set_blocking($activatorPipes[1], false);
+$read = [$activatorPipes[1]];
+$write = null;
+$except = null;
+$blockedWhileLocked = stream_select($read, $write, $except, 0, 150000) === 0;
+fclose($holderPipes[0]);
+fclose($holderPipes[1]);
+fclose($holderPipes[2]);
+proc_close($holder);
+stream_set_blocking($activatorPipes[1], true);
+$activatorOut = trim((string) stream_get_contents($activatorPipes[1]));
+fclose($activatorPipes[0]);
+fclose($activatorPipes[1]);
+fclose($activatorPipes[2]);
+proc_close($activator);
+unlink($uploadsPublicRoot . '/c/stale.html');
+rmdir($uploadsPublicRoot . '/c');
+check(
+    $blockedWhileLocked && $activatorOut === 'threw',
+    'uploads live link waits for routes/index.lock and throws when stale c cannot be replaced or removed'
+);
+check(
+    _stattic_runtime_activate_uploads_live_link($uploadsPrivateRoot, '1') === true
+        && readlink($uploadsPublicRoot . '/c') === 'v/1',
+    'uploads live link restores c -> v/1 for subsequent pruning assertions'
+);
+
+// Retired uploads v/<tag> pruning: keeps active `c` target, published versions, and keepRecent window; cleans `.pruned-*` leftovers; never touches `a/`
+mkdir($uploadsPublicRoot . '/a/_next', 0755, true);
+file_put_contents($uploadsPublicRoot . '/a/_next/chunk.js', 'ok');
+mkdir($uploadsPublicRoot . '/v/3', 0755, true);
+file_put_contents($uploadsPublicRoot . '/v/3/index.html', '<h1>v3</h1>');
+mkdir($uploadsPublicRoot . '/v/4', 0755, true);
+file_put_contents($uploadsPublicRoot . '/v/4/index.html', '<h1>v4</h1>');
+mkdir($uploadsPublicRoot . '/v/.pruned-stale-1', 0755, true);
+file_put_contents($uploadsPublicRoot . '/v/.pruned-stale-1/old.html', 'old');
+touch($uploadsPublicRoot . '/v/2', time() - 300);
+touch($uploadsPublicRoot . '/v/3', time() - 200);
+touch($uploadsPublicRoot . '/v/4', time() - 100);
+$prunedCount = _stattic_runtime_prune_uploads_versions($uploadsPrivateRoot, 'spc_prune_test', [], 1);
+check(
+    $prunedCount === 2
+        && is_dir($uploadsPublicRoot . '/v/1')
+        && !is_dir($uploadsPublicRoot . '/v/2')
+        && !is_dir($uploadsPublicRoot . '/v/3')
+        && is_dir($uploadsPublicRoot . '/v/4')
+        && !is_dir($uploadsPublicRoot . '/v/.pruned-stale-1')
+        && is_file($uploadsPublicRoot . '/a/_next/chunk.js'),
+    'uploads prune removes retired v/<tag> trees while preserving active c target, keepRecent window, and global a/ pool'
+);
+// Fail-closed: corrupt route pointer prevents any pruning
+mkdir($uploadsPrivateRoot . '/spaces/spc_prune_corrupt/routes', 0755, true);
+file_put_contents($uploadsPrivateRoot . '/spaces/spc_prune_corrupt/routes/production.json', '{invalid-json');
+check(
+    _stattic_runtime_prune_uploads_versions($uploadsPrivateRoot, 'spc_prune_corrupt', [], 0) === 0
+        && is_dir($uploadsPublicRoot . '/v/4'),
+    'uploads prune fails closed when a route pointer is unreadable'
+);
+// SpacePress uploads assets URL & unrestricted public exposure check
+$unrestrictedPublicConfig = [
+    'public_exposure' => ['public' => true],
+    'authorization' => [
+        'fence' => 'none',
+        'spaceClaimed' => true,
+        'accessPage' => [],
+        'grants' => [
+            [
+                'audience' => ['kind' => 'public'],
+                'capabilities' => ['page.view'],
+                'target' => ['kind' => 'live'],
+                'resources' => ['include' => ['/**'], 'exclude' => []],
+                'constraints' => [],
+            ],
+        ],
+    ],
+];
+$partialPublicConfig = $unrestrictedPublicConfig;
+$partialPublicConfig['authorization']['grants'][0]['resources']['exclude'] = ['/admin/**'];
+$unclaimedPublicConfig = $unrestrictedPublicConfig;
+$unclaimedPublicConfig['authorization']['spaceClaimed'] = false;
+
+check(
+    _stattic_runtime_config_allows_public_uploads($unrestrictedPublicConfig) === true
+        && _stattic_runtime_config_allows_public_uploads($partialPublicConfig) === false
+        && _stattic_runtime_config_allows_public_uploads($unclaimedPublicConfig) === false
+        && _stattic_runtime_config_allows_public_uploads(['public_exposure' => ['public' => true]]) === false,
+    'public uploads gate requires claimed unrestricted site-wide live public grant'
+);
+mkdir($uploadsPublicRoot . '/a/sp', 0755, true);
+file_put_contents($uploadsPublicRoot . '/a/sp/bundle.js', 'sp-live');
+check(
+    _stattic_spacepress_uploads_assets_url($uploadsPrivateRoot, $unrestrictedPublicConfig) === SPACEFAST_SPACEPRESS_UPLOADS_ASSETS_URL
+        && _stattic_spacepress_uploads_assets_url($uploadsPrivateRoot, $partialPublicConfig) === SPACEFAST_SPACEPRESS_ASSETS_URL
+        && _stattic_spacepress_uploads_assets_url($uploadsPrivateRoot, ['public_exposure' => ['public' => false]]) === SPACEFAST_SPACEPRESS_ASSETS_URL,
+    'spacepress uploads assets URL activates only for unrestricted public Spaces (or wp_uploads privacy_model)'
+);
+// Orphan uploads/a/ pruning: deletes nlink===1 orphan (when minAge elapsed), preserves nlink>1 hardlinked asset, skips a/sp and dotfiles
+$casBlob = $uploadsPrivateRoot . '/cas-live-blob';
+file_put_contents($casBlob, 'live-chunk');
+link($casBlob, $uploadsPublicRoot . '/a/_next/live.js');
+$orphanAsset = $uploadsPublicRoot . '/a/_next/orphan.js';
+file_put_contents($orphanAsset, 'orphan-chunk');
+file_put_contents($uploadsPublicRoot . '/a/_next/.sf-a-inflight', 'tmp');
+check(
+    _stattic_runtime_prune_orphan_uploads_assets($uploadsPrivateRoot, 3600) === 0
+        && is_file($orphanAsset),
+    'uploads orphan asset prune respects ctime grace window even when file mtime is old'
+);
+$orphansRemoved = _stattic_runtime_prune_orphan_uploads_assets($uploadsPrivateRoot, 0);
+check(
+    $orphansRemoved === 2
+        && !is_file($orphanAsset)
+        && is_file($uploadsPublicRoot . '/a/_next/live.js')
+        && is_file($uploadsPublicRoot . '/a/_next/.sf-a-inflight')
+        && is_file($uploadsPublicRoot . '/a/sp/bundle.js'),
+    'uploads orphan asset prune removes eligible nlink===1 orphans while keeping CAS-linked assets, dotfiles, and a/sp/'
+);
+// Retiring uploads tree on privatization removes c, v/, and a/
+_stattic_runtime_retire_uploads_tree($uploadsPrivateRoot);
+check(
+    !is_link($uploadsPublicRoot . '/c')
+        && !is_dir($uploadsPublicRoot . '/v')
+        && !is_dir($uploadsPublicRoot . '/a'),
+    'retiring uploads tree removes live symlink c, v/, and a/ on Space privatization'
+);
+_stattic_runtime_rm_uploads_tree($uploadsLinkBox);
+
 // --- Internal SpacePress source bundle resolution (includeInternal) ---
 $spBundleBase = realpath(sys_get_temp_dir()) . '/sf-sp-bundle-resolve-' . bin2hex(random_bytes(6));
 $spBundleRoot = $spBundleBase . '/.stattic/storage';

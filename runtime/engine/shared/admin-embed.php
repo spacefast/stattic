@@ -54,7 +54,7 @@ function _stattic_admin_embed_request_eligible(string $rawPath, string $path, st
         return true;
     }
     return in_array($method, ['GET', 'HEAD'], true)
-        && preg_match('~^/wp-content/spacepress-assets/runtime/[a-f0-9]{64}/spacepress-admin/(?:routes\.js|classic-screen\.js|build/[A-Za-z0-9_./-]+)$~D', $path) === 1;
+        && preg_match('~^/wp-content/(?:spacepress-assets|uploads/a/sp)/runtime/[a-f0-9]{64}/spacepress-admin/(?:routes\.js|classic-screen\.js|build/[A-Za-z0-9_./-]+)$~D', $path) === 1;
 }
 
 /**

@@ -101,6 +101,11 @@ foreach ($encodedMailWords as $word) {
 }
 check($decodedMailName === $longMailName, 'long Unicode display names round-trip without losing spaces or commas');
 check(_stattic_space_mail_address(['email' => 'copy@example.com', 'name' => "invalid\x80"]) === null, 'mail rejects malformed UTF-8 display names');
+check(_stattic_space_mail_sender_matches('hello.team+1@Example.COM', 'example.com'), 'sender matching accepts dot-atom ASCII local parts case-insensitively');
+check(!_stattic_space_mail_sender_matches('"a@b"@example.com', 'example.com'), 'sender matching rejects quoted local parts with extra @');
+check(!_stattic_space_mail_sender_matches('.leading@example.com', 'example.com'), 'sender matching rejects empty dot-atom segments');
+check(!_stattic_space_mail_sender_matches(str_repeat('a', 65) . '@example.com', 'example.com'), 'sender matching enforces 64-byte local-part cap');
+check(!_stattic_space_mail_sender_matches('hello@other.example', 'example.com'), 'sender matching refuses foreign domains');
 $mailPayload['cc'] = [['email' => '"x,a@b.com,c@d.com,z"@example.com']];
 check(_stattic_space_mail_arguments($mailPayload) === null, 'quoted local-part commas cannot introduce unmetered recipients');
 $mailPayload['cc'] = [['email' => 'copy@example.com']];

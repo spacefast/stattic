@@ -265,6 +265,23 @@ return static function (array $loader): void {
             echo 'Not Found';
             exit;
         }
+        // Defense-in-depth for requests reaching PHP under SpacePress private
+        // upload directories (e.g. `.php` files or PHP-routed environments).
+        // Atomic's Nginx serves static files under `wp-content/uploads/` before
+        // PHP runs; SpacePress 0.3.2 hardcodes `WP_CONTENT_DIR/uploads/spacepress-private`
+        // without a relocation filter and relies on `WpFiles::probe()` to fail
+        // closed when direct static access is not blocked at the web server.
+        $isPrivateSpacePressUpload = preg_match(
+            '#^/wp-content/uploads/(?:sp-priv|spacepress-private|typedpress-private)(?:/|$)#i',
+            $scriptPath
+        ) === 1;
+        if ($isPrivateSpacePressUpload) {
+            http_response_code(403);
+            header('Cache-Control: private, no-store', true);
+            header('Content-Type: text/plain; charset=UTF-8', true);
+            echo 'Forbidden';
+            exit;
+        }
         if (
             $isContentMediaRequest
             && is_file($releaseRoot . '/engine/entrypoints/content-media.php')

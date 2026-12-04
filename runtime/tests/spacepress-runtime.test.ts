@@ -19,6 +19,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -157,6 +158,10 @@ const directLoaderResultSchema = z.object({
   authPrefix: z.string(),
   hostLabel: z.string(),
   assetsUrl: z.string(),
+  prebuiltDir: z.string(),
+  previewPrebuiltDir: z.string(),
+  prebuiltForgetCalls: z.number(),
+  undeletableRetireReturned: z.boolean(),
   deprecated: z.array(z.string()),
   loaderCalls: z.number(),
   logLines: z.array(z.string()),
@@ -1035,12 +1040,255 @@ test("CF Workers relay spacepress broker forwards visitor cookies or Space servi
   expect(await forbidden.json()).toMatchObject({ code: "spacepress_route_forbidden" });
 });
 
+test("CF Workers relay spacepress broker defers WordPress boot past auto_prepend reentry on both front-controller and wp_loaded resumes", () => {
+  const work = realpathSync(mkdtempSync(path.join(os.tmpdir(), "sf-sp-relay-reentry-")));
+  const reentryResultSchema = z.object({
+    pass1Deferred: z.boolean(),
+    pass1LoadedWp: z.boolean(),
+    status: z.number(),
+    body: z.object({
+      route: z.string(),
+      method: z.string(),
+      query: z.object({ from: z.string() }),
+      body: z.string(),
+      authHeaderPresent: z.boolean(),
+      servicePrincipal: z.object({
+        kind: z.string(),
+        subject: z.string(),
+        space_id: z.string(),
+        version_id: z.string(),
+      }),
+      envReadyAtBoot: z.boolean(),
+      batcacheCancelled: z.boolean(),
+      wpLoadCount: z.number(),
+      deferredCleared: z.boolean(),
+    }),
+  });
+  try {
+    const privateRoot = path.join(work, ".stattic", "storage");
+    const spaceId = "spc_reentry";
+    const versionId = "ver_reentry";
+    const routesDir = path.join(privateRoot, "spaces", spaceId, "routes");
+    const versionRoot = path.join(privateRoot, "spaces", spaceId, "versions", versionId);
+    const compiled = path.join(versionRoot, ".spacepress-compiled");
+    const runtimeDir = path.join(compiled, "store", "runtime", RUNTIME_REV);
+    mkdirSync(runtimeDir, { recursive: true });
+    mkdirSync(routesDir, { recursive: true });
+    writeFileSync(
+      path.join(compiled, "manifest.json"),
+      JSON.stringify({
+        format: "spacepress.hosted.v1",
+        hostContract: 1,
+        build: BUILD_HASH,
+        runtimeRevision: RUNTIME_REV,
+        appHash: APP_HASH,
+      }),
+    );
+    writeFileSync(
+      path.join(compiled, "ready.json"),
+      JSON.stringify({
+        version_id: versionId,
+        build: BUILD_HASH,
+      }),
+    );
+    writeFileSync(
+      path.join(versionRoot, "post-finalize.json"),
+      JSON.stringify({ state: "complete", input_sha256: "0".repeat(64) }),
+    );
+    writeFileSync(
+      path.join(routesDir, "production.json"),
+      JSON.stringify({ version_id: versionId }),
+    );
+    writeFileSync(
+      path.join(runtimeDir, "spacepress-loader.php"),
+      `<?php
+namespace SpacePress\\Loader;
+final class Loader {
+    public static function load(string $store, string $build, array $options = []): void {}
+}
+`,
+    );
+    writeFileSync(
+      path.join(work, "wp-load.php"),
+      `<?php
+declare(strict_types=1);
+$GLOBALS['sf_test_wp_loads'] = ($GLOBALS['sf_test_wp_loads'] ?? 0) + 1;
+$GLOBALS['sf_test_env_ready_at_boot'] = !empty($GLOBALS['sf_test_env_ready']);
+if (!$GLOBALS['sf_test_env_ready_at_boot']) {
+    fwrite(STDERR, "wp-load.php ran before auto_prepend returned\\n");
+    exit(42);
+}
+$GLOBALS['sf_test_actions'] = [];
+$GLOBALS['sf_test_batcache_cancelled'] = false;
+function __return_false(): bool { return false; }
+function __return_true(): bool { return true; }
+function add_filter(string $tag, callable|string $fn, int $p = 10, int $a = 1): bool { $GLOBALS['sf_test_actions'][$tag][] = $fn; return true; }
+function add_action(string $tag, callable|string $fn, int $p = 10, int $a = 1): bool { return add_filter($tag, $fn, $p, $a); }
+function remove_action(string $tag, callable|string $fn, int $p = 10): bool { return true; }
+function do_action(string $tag, mixed ...$args): void { foreach ($GLOBALS['sf_test_actions'][$tag] ?? [] as $fn) { $fn(...$args); } }
+function batcache_cancel(): void { $GLOBALS['sf_test_batcache_cancelled'] = true; }
+class WP_REST_Request {
+    public array $query = [];
+    public array $headers = [];
+    public string $body = '';
+    public function __construct(public string $method, public string $route) {}
+    public function set_query_params(array $q): void { $this->query = $q; }
+    public function set_header(string $k, string $v): void { $this->headers[strtolower($k)] = $v; }
+    public function set_body(string $b): void { $this->body = $b; }
+}
+class WP_REST_Response {
+    public function __construct(public mixed $data, public int $status = 200, public array $headers = []) {}
+    public function get_status(): int { return $this->status; }
+    public function get_headers(): array { return $this->headers; }
+}
+function rest_get_server(): object {
+    return new class {
+        public function dispatch(WP_REST_Request $req): WP_REST_Response {
+            return new WP_REST_Response([
+                'route' => $req->route,
+                'method' => $req->method,
+                'query' => $req->query,
+                'body' => $req->body,
+                'authHeaderPresent' => isset($_SERVER['HTTP_AUTHORIZATION']),
+                'servicePrincipal' => $GLOBALS['SPACEFAST_SPACEPRESS_SERVICE_PRINCIPAL'] ?? null,
+                'envReadyAtBoot' => $GLOBALS['sf_test_env_ready_at_boot'],
+                'batcacheCancelled' => $GLOBALS['sf_test_batcache_cancelled'],
+                'wpLoadCount' => $GLOBALS['sf_test_wp_loads'],
+                'deferredCleared' => !isset($GLOBALS['SPACEFAST_RUNTIME_DEFERRED_FUNCTIONS_SPACEPRESS'])
+                    && !isset($GLOBALS['SPACEFAST_RUNTIME_DEFERRED_REQUEST']),
+            ], 200);
+        }
+        public function response_to_data(WP_REST_Response $res, bool $embed): mixed { return $res->data; }
+    };
+}
+$loader = require ${JSON.stringify(path.join(RUNTIME_DIR, "engine/loader/wordpress.php"))};
+$loader([
+    'public_root' => ${JSON.stringify(work)},
+    'install_root' => ${JSON.stringify(path.join(work, ".stattic"))},
+    'engine_root' => ${JSON.stringify(RUNTIME_DIR)},
+    'native_binary' => '',
+    'engine_source' => 'site',
+    'engine_source_reason' => null,
+    'chroot_revision' => null,
+    'loader_version' => 1,
+]);
+`,
+    );
+
+    const runMode = (mode: "front-controller" | "wp-loaded") => {
+      const php = `
+require_once ${JSON.stringify(path.join(RUNTIME_DIR, "engine/runtime/functions-relay.php"))};
+_stattic_access_private_root(${JSON.stringify(privateRoot)});
+$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer forged-relay-jwt';
+$_SERVER['HTTP_HOST'] = 'reentry.test';
+$GLOBALS['SPACEFAST_RUNTIME_DOCUMENT_ROOT_REENTRY'] = true;
+$GLOBALS['sf_test_env_ready'] = false;
+$GLOBALS['sf_test_wp_loads'] = 0;
+
+_stattic_functions_spacepress_serve(
+    ${JSON.stringify(privateRoot)},
+    ${JSON.stringify(spaceId)},
+    ['version_id' => ${JSON.stringify(versionId)}],
+    json_encode([
+        'method' => 'POST',
+        'path' => '/wp-json/spacepress/v1/actions/ping?from=worker',
+        'body' => ['deferred' => true],
+    ], JSON_THROW_ON_ERROR),
+    ['space_id' => ${JSON.stringify(spaceId)}, 'version_id' => ${JSON.stringify(versionId)}]
+);
+
+$pass1Deferred = is_array($GLOBALS['SPACEFAST_RUNTIME_DEFERRED_FUNCTIONS_SPACEPRESS'] ?? null)
+    && is_array($GLOBALS['SPACEFAST_RUNTIME_DEFERRED_REQUEST'] ?? null);
+$pass1LoadedWp = ($GLOBALS['sf_test_wp_loads'] ?? 0) > 0;
+$GLOBALS['sf_test_env_ready'] = true;
+
+ob_start();
+register_shutdown_function(static function () use ($pass1Deferred, $pass1LoadedWp): void {
+    $raw = ob_get_clean();
+    echo json_encode([
+        'pass1Deferred' => $pass1Deferred,
+        'pass1LoadedWp' => $pass1LoadedWp,
+        'status' => http_response_code(),
+        'body' => json_decode((string) $raw, true),
+    ], JSON_THROW_ON_ERROR);
+});
+
+if (${JSON.stringify(mode)} === 'front-controller') {
+    _stattic_wordpress_page_resume_deferred_request();
+} else {
+    require_once ${JSON.stringify(path.join(work, "wp-load.php"))};
+    do_action('wp_loaded');
+}
+`;
+      const run = spawnSync(PHP_BINARY, ["-r", php], { encoding: "utf8" });
+      expect(run.status, run.stderr).toBe(0);
+      return reentryResultSchema.parse(JSON.parse(run.stdout));
+    };
+
+    for (const mode of ["front-controller", "wp-loaded"] as const) {
+      const result = runMode(mode);
+      expect(result.pass1Deferred, mode).toBe(true);
+      expect(result.pass1LoadedWp, mode).toBe(false);
+      expect(result.status, mode).toBe(200);
+      expect(result.body).toEqual({
+        route: "/spacepress/v1/actions/ping",
+        method: "POST",
+        query: { from: "worker" },
+        body: '{"deferred":true}',
+        authHeaderPresent: false,
+        servicePrincipal: {
+          kind: "service",
+          subject: `service:${spaceId}`,
+          space_id: spaceId,
+          version_id: versionId,
+        },
+        envReadyAtBoot: true,
+        batcacheCancelled: true,
+        wpLoadCount: 1,
+        deferredCleared: true,
+      });
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test("direct WordPress loader for SpacePress keeps native $table_prefix and zero deprecated includes", () => {
-  const work = mkdtempSync(path.join(os.tmpdir(), "sf-sp-direct-"));
+  const work = realpathSync(mkdtempSync(path.join(os.tmpdir(), "sf-sp-direct-")));
   try {
     const compiled = path.join(work, "compiled");
     const runtimeDir = path.join(compiled, "store", "runtime", RUNTIME_REV);
+    const stalePublicPrebuilt = path.join(
+      work,
+      "wp-content",
+      "cache",
+      "spacepress-prebuilt",
+      "0123456789abcdef",
+    );
     mkdirSync(runtimeDir, { recursive: true });
+    mkdirSync(stalePublicPrebuilt, { recursive: true });
+    writeFileSync(path.join(stalePublicPrebuilt, "index.html"), "<h1>Stale Prebuilt</h1>\n");
+    const previewDir = path.join(
+      work,
+      ".stattic",
+      "storage",
+      "spaces",
+      "spc_direct",
+      "previews",
+      "ver_preview",
+    );
+    mkdirSync(path.join(previewDir, "prebuilt", "0123456789abcdef"), { recursive: true });
+    mkdirSync(path.join(previewDir, "store", "ready"), { recursive: true });
+    mkdirSync(path.join(previewDir, "content-media"), { recursive: true });
+    writeFileSync(
+      path.join(previewDir, "prebuilt", "0123456789abcdef", "index.html"),
+      "<h1>Stale Preview Prebuilt</h1>\n",
+    );
+    writeFileSync(path.join(previewDir, "scope"), "a".repeat(32));
+    writeFileSync(path.join(previewDir, "manifest.json"), "{}");
+    writeFileSync(path.join(previewDir, "database.sqlite"), "");
+    writeFileSync(path.join(previewDir, "state.json"), '{"phase":"failed"}');
+    writeFileSync(path.join(previewDir, "content-media", "keep.txt"), "uploaded");
     writeFileSync(
       path.join(compiled, "manifest.json"),
       JSON.stringify({
@@ -1054,6 +1302,13 @@ test("direct WordPress loader for SpacePress keeps native $table_prefix and zero
     writeFileSync(
       path.join(runtimeDir, "spacepress-loader.php"),
       `<?php
+namespace SpacePress\\Render;
+final class Prebuilt {
+    public static int $forgetCalls = 0;
+    public static function forget(): void {
+        self::$forgetCalls++;
+    }
+}
 namespace SpacePress\\Loader;
 final class Loader {
     public static array $calls = [];
@@ -1077,6 +1332,15 @@ function __return_false(): bool { return false; }
 function __return_true(): bool { return true; }
 function add_filter(string $tag, callable|string $fn, int $p = 10, int $a = 1): bool { $GLOBALS['filters'][$tag][] = $fn; return true; }
 function add_action(string $tag, callable|string $fn, int $p = 10, int $a = 1): bool { return add_filter($tag, $fn, $p, $a); }
+function remove_action(string $tag, callable|string $fn, int $p = 10): bool { return true; }
+function remove_filter(string $tag, callable|string $fn, int $p = 10): bool { return true; }
+function did_action(string $tag): int { return 0; }
+function wp_cron(): void {}
+function maybe_unserialize(mixed $value): mixed { return $value; }
+function apply_filters(string $tag, mixed $value, mixed ...$args): mixed {
+    foreach ($GLOBALS['filters'][$tag] ?? [] as $fn) { $value = $fn($value, ...$args); }
+    return $value;
+}
 function do_action(string $tag, mixed ...$args): void { foreach ($GLOBALS['filters'][$tag] ?? [] as $fn) { $fn(...$args); } }
 ini_set('error_log', ${JSON.stringify(path.join(work, "php-error.log"))});
 $GLOBALS['SPACEFAST_SPACEPRESS_ROOT'] = ${JSON.stringify(compiled)};
@@ -1103,19 +1367,73 @@ $loader([
 // What SpacePress does with a handler's console output and a 5xx throwable.
 do_action('sp_log', 'error', 'TypeError: notes is undefined', ['requestId' => 'req_sp_1', 'handlerName' => 'POST /api/notes', 'at' => 'app.ts:12']);
 do_action('sp_log', 'log', ['saved' => 3]);
+$livePrefix = $GLOBALS['wpdb']->prefix;
+$livePrebuiltDir = apply_filters('sp_prebuilt_dir', '/wp-content/cache/spacepress-prebuilt');
+$liveFilters = array_keys($GLOBALS['filters']);
+// Retiring the legacy docroot prebuilt tree schedules Prebuilt::forget() on init.
+do_action('init');
+// If a legacy docroot prebuilt tree cannot be removed, retire returns false so
+// requests do not loop calling Prebuilt::forget().
+$lockedWork = ${JSON.stringify(path.join(work, "locked-retire"))};
+$lockedCache = $lockedWork . '/wp-content/cache';
+$lockedPrebuilt = $lockedCache . '/spacepress-prebuilt';
+mkdir($lockedPrebuilt, 0755, true);
+file_put_contents($lockedPrebuilt . '/index.html', '<h1>Locked</h1>');
+chmod($lockedPrebuilt, 0555);
+chmod($lockedCache, 0555);
+$undeletableRetireReturned = _stattic_spacepress_retire_public_prebuilt($lockedWork . '/.stattic/storage');
+chmod($lockedCache, 0755);
+chmod($lockedPrebuilt, 0755);
+@unlink($lockedPrebuilt . '/index.html');
+@rmdir($lockedPrebuilt);
+// Preview boot moves prebuilt HTML into the preview directory so preview pruning cleans it up.
+$GLOBALS['filters'] = [];
+$previewDir = ${JSON.stringify(path.join(work, ".stattic/storage/spaces/spc_direct/previews/ver_preview"))};
+$GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW'] = [
+    'space_id' => 'spc_direct',
+    'version_id' => 'ver_preview',
+    'dir' => $previewDir,
+    'prefix' => 'sfp_test_',
+    'seeding' => false,
+];
+require_once ${JSON.stringify(path.join(RUNTIME_DIR, "engine/shared/spacepress-preview.php"))};
+if (!defined('DB_USER')) { define('DB_USER', 'u'); }
+if (!defined('DB_PASSWORD')) { define('DB_PASSWORD', 'p'); }
+if (!defined('DB_NAME')) { define('DB_NAME', 'n'); }
+if (!defined('DB_HOST')) { define('DB_HOST', 'h'); }
+class wpdb {
+    public string $last_error = '';
+    public function __construct(string $u = '', string $p = '', string $n = '', string $h = '') {}
+    public function prepare(string $sql, mixed ...$args): string { return $sql; }
+    public function esc_like(string $text): string { return $text; }
+    public function get_var(string $sql): ?string { return str_starts_with($sql, 'SHOW TABLES') ? 'sfp_test_posts' : null; }
+    public function close(): bool { return true; }
+}
+class Spacefast_Preview_SQLite_DB extends wpdb {
+    public string $spacefast_box_prefix = 'wp_native_';
+}
+$GLOBALS['wpdb'] = new Spacefast_Preview_SQLite_DB();
+_stattic_spacepress_bind_wordpress();
+$previewPrebuiltDir = apply_filters('sp_prebuilt_dir', '/wp-content/cache/spacepress-prebuilt');
+_stattic_access_private_root(${JSON.stringify(path.join(work, ".stattic/storage"))});
+_stattic_spacepress_preview_reset($previewDir);
 $deprecated = array_values(array_filter(
     get_included_files(),
     static fn (string $f): bool => str_contains(str_replace('\\\\', '/', $f), '/engine/deprecated/')
 ));
 echo json_encode([
-    'prefix' => $GLOBALS['wpdb']->prefix,
+    'prefix' => $livePrefix,
     'table_prefix' => $GLOBALS['table_prefix'],
-    'filters' => array_keys($GLOBALS['filters']),
-    'hasPreOptionActivePlugins' => isset($GLOBALS['filters']['pre_option_active_plugins']),
+    'filters' => $liveFilters,
+    'hasPreOptionActivePlugins' => in_array('pre_option_active_plugins', $liveFilters, true),
     'apiPrefix' => SP_API_PREFIX,
     'authPrefix' => SP_AUTH_PREFIX,
     'hostLabel' => SP_HOST_LABEL,
     'assetsUrl' => SP_ASSETS_URL,
+    'prebuiltDir' => $livePrebuiltDir,
+    'previewPrebuiltDir' => $previewPrebuiltDir,
+    'prebuiltForgetCalls' => \\SpacePress\\Render\\Prebuilt::$forgetCalls,
+    'undeletableRetireReturned' => $undeletableRetireReturned,
     'deprecated' => $deprecated,
     'loaderCalls' => count(\\SpacePress\\Loader\\Loader::$calls),
     'logLines' => array_values(array_filter(
@@ -1134,10 +1452,45 @@ echo json_encode([
     expect(result.authPrefix).toBe("/__spacefast/auth");
     expect(result.hostLabel).toBe("Spacefast");
     expect(result.assetsUrl).toBe("/wp-content/spacepress-assets");
+    expect(result.prebuiltDir).toBe(
+      path.join(work, ".stattic", "storage", "spaces", "spc_direct", "spacepress-prebuilt"),
+    );
+    expect(result.previewPrebuiltDir).toBe(
+      path.join(
+        work,
+        ".stattic",
+        "storage",
+        "spaces",
+        "spc_direct",
+        "previews",
+        "ver_preview",
+        "prebuilt",
+      ),
+    );
+    // Legacy docroot prebuilt cache is retired on boot and resets Prebuilt state on init;
+    // an undeletable tree returns false so it never loops Prebuilt::forget().
+    expect(existsSync(path.join(work, "wp-content", "cache", "spacepress-prebuilt"))).toBe(false);
+    expect(result.prebuiltForgetCalls).toBe(1);
+    if (process.getuid?.() !== 0) {
+      expect(result.undeletableRetireReturned).toBe(false);
+    }
+    // Preview reset clears stale prebuilt/ HTML along with seed artifacts while preserving state and uploads.
+    expect(existsSync(path.join(previewDir, "prebuilt"))).toBe(false);
+    expect(existsSync(path.join(previewDir, "scope"))).toBe(false);
+    expect(existsSync(path.join(previewDir, "manifest.json"))).toBe(false);
+    expect(existsSync(path.join(previewDir, "store"))).toBe(false);
+    expect(existsSync(path.join(previewDir, "database.sqlite"))).toBe(false);
+    expect(existsSync(path.join(previewDir, "state.json"))).toBe(true);
+    expect(existsSync(path.join(previewDir, "content-media", "keep.txt"))).toBe(true);
     expect(result.deprecated).toEqual([]);
     expect(result.loaderCalls).toBe(1);
     expect(result.filters).toContain("sp_connectors_call");
     expect(result.filters).toContain("sp_mail_transport");
+    expect(result.filters).toContain("sp_prebuilt_dir");
+    expect(result.filters).not.toContain("automatic_updater_disabled");
+    expect(result.filters).not.toContain("auto_update_core");
+    expect(result.filters).not.toContain("auto_update_plugin");
+    expect(result.filters).not.toContain("auto_update_theme");
     // `sp_log` writes the app's own output as runtime log lines under this
     // request's version, in the format the control plane reads back.
     // Parsed by the strict record schema released control planes read with
@@ -1172,6 +1525,276 @@ echo json_encode([
         metadata: { "spacefast.source": "box" },
       },
     ]);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("legacy docroot prebuilt retirement defers live Prebuilt::forget() across preview, initializing, and inactive-Prebuilt binds", () => {
+  const work = realpathSync(mkdtempSync(path.join(os.tmpdir(), "sf-sp-prebuilt-retire-")));
+  const retireResultSchema = z.object({
+    afterPreview: z.object({
+      legacyExists: z.boolean(),
+      markerExists: z.boolean(),
+      forgetCalls: z.number(),
+      initPriority5Count: z.number(),
+    }),
+    afterLiveInactive: z.object({
+      markerExists: z.boolean(),
+      forgetCalls: z.number(),
+      initPriority5Count: z.number(),
+    }),
+    afterLiveActiveFirst: z.object({
+      markerExists: z.boolean(),
+      forgetCalls: z.number(),
+      initPriority5Count: z.number(),
+    }),
+    afterLiveActiveSecond: z.object({
+      markerExists: z.boolean(),
+      forgetCalls: z.number(),
+      initPriority5Count: z.number(),
+    }),
+    afterInitializing: z.object({
+      legacyExists: z.boolean(),
+      markerExists: z.boolean(),
+      forgetCalls: z.number(),
+      initPriority5Count: z.number(),
+    }),
+    afterLiveFollowingInit: z.object({
+      markerExists: z.boolean(),
+      forgetCalls: z.number(),
+      initPriority5Count: z.number(),
+    }),
+  });
+  try {
+    const privateRoot = path.join(work, ".stattic", "storage");
+    const spaceId = "spc_retire";
+    const versionId = "ver_retire";
+    const compiled = path.join(
+      privateRoot,
+      "spaces",
+      spaceId,
+      "versions",
+      versionId,
+      ".spacepress-compiled",
+    );
+    const previewDir = path.join(privateRoot, "spaces", spaceId, "previews", "ver_preview");
+    const legacyDir = path.join(work, "wp-content", "cache", "spacepress-prebuilt");
+    mkdirSync(compiled, { recursive: true });
+    mkdirSync(previewDir, { recursive: true });
+    mkdirSync(path.join(legacyDir, "0123456789abcdef"), { recursive: true });
+    writeFileSync(path.join(legacyDir, "0123456789abcdef", "index.html"), "<h1>Legacy</h1>\n");
+    writeFileSync(
+      path.join(compiled, "manifest.json"),
+      JSON.stringify({
+        format: "spacepress.hosted.v1",
+        hostContract: 1,
+        build: BUILD_HASH,
+        runtimeRevision: RUNTIME_REV,
+        appHash: APP_HASH,
+      }),
+    );
+
+    const php = `
+namespace SpacePress\\Render {
+    final class Prebuilt {
+        public static bool $active = true;
+        public static int $forgetCalls = 0;
+        public static function active(): bool { return self::$active; }
+        public static function forget(): void { self::$forgetCalls++; }
+    }
+}
+namespace {
+    $GLOBALS['hooks'] = [];
+    function add_filter(string $tag, callable|string $fn, int $p = 10, int $a = 1): bool {
+        $GLOBALS['hooks'][$tag][$p][] = $fn;
+        return true;
+    }
+    function add_action(string $tag, callable|string $fn, int $p = 10, int $a = 1): bool {
+        return add_filter($tag, $fn, $p, $a);
+    }
+    function remove_action(string $tag, callable|string $fn, int $p = 10): bool { return true; }
+    function remove_filter(string $tag, callable|string $fn, int $p = 10): bool { return true; }
+    function did_action(string $tag): int { return 0; }
+    function maybe_unserialize(mixed $value): mixed { return $value; }
+    function wp_cron(): void {}
+    function do_action(string $tag, mixed ...$args): void {
+        $byPriority = $GLOBALS['hooks'][$tag] ?? [];
+        ksort($byPriority, SORT_NUMERIC);
+        foreach ($byPriority as $callbacks) {
+            foreach ($callbacks as $fn) {
+                $fn(...$args);
+            }
+        }
+    }
+    if (!defined('DB_USER')) { define('DB_USER', 'u'); }
+    if (!defined('DB_PASSWORD')) { define('DB_PASSWORD', 'p'); }
+    if (!defined('DB_NAME')) { define('DB_NAME', 'n'); }
+    if (!defined('DB_HOST')) { define('DB_HOST', 'h'); }
+    class wpdb {
+        public string $prefix = 'wp_native_';
+        public string $last_error = '';
+        public function __construct(string $u = '', string $p = '', string $n = '', string $h = '') {}
+        public function prepare(string $sql, mixed ...$args): string { return $sql; }
+        public function esc_like(string $text): string { return $text; }
+        public function get_var(string $sql): ?string { return str_starts_with($sql, 'SHOW TABLES') ? 'sfp_test_posts' : null; }
+        public function close(): bool { return true; }
+    }
+    class Spacefast_Preview_SQLite_DB extends wpdb {
+        public string $spacefast_box_prefix = 'wp_native_';
+    }
+    require_once ${JSON.stringify(path.join(RUNTIME_DIR, "engine/shared/spacepress.php"))};
+    require_once ${JSON.stringify(path.join(RUNTIME_DIR, "engine/shared/spacepress-preview.php"))};
+
+    $privateRoot = ${JSON.stringify(privateRoot)};
+    $spaceId = ${JSON.stringify(spaceId)};
+    $legacyDir = ${JSON.stringify(legacyDir)};
+    $marker = _stattic_spacepress_prebuilt_reset_marker($privateRoot, $spaceId);
+    $GLOBALS['SPACEFAST_SPACEPRESS_ROOT'] = ${JSON.stringify(compiled)};
+    $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT'] = [
+        'private_root' => $privateRoot,
+        'space_id' => $spaceId,
+        'version_id' => ${JSON.stringify(versionId)},
+        'version_root' => ${JSON.stringify(path.dirname(compiled))},
+        'compiled_root' => ${JSON.stringify(compiled)},
+        'serving' => [],
+        'initializing' => false,
+    ];
+    $GLOBALS['SPACEFAST_CONTENT_PRIVATE_ROOT'] = $privateRoot;
+    $GLOBALS['SPACEFAST_CONTENT_SPACE_ID'] = $spaceId;
+
+    // 1. Preview bind retires the public legacy dir immediately, records the live
+    //    Space pending-reset marker, and does NOT call Prebuilt::forget().
+    $GLOBALS['wpdb'] = new Spacefast_Preview_SQLite_DB();
+    $GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW'] = [
+        'space_id' => $spaceId,
+        'version_id' => 'ver_preview',
+        'dir' => ${JSON.stringify(previewDir)},
+        'prefix' => 'sfp_test_',
+        'seeding' => false,
+    ];
+    $GLOBALS['hooks'] = [];
+    _stattic_spacepress_bind_wordpress();
+    $previewP5 = count($GLOBALS['hooks']['init'][5] ?? []);
+    do_action('init');
+    $afterPreview = [
+        'legacyExists' => file_exists($legacyDir),
+        'markerExists' => is_string($marker) && is_file($marker),
+        'forgetCalls' => \\SpacePress\\Render\\Prebuilt::$forgetCalls,
+        'initPriority5Count' => $previewP5,
+    ];
+
+    // 2. Live bind where Prebuilt::active() is false leaves the marker pending
+    //    and does not call Prebuilt::forget().
+    unset($GLOBALS['SPACEFAST_SPACEPRESS_PREVIEW']);
+    $GLOBALS['wpdb'] = new wpdb();
+    \\SpacePress\\Render\\Prebuilt::$active = false;
+    $GLOBALS['hooks'] = [];
+    _stattic_spacepress_bind_wordpress();
+    $liveInactiveP5 = count($GLOBALS['hooks']['init'][5] ?? []);
+    do_action('init');
+    $afterLiveInactive = [
+        'markerExists' => is_string($marker) && is_file($marker),
+        'forgetCalls' => \\SpacePress\\Render\\Prebuilt::$forgetCalls,
+        'initPriority5Count' => $liveInactiveP5,
+    ];
+
+    // 3. Live bind where Prebuilt::active() is true runs Prebuilt::forget() on
+    //    init priority 5 and clears the pending marker.
+    \\SpacePress\\Render\\Prebuilt::$active = true;
+    $GLOBALS['hooks'] = [];
+    _stattic_spacepress_bind_wordpress();
+    $liveActiveFirstP5 = count($GLOBALS['hooks']['init'][5] ?? []);
+    do_action('init');
+    $afterLiveActiveFirst = [
+        'markerExists' => is_string($marker) && is_file($marker),
+        'forgetCalls' => \\SpacePress\\Render\\Prebuilt::$forgetCalls,
+        'initPriority5Count' => $liveActiveFirstP5,
+    ];
+
+    // 4. Subsequent live bind sees no legacy dir and no marker: no hook, no forget().
+    $GLOBALS['hooks'] = [];
+    _stattic_spacepress_bind_wordpress();
+    $liveActiveSecondP5 = count($GLOBALS['hooks']['init'][5] ?? []);
+    do_action('init');
+    $afterLiveActiveSecond = [
+        'markerExists' => is_string($marker) && is_file($marker),
+        'forgetCalls' => \\SpacePress\\Render\\Prebuilt::$forgetCalls,
+        'initPriority5Count' => $liveActiveSecondP5,
+    ];
+
+    // 5. Initializing bind retires a legacy dir and leaves the marker pending
+    //    for the next live request.
+    mkdir($legacyDir . '/fedcba9876543210', 0755, true);
+    file_put_contents($legacyDir . '/fedcba9876543210/index.html', '<h1>Legacy 2</h1>');
+    $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['initializing'] = true;
+    $GLOBALS['hooks'] = [];
+    _stattic_spacepress_bind_wordpress();
+    $initBindP5 = count($GLOBALS['hooks']['init'][5] ?? []);
+    do_action('init');
+    $afterInitializing = [
+        'legacyExists' => file_exists($legacyDir),
+        'markerExists' => is_string($marker) && is_file($marker),
+        'forgetCalls' => \\SpacePress\\Render\\Prebuilt::$forgetCalls,
+        'initPriority5Count' => $initBindP5,
+    ];
+
+    $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['initializing'] = false;
+    $GLOBALS['hooks'] = [];
+    _stattic_spacepress_bind_wordpress();
+    $liveAfterInitP5 = count($GLOBALS['hooks']['init'][5] ?? []);
+    do_action('init');
+    $afterLiveFollowingInit = [
+        'markerExists' => is_string($marker) && is_file($marker),
+        'forgetCalls' => \\SpacePress\\Render\\Prebuilt::$forgetCalls,
+        'initPriority5Count' => $liveAfterInitP5,
+    ];
+
+    echo json_encode([
+        'afterPreview' => $afterPreview,
+        'afterLiveInactive' => $afterLiveInactive,
+        'afterLiveActiveFirst' => $afterLiveActiveFirst,
+        'afterLiveActiveSecond' => $afterLiveActiveSecond,
+        'afterInitializing' => $afterInitializing,
+        'afterLiveFollowingInit' => $afterLiveFollowingInit,
+    ]);
+}
+`;
+    const run = spawnSync(PHP_BINARY, ["-r", php], { encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    const result = retireResultSchema.parse(JSON.parse(run.stdout));
+    expect(result.afterPreview).toEqual({
+      legacyExists: false,
+      markerExists: true,
+      forgetCalls: 0,
+      initPriority5Count: 0,
+    });
+    expect(result.afterLiveInactive).toEqual({
+      markerExists: true,
+      forgetCalls: 0,
+      initPriority5Count: 1,
+    });
+    expect(result.afterLiveActiveFirst).toEqual({
+      markerExists: false,
+      forgetCalls: 1,
+      initPriority5Count: 1,
+    });
+    expect(result.afterLiveActiveSecond).toEqual({
+      markerExists: false,
+      forgetCalls: 1,
+      initPriority5Count: 0,
+    });
+    expect(result.afterInitializing).toEqual({
+      legacyExists: false,
+      markerExists: true,
+      forgetCalls: 1,
+      initPriority5Count: 0,
+    });
+    expect(result.afterLiveFollowingInit).toEqual({
+      markerExists: false,
+      forgetCalls: 2,
+      initPriority5Count: 1,
+    });
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

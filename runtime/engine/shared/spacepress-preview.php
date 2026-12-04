@@ -20,6 +20,7 @@ declare(strict_types=1);
 //                        version again and point the version at a newer one
 //     ready.json         the ready marker older engines read, written with state.json
 //     store/             the version's SpacePress store, with its own ready/
+//     prebuilt/          the preview's prebuilt HTML/Markdown cache
 //     content-media/     the preview's uploads
 //     .preview.lock      shared by every request that serves it, exclusive
 //                        for the one request that seeds, repairs or prunes it
@@ -402,7 +403,7 @@ function _stattic_spacepress_preview_preserve_corrupt_database(array $binding): 
 /** Reset the seed while keeping the directory, locks, state and user uploads. */
 function _stattic_spacepress_preview_reset(string $dir): void
 {
-    foreach (['scope', 'manifest.json', 'store', 'database-corrupt'] as $entry) {
+    foreach (['scope', 'manifest.json', 'store', 'database-corrupt', 'prebuilt'] as $entry) {
         _stattic_runtime_rm_recursive($dir . '/' . $entry);
     }
     foreach (['', '-wal', '-shm', '-journal', '.lock'] as $suffix) {

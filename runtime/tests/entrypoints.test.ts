@@ -625,6 +625,31 @@ test("the provider gate refuses unmanaged WordPress entrypoints before WordPress
   }
 });
 
+test("the provider gate refuses SpacePress private upload directories before WordPress runs", async () => {
+  for (const pathname of [
+    "/wp-content/uploads/sp-priv",
+    "/wp-content/uploads/sp-priv/secret.pdf",
+    "/wp-content/uploads/spacepress-private/app/bucket/probe-1234.txt",
+    "/wp-content/uploads/typedpress-private/legacy.pdf",
+    "/wp-content/uploads/foo/../sp-priv/secret.pdf",
+    "/wp-content/uploads/%73p-priv/secret.pdf",
+    "/WP-CONTENT/uploads/SP-PRIV/secret.pdf",
+  ]) {
+    const response = await fetch(`${rt.baseUrl}${pathname}`);
+    expect(response.status, pathname).toBe(403);
+    expect(response.headers.get("cache-control"), pathname).toBe("private, no-store");
+    expect(await response.text(), pathname).toBe("Forbidden");
+  }
+
+  for (const allowedPath of [
+    "/wp-content/uploads/2026/photo.png",
+    "/wp-content/uploads/sp-priv-other/photo.png",
+  ]) {
+    const response = await fetch(`${rt.baseUrl}${allowedPath}`);
+    expect(response.status, allowedPath).not.toBe(403);
+  }
+});
+
 test("the loader restores full PHP error logging without leaking diagnostics to stdout", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "spacefast-error-reporting-"));
   try {

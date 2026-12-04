@@ -122,6 +122,34 @@ function _stattic_spacepress_assets_dir(string $privateRoot, string $spaceId): s
 }
 
 /**
+ * Remove a stale public-docroot directory or symlink without following links.
+ * Returns true only if the path existed and is gone afterwards, false when
+ * already absent (one stat on the common absent path) or if removal failed.
+ */
+function _stattic_spacepress_remove_docroot_tree(string $path): bool
+{
+    if (!is_link($path) && !file_exists($path)) {
+        return false;
+    }
+    $remove = static function (string $entry) use (&$remove): void {
+        // A link is removed, never followed: it may point anywhere.
+        if (is_link($entry) || !is_dir($entry)) {
+            @unlink($entry);
+            return;
+        }
+        foreach (scandir($entry) ?: [] as $child) {
+            if ($child !== '.' && $child !== '..') {
+                $remove($entry . '/' . $child);
+            }
+        }
+        @rmdir($entry);
+    };
+    $remove($path);
+    clearstatcache(true, $path);
+    return !is_link($path) && !file_exists($path);
+}
+
+/**
  * Remove the public-docroot asset copy earlier engines placed under
  * `wp-content/spacepress-assets`. It only ever mirrored bytes the version store
  * still holds, and while it exists Nginx serves it past every access rule, so
@@ -132,24 +160,85 @@ function _stattic_spacepress_retire_public_assets(string $privateRoot): void
     if ($privateRoot === '') {
         return;
     }
-    $public = dirname(rtrim($privateRoot, '/'), 2) . '/wp-content/spacepress-assets';
-    if (!is_link($public) && !file_exists($public)) {
-        return;
+    _stattic_spacepress_remove_docroot_tree(dirname(rtrim($privateRoot, '/'), 2) . '/wp-content/spacepress-assets');
+}
+
+/**
+ * Pending live-DB prebuilt reset marker in the live Space's private storage.
+ * Written before deleting the legacy public-docroot prebuilt tree so a preview,
+ * initializing, or non-prebuilt request can retire the public directory
+ * immediately while leaving the live `Prebuilt::forget()` reset pending for the
+ * next live request with active prebuilt pages.
+ */
+function _stattic_spacepress_prebuilt_reset_marker(string $privateRoot, string $spaceId): ?string
+{
+    if ($privateRoot === '' || preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z/D', $spaceId) !== 1) {
+        return null;
     }
-    $remove = static function (string $path) use (&$remove): void {
-        // A link is removed, never followed: it may point anywhere.
-        if (is_link($path) || !is_dir($path)) {
-            @unlink($path);
-            return;
+    return rtrim($privateRoot, '/') . '/spaces/' . $spaceId . '/spacepress-prebuilt-reset.pending';
+}
+
+function _stattic_spacepress_write_prebuilt_reset_marker(string $privateRoot, string $spaceId): bool
+{
+    $marker = _stattic_spacepress_prebuilt_reset_marker($privateRoot, $spaceId);
+    if ($marker === null) {
+        return false;
+    }
+    if (is_file($marker)) {
+        return true;
+    }
+    if (!is_dir($privateRoot)) {
+        return false;
+    }
+    require_once __DIR__ . '/storage.php';
+    try {
+        _stattic_runtime_write_private_string($marker, "1\n", true);
+        return true;
+    } catch (StatticRuntimePrivateStorageUnavailable) {
+        return false;
+    }
+}
+
+/**
+ * Remove the public-docroot prebuilt HTML cache earlier engines placed under
+ * `wp-content/cache/spacepress-prebuilt`. `sp_prebuilt_dir` moves prebuilt
+ * files into private storage, and stale copies under `wp-content/` would
+ * otherwise remain reachable directly via Nginx.
+ *
+ * When a legacy tree exists, durably writes the live Space's pending-reset
+ * marker first (when `$spaceId` is known) and deletes the legacy tree only once
+ * the marker is recorded or when already on a live bind (`$liveBind === true`).
+ * Returns true only if the legacy tree existed and is gone afterwards. One stat
+ * when absent.
+ */
+function _stattic_spacepress_retire_public_prebuilt(
+    string $privateRoot,
+    string $spaceId = '',
+    bool $liveBind = false
+): bool {
+    if ($privateRoot === '') {
+        return false;
+    }
+    $legacy = dirname(rtrim($privateRoot, '/'), 2) . '/wp-content/cache/spacepress-prebuilt';
+    if (!is_link($legacy) && !file_exists($legacy)) {
+        return false;
+    }
+    $marker = _stattic_spacepress_prebuilt_reset_marker($privateRoot, $spaceId);
+    $hadMarker = $marker !== null && is_file($marker);
+    $markerWritten = $marker !== null
+        ? ($hadMarker || _stattic_spacepress_write_prebuilt_reset_marker($privateRoot, $spaceId))
+        : false;
+    if ($marker !== null && !$markerWritten && !$liveBind) {
+        return false;
+    }
+    $removed = _stattic_spacepress_remove_docroot_tree($legacy);
+    if (!$removed) {
+        if (!$hadMarker && $markerWritten && $marker !== null) {
+            @unlink($marker);
         }
-        foreach (scandir($path) ?: [] as $entry) {
-            if ($entry !== '.' && $entry !== '..') {
-                $remove($path . '/' . $entry);
-            }
-        }
-        @rmdir($path);
-    };
-    $remove($public);
+        return false;
+    }
+    return true;
 }
 
 /** Define SpacePress host constants before the app loader runs. */
@@ -292,6 +381,9 @@ function _stattic_spacepress_bind_wordpress(): void
         }, 1);
     }
 
+    $liveBind = !is_array($preview) && !$initializing;
+    $retiredLegacyPrebuilt = _stattic_spacepress_retire_public_prebuilt($privateRoot, $spaceId, $liveBind);
+
     if (function_exists('add_filter')) {
         add_filter('sp_api_namespace', static fn (): string => SP_API_NAMESPACE);
         add_filter('sp_identity_api_namespace', static fn (): string => SP_IDENTITY_API_NAMESPACE);
@@ -299,6 +391,36 @@ function _stattic_spacepress_bind_wordpress(): void
         add_filter('sp_auth_prefix', static fn (): string => SP_AUTH_PREFIX);
         add_filter('sp_assets_dir', static fn (): string => SP_ASSETS_DIR);
         add_filter('sp_assets_url', static fn (): string => SP_ASSETS_URL);
+        if ($privateRoot !== '' && $spaceId !== '') {
+            require_once __DIR__ . '/storage.php';
+            $prebuiltDir = is_array($preview) && is_string($preview['dir'] ?? null) && $preview['dir'] !== ''
+                ? $preview['dir'] . '/prebuilt'
+                : _stattic_space_root($privateRoot, $spaceId) . '/spacepress-prebuilt';
+            add_filter('sp_prebuilt_dir', static fn (): string => $prebuiltDir);
+        }
+        if ($liveBind && function_exists('add_action')) {
+            $resetMarker = _stattic_spacepress_prebuilt_reset_marker($privateRoot, $spaceId);
+            $hasPendingReset = $resetMarker !== null && is_file($resetMarker);
+            if ($retiredLegacyPrebuilt || $hasPendingReset) {
+                // Run on `init` priority 5, strictly ahead of `Prebuilt::boot()`'s
+                // scheduler, so clearing the live build-state option enqueues a
+                // rebuild into the private prebuilt directory on this request once
+                // `Prebuilt` is active on the live database.
+                add_action('init', static function () use ($resetMarker): void {
+                    if (
+                        !class_exists('\SpacePress\Render\Prebuilt', false)
+                        || !method_exists('\SpacePress\Render\Prebuilt', 'forget')
+                        || (method_exists('\SpacePress\Render\Prebuilt', 'active') && !\SpacePress\Render\Prebuilt::active())
+                    ) {
+                        return;
+                    }
+                    \SpacePress\Render\Prebuilt::forget();
+                    if ($resetMarker !== null && is_file($resetMarker)) {
+                        @unlink($resetMarker);
+                    }
+                }, 5, 0);
+            }
+        }
         // No document-root links to the app's `public/` files: Nginx would
         // serve them past the access check. Finalize already publishes
         // `public/*` as the Space's own files, which serve.php gates.
@@ -313,10 +435,6 @@ function _stattic_spacepress_bind_wordpress(): void
             require_once __DIR__ . '/spacepress-page-log.php';
         }
 
-        add_filter('automatic_updater_disabled', '__return_true');
-        add_filter('auto_update_core', '__return_false');
-        add_filter('auto_update_plugin', '__return_false');
-        add_filter('auto_update_theme', '__return_false');
         add_filter('site_url', 'spacefast_content_request_url', 1);
         add_filter('home_url', 'spacefast_content_public_url', 1);
         add_filter('rest_url', 'spacefast_content_request_url', 1);
@@ -568,45 +686,59 @@ function _stattic_spacepress_guard_wp_mail(): void
     }, PHP_INT_MAX, 2);
 }
 
-/** Hand a SpacePress mail message to the Space's native service-broker email lane. */
+/**
+ * Send a SpacePress mail message in-process through `wp_mail()`, enforcing the
+ * Space's authorized sender domain, daily recipient allowance, and box send
+ * slots without spawning `service-broker` or booting WordPress a second time.
+ */
 function _stattic_spacepress_mail_send(array $message): bool
 {
-    require_once __DIR__ . '/native-process.php';
-    require_once __DIR__ . '/functions-wire.generated.php';
+    require_once __DIR__ . '/space-mail.php';
+    if (_stattic_space_mail_active()) {
+        throw new RuntimeException('Space mail refused: reentrant_send');
+    }
     $overlay = _stattic_spacepress_overlay();
     if ($overlay === null) {
         throw new RuntimeException('Space mail routing is unavailable.');
     }
+    $senderDomain = is_string($overlay['email']['senderDomain'] ?? null)
+        ? strtolower(trim($overlay['email']['senderDomain']))
+        : '';
+    $limit = (int) ($overlay['billing']['emailRecipientsDaily'] ?? 0);
+    if ($senderDomain === '' || $limit <= 0) {
+        throw new RuntimeException('Space mail refused: service_not_configured');
+    }
+    $from = is_string($message['from']['email'] ?? null) ? trim($message['from']['email']) : '';
+    if (!_stattic_space_mail_sender_matches($from, $senderDomain)) {
+        throw new RuntimeException('Space mail refused: email_sender_unverified');
+    }
+    $mail = _stattic_space_mail_arguments($message);
+    if ($mail === null) {
+        throw new RuntimeException('Space mail refused: invalid_payload');
+    }
     $privateRoot = (string) ($GLOBALS['SPACEFAST_CONTENT_PRIVATE_ROOT'] ?? '');
-    $spaceId = (string) ($GLOBALS['SPACEFAST_CONTENT_SPACE_ID'] ?? '');
-    if (_stattic_access_private_root() === '' && $privateRoot !== '') {
+    if ($privateRoot === '' && function_exists('_stattic_access_private_root')) {
+        $privateRoot = _stattic_access_private_root();
+    }
+    if ($privateRoot !== '' && _stattic_access_private_root() === '') {
         _stattic_access_private_root($privateRoot);
     }
-    $env = _stattic_service_broker_env(['spaceId' => $spaceId, 'invocationId' => ''], [
-        'billing' => is_array($overlay['billing'] ?? null) ? $overlay['billing'] : [],
-        'email' => is_array($overlay['email'] ?? null) ? $overlay['email'] : null,
-    ]) + [SPACEFAST_FUNCTIONS_SERVICE_BROKER_GRANT_ENV => 'email.send'];
-    $frame = json_encode(
-        ['service' => 'email', 'operation' => 'send', 'payload' => (object) $message],
-        JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
-    );
-    $result = _stattic_runtime_run_subprocess(
-        [_stattic_runtime_native_binary(), 'service-broker'],
-        $env,
-        $frame,
-        null,
-        15000,
-        1048576,
-        65536
-    );
-    $answer = json_decode(trim((string) $result['stdout']), true);
-    if (!$result['spawned'] || $result['timedOut'] || $result['exitCode'] !== 0 || !is_array($answer)) {
-        throw new RuntimeException('The Space mail broker did not answer.');
+    $spaceId = (string) ($GLOBALS['SPACEFAST_CONTENT_SPACE_ID'] ?? '');
+    if ($privateRoot === '' || !_stattic_id_valid($spaceId) || !function_exists('wp_mail')) {
+        throw new RuntimeException('Space mail refused: service_not_configured');
     }
-    if (($answer['ok'] ?? false) !== true) {
-        throw new RuntimeException('Space mail refused: ' . (is_string($answer['code'] ?? null) ? $answer['code'] : 'service_refused'));
+    try {
+        $outcome = _stattic_space_mail_with_slot(
+            $privateRoot,
+            static fn (): bool => _stattic_space_mail_deliver($mail, $privateRoot, $spaceId, $senderDomain, $limit),
+        );
+    } catch (StatticRuntimePrivateStorageUnavailable) {
+        throw new RuntimeException('Space mail refused: service_upstream_unavailable');
     }
-    return ($answer['result'] ?? null) === true;
+    if ($outcome['busy']) {
+        throw new RuntimeException('Space mail refused: service_upstream_unavailable');
+    }
+    return $outcome['accepted'];
 }
 
 /**

@@ -229,6 +229,7 @@ function _stattic_functions_relay_serve(string $privateRoot, string $spaceId, st
 
     if ($broker === 'spacepress') {
         _stattic_functions_spacepress_serve($privateRoot, $spaceId, $claims, $body, $serving);
+        return;
     }
 
     if ($broker === 'database') {
@@ -465,7 +466,8 @@ function _stattic_functions_assets_serve(string $privateRoot, string $spaceId, a
  * this version's SpacePress WordPress REST / Abilities API in-process
  * (`/wp-json/spacepress/v1/...`, `/wp-json/wp-abilities/v1/...`,
  * `/wp-json/spacepress-identity/v1/...`), forwarding visitor auth cookies when
- * present or establishing the Space service principal otherwise. Never returns.
+ * present or establishing the Space service principal otherwise. Returns only
+ * when deferring the WordPress boot past the provider's auto_prepend pass.
  */
 function _stattic_functions_spacepress_serve(
     string $privateRoot,
@@ -473,7 +475,7 @@ function _stattic_functions_spacepress_serve(
     array $claims,
     string $body,
     array $serving
-): never {
+): void {
     $frame = json_decode($body, true);
     if (!is_array($frame)) {
         _stattic_problem_refused(400, 'spacepress_request_invalid', 'SpacePress relay frame must be a JSON object.');
@@ -642,14 +644,59 @@ function _stattic_functions_spacepress_serve(
         define('REST_REQUEST', true);
     }
 
-    ob_start();
-    require_once $wpLoad;
-    _stattic_wordpress_lane_refuse_page_cache();
-    ob_end_clean();
+    $prepared = [
+        'wp_load' => $wpLoad,
+        'method' => $method,
+        'canonical_path' => $canonicalPath,
+        'clean_headers' => $cleanHeaders,
+        'request_body' => $requestBody,
+    ];
+
+    // Inside the provider's auto_prepend pass, /scripts/env.php has not yet
+    // defined DB_NAME/DB_USER/DB_HOST or WP_CONTENT_DIR. Defer the WordPress
+    // boot and REST dispatch to the document-root reentry pass without re-reading
+    // php://input or re-verifying the relay JWT (whose Authorization header was
+    // stripped above).
+    if (!empty($GLOBALS['SPACEFAST_RUNTIME_DOCUMENT_ROOT_REENTRY'])) {
+        $GLOBALS['SPACEFAST_RUNTIME_DEFERRED_FUNCTIONS_SPACEPRESS'] = $prepared;
+        $GLOBALS['SPACEFAST_RUNTIME_DEFERRED_REQUEST'] = [
+            'private_root' => $privateRoot,
+            'method' => $method,
+            'uri' => $requestUri,
+            'path' => $canonicalPath,
+            'host' => $requestHost,
+        ];
+        return;
+    }
+
+    _stattic_functions_spacepress_dispatch($prepared);
+}
+
+/**
+ * Complete a prepared SpacePress relay call once WordPress's environment is ready.
+ * Never returns.
+ */
+function _stattic_functions_spacepress_dispatch(array $prepared): never
+{
+    require_once __DIR__ . '/../shared/wordpress-scope.php';
+
+    if (!function_exists('rest_get_server')) {
+        ob_start();
+        require_once (string) $prepared['wp_load'];
+        _stattic_wordpress_lane_refuse_page_cache();
+        ob_end_clean();
+    } else {
+        _stattic_wordpress_lane_refuse_page_cache();
+    }
 
     if (!class_exists('WP_REST_Request') || !function_exists('rest_get_server')) {
         _stattic_problem_refused(503, 'spacepress_rest_unavailable', 'WordPress REST API is unavailable.');
     }
+
+    $method = (string) $prepared['method'];
+    $canonicalPath = (string) $prepared['canonical_path'];
+    $cleanHeaders = is_array($prepared['clean_headers'] ?? null) ? $prepared['clean_headers'] : [];
+    $requestBody = (string) ($prepared['request_body'] ?? '');
 
     $restRoute = substr($canonicalPath, strlen('/wp-json'));
     $restRequest = new WP_REST_Request($method === 'HEAD' ? 'GET' : $method, $restRoute);

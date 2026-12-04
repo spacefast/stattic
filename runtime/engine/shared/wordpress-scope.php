@@ -117,6 +117,16 @@ function spacefast_content_scope_upload_dir(array $uploads): array
 /** Resume a WordPress-backed request after the provider has supplied WordPress's environment. */
 function _stattic_wordpress_page_resume_deferred_request(): void
 {
+    $deferredSpacePress = $GLOBALS['SPACEFAST_RUNTIME_DEFERRED_FUNCTIONS_SPACEPRESS'] ?? null;
+    if (is_array($deferredSpacePress)) {
+        unset(
+            $GLOBALS['SPACEFAST_RUNTIME_DEFERRED_FUNCTIONS_SPACEPRESS'],
+            $GLOBALS['SPACEFAST_RUNTIME_DEFERRED_REQUEST']
+        );
+        $GLOBALS['SPACEFAST_RUNTIME_DOCUMENT_ROOT_REENTRY'] = false;
+        require_once __DIR__ . '/../runtime/functions-relay.php';
+        _stattic_functions_spacepress_dispatch($deferredSpacePress);
+    }
     $deferred = $GLOBALS['SPACEFAST_RUNTIME_DEFERRED_REQUEST'] ?? null;
     if (!is_array($deferred) || !function_exists('_sf_serve_fast')) {
         return;

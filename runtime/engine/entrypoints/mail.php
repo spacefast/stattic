@@ -58,6 +58,13 @@ register_shutdown_function(static function () use (&$completed): void {
 $accepted = false;
 try {
     $accepted = _stattic_space_mail_send($payload, dirname($installRoot), $privateRoot, $grant);
+} catch (StatticRuntimePrivateStorageUnavailable $error) {
+    error_log('space mail storage unavailable type=' . get_debug_type($error));
+    $completed = true;
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    _stattic_problem_response(503, 'space_mail_storage_unavailable', 'The mail storage is unavailable.');
 } catch (Throwable $error) {
     error_log('space mail send failed type=' . get_debug_type($error));
 }

@@ -416,6 +416,7 @@ function _stattic_serve_request(string $privateRoot, string $requestMethod, stri
         require_once __DIR__ . '/functions-relay.php';
         if ($requestPath === '/' . STATTIC_FUNCTIONS_RELAY_PATH) {
             _stattic_functions_relay_serve($privateRoot, $spaceId, $requestMethod, $serving);
+            return;
         }
         _stattic_functions_logs_serve($privateRoot, $spaceId, $requestMethod, $serving);
     }

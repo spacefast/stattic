@@ -1557,6 +1557,7 @@ function _stattic_spacepress_try_serve_asset(array $context, string $root, array
     // Only private storage: the request reached here through the access check,
     // and a public-docroot copy is exactly what that check cannot cover.
     $resolved = null;
+    $servedFromStore = false;
     $assetsDir = realpath(_stattic_spacepress_assets_dir((string) $context['private_root'], (string) $context['space_id']));
     $embedded = !empty($GLOBALS['SPACEFAST_ADMIN_EMBED_SESSION']);
     if (!$embedded && is_string($assetsDir)) {
@@ -1588,6 +1589,7 @@ function _stattic_spacepress_try_serve_asset(array $context, string $root, array
             && str_starts_with($candidate, $store . '/') && is_file($candidate)
             && (!$embedded || $candidate === $store . '/' . $relative)) {
             $resolved = $candidate;
+            $servedFromStore = true;
         }
     }
     if ($resolved === null) {
@@ -1600,13 +1602,48 @@ function _stattic_spacepress_try_serve_asset(array $context, string $root, array
             _stattic_render_content_type_blocked($policy);
         }
     }
-    $headers = ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'];
+    require_once __DIR__ . '/cache-policy.php';
+    $clientPath = is_string($context['client_path'] ?? null) ? $context['client_path'] : null;
+    $clientMatchesAsset = empty($context['request_varying']) && ($clientPath === null || $clientPath === $path);
+    $isRuntimeAsset = $servedFromStore && $clientMatchesAsset && preg_match('~^runtime/[a-f0-9]{64}/~D', $relative) === 1;
+    $isAppStoreAsset = $servedFromStore && $clientMatchesAsset && preg_match('~^app/[a-f0-9]{64}/plugins/~D', $relative) === 1;
+    $isPrivate = !empty($context['private_cache'])
+        || empty($context['open'])
+        || (function_exists('_stattic_authenticated_response') && _stattic_authenticated_response());
+    if (!$isPrivate && ($isRuntimeAsset || $isAppStoreAsset)) {
+        $cachePolicy = _stattic_cache_policy([
+            'private' => false,
+            'public' => 'public, max-age=31536000, immutable',
+        ]);
+        $headers = _stattic_cache_policy_header_map($cachePolicy) + [
+            STATTIC_EDGE_CACHE_HEADER => _stattic_edge_cache_directive($cachePolicy['cache_control']),
+            'X-Content-Type-Options' => 'nosniff',
+        ];
+    } elseif ($isRuntimeAsset && !_stattic_cache_policy_no_store_flags()) {
+        // Content-addressed runtime bundles (`runtime/<64-hex>/...`) carry no
+        // customer data. Keep them out of shared edge caches on protected
+        // Spaces, while allowing the browser to cache them across opens.
+        if (function_exists('_stattic_authenticated_immutable_asset')) {
+            _stattic_authenticated_immutable_asset(true);
+        }
+        $headers = [
+            'Cache-Control' => 'private, max-age=31536000, immutable',
+            STATTIC_EDGE_CACHE_HEADER => SPACEFAST_EDGE_CACHE_OPT_OUT,
+            'X-Content-Type-Options' => 'nosniff',
+        ];
+    } else {
+        $headers = [
+            'Cache-Control' => 'private, no-store',
+            STATTIC_EDGE_CACHE_HEADER => SPACEFAST_EDGE_CACHE_OPT_OUT,
+            'X-Content-Type-Options' => 'nosniff',
+        ];
+    }
     if ($extension === 'svg' || $extension === 'xml') {
         $headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
     }
     _stattic_response_send(
         200,
-        (string) file_get_contents($resolved),
+        $method === 'HEAD' ? '' : (string) file_get_contents($resolved),
         $types[$extension],
         $headers
     );

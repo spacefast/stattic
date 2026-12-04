@@ -86,6 +86,25 @@ return static function (array $loader): void {
         return;
     }
 
+    // 2b. SpacePress Admin launch redemption (`entrypoints/sp-admin.php`): only
+    // establishes the WordPress user and mints session cookies before the 303
+    // redirect. Load the principal substrate without the legacy content kernel.
+    if (!empty($GLOBALS['SPACEFAST_CONTENT_ADMIN_LAUNCH']) && is_array($GLOBALS['SPACEFAST_CONTENT_ADMIN_ACCESS'] ?? null)) {
+        require_once $releaseReal . '/engine/shared/content-admin.php';
+        $launchAccess = $GLOBALS['SPACEFAST_CONTENT_ADMIN_ACCESS'];
+        $launchPath = is_string($launchAccess['path'] ?? null)
+            ? explode('?', $launchAccess['path'], 2)[0]
+            : '';
+        if (
+            _stattic_content_admin_embedded($launchAccess)
+            || ($launchPath !== '' && _stattic_content_admin_is_spacepress_admin($launchPath))
+        ) {
+            require_once $releaseReal . '/engine/shared/wordpress-scope.php';
+            require_once $releaseReal . '/engine/wordpress/content-principals.php';
+            return;
+        }
+    }
+
     // 3. Legacy `content.managed` lane (quarantined in `engine/deprecated/content/`).
     // Only loaded when the request carries an explicit Space scope with an active
     // legacy content model or legacy content/Space-Users entry markers.

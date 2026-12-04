@@ -213,6 +213,22 @@ function writeSpacePressStub(
   writeFileSync(path.join(compiled, "ready.json"), JSON.stringify({ version_id: versionId }));
   writeFileSync(path.join(compiled, "variables.json"), JSON.stringify({ APP_LABEL: "SpacePress" }));
   writeFileSync(path.join(assetsDir, "client.js"), "console.log('spacepress-asset');\n");
+  const runtimeAssetDir = path.join(runtimeDir, "spacepress-admin", "build");
+  const appAssetDir = path.join(
+    compiled,
+    "store",
+    "app",
+    APP_HASH,
+    "plugins",
+    "spacepress-app-hybrid",
+    "sp",
+    "app",
+    "assets",
+  );
+  mkdirSync(runtimeAssetDir, { recursive: true });
+  mkdirSync(appAssetDir, { recursive: true });
+  writeFileSync(path.join(runtimeAssetDir, "boot.js"), "console.log('runtime-immutable');\n");
+  writeFileSync(path.join(appAssetDir, "app-0123456789ab.js"), "console.log('app-immutable');\n");
 
   // Connectors token beside the version so `sp_connectors_call` can authenticate.
   mkdirSync(path.join(versionRoot, "connectors"), { recursive: true });
@@ -626,6 +642,7 @@ beforeAll(async () => {
     files: {
       "index.html": "<h1>Static Landing</h1>\n",
       "assets/app.js": "console.log('static-asset');\n",
+      _redirects: `/latest-boot.js /wp-content/spacepress-assets/runtime/${RUNTIME_REV}/spacepress-admin/build/boot.js 200\n`,
     },
     finalize: {
       functions: {
@@ -832,8 +849,33 @@ test("static, CF Worker, and SpacePress hot-path requests load ZERO files under 
     headers: probeHeaders,
   });
   expect(spAsset.status).toBe(200);
+  expect(spAsset.headers.get("cache-control")).toBe("private, no-store");
   expect(await spAsset.text()).toContain("spacepress-asset");
   expect(spAsset.headers.get("x-spacefast-test-deprecated-includes")).toBe("none");
+  // Content-addressed runtime and app assets on an open Space are immutable and cacheable.
+  for (const [immutablePath, marker] of [
+    [
+      `/wp-content/spacepress-assets/runtime/${RUNTIME_REV}/spacepress-admin/build/boot.js`,
+      "runtime-immutable",
+    ],
+    [
+      `/wp-content/spacepress-assets/app/${APP_HASH}/plugins/spacepress-app-hybrid/sp/app/assets/app-0123456789ab.js`,
+      "app-immutable",
+    ],
+  ] as const) {
+    const res = await get(rt, HYBRID_HOST, immutablePath, { headers: probeHeaders });
+    expect(res.status, immutablePath).toBe(200);
+    expect(res.headers.get("cache-control"), immutablePath).toBe(
+      "public, max-age=31536000, immutable",
+    );
+    expect(res.headers.get("a8c-edge-cache"), immutablePath).toBe("cache");
+    expect(await res.text()).toContain(marker);
+  }
+  // A mutable client alias rewritten to a content-addressed asset must never receive immutable caching.
+  const rewrittenAlias = await get(rt, HYBRID_HOST, "/latest-boot.js", { headers: probeHeaders });
+  expect(rewrittenAlias.status).toBe(200);
+  expect(rewrittenAlias.headers.get("cache-control")).toBe("private, no-store");
+  expect(await rewrittenAlias.text()).toContain("runtime-immutable");
   // A private Space's SpacePress asset answers only after its access check.
   const privateAsset = await get(rt, PRIVATE_HOST, "/wp-content/spacepress-assets/client.js");
   expect(privateAsset.status).not.toBe(200);

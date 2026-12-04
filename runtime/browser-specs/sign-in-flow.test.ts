@@ -457,7 +457,7 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
 
   // 3. The bar appears for him, mounts Comments at rest with a verified ticket
   //    for his account so pins and drawings show on the page, and its Comments
-  //    button opens the docked tool strip and Comments drawer.
+  //    button opens the Comments drawer directly.
   await checkpoint("3 the bar's Comments as Robin, with a verified ticket", async () => {
     const page = await context.newPage();
     // Comments mounts at rest once the bar frame is ready, and the Space bar's
@@ -498,18 +498,19 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
     try {
       await page.goto(docsUrl());
       const frame = await barFrame(page);
-      comments = frame.getByRole("button", { name: "Comments", exact: true });
+      comments = frame.getByRole("button", { name: /^(?:Comments|Close comments)$/ });
       await expectUi(comments).toBeVisible();
       // Who this page is signed in as at rest, before clicking Comments.
       current = await signedInAs(page, fixture.docs.spaceId, fixture.robin);
       // Today's Comments overlay mounts at rest under the Space bar so pins and
-      // drawings show on load, with no standalone orb and with Comments mode
-      // still closed (button unpressed, docked tool strip hidden).
+      // drawings show on load, with no standalone orb and with Comments drawer
+      // still closed (button unpressed, no floating dock or open drawer).
       await expectUi(page.locator("spacefast-collab")).toHaveCount(1);
       await expectUi(page.locator("spacefast-collab .sf-pins-host")).toHaveCount(1);
       expect(await page.locator("spacefast-collab .sf-orb").count()).toBe(0);
       await expectUi(comments).toHaveAttribute("aria-pressed", "false");
       await expectUi(page.locator("spacefast-collab .sf-bar-dock")).toHaveCount(0);
+      await expectUi(page.locator("spacefast-collab .sf-sidebar")).toHaveCount(0);
       // Comments joined Cast at rest with a ticket minted from `/__spacefast/comments/ticket`,
       // which the platform verifies (signature, issuer, audience) for the room it joined.
       //   The join names the docs Space's own Cast resource and exactly the
@@ -539,16 +540,12 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
     expect(await accountOf(fixture.docs.spaceId, claims.sub)).toBe(
       await accountOf(fixture.docs.spaceId, current),
     );
-    // Clicking Comments opens Comments mode: button pressed, docked tool strip
-    // visible, and its Sidebar button opens the Comments drawer. That a comment
-    // can then be started is bar-comments.test.ts's.
+    // Clicking Comments opens the Comments drawer directly: button pressed and
+    // drawer visible with the Comments tab selected. That a comment can then be
+    // started is bar-comments.test.ts's.
     await comments.click();
     await expectUi(comments).toHaveAttribute("aria-pressed", "true");
-    await expectUi(page.locator("spacefast-collab .sf-bar-dock")).toBeVisible();
-    await page
-      .locator("spacefast-collab .sf-bar-dock")
-      .getByRole("button", { name: "Sidebar" })
-      .click();
+    await expectUi(page.locator("spacefast-collab .sf-sidebar")).toBeVisible();
     await expectUi(
       page.locator("spacefast-collab .sf-sidebar .sf-tab[aria-selected='true']"),
     ).toHaveText("Comments");
@@ -662,10 +659,10 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
         const account = await openAccountMenu(fresh);
         await expectUi(account.getByText("Sam Second")).toBeVisible();
         const frame = await barFrame(fresh);
-        const comments = frame.getByRole("button", { name: "Comments", exact: true });
+        const comments = frame.getByRole("button", { name: /^(?:Comments|Close comments)$/ });
         await comments.click();
-        const dock = fresh.locator("spacefast-collab .sf-bar-dock");
-        await expectUi(dock).toBeVisible();
+        const sidebar = fresh.locator("spacefast-collab .sf-sidebar");
+        await expectUi(sidebar).toBeVisible();
 
         const stillHasToken = await frame.evaluateHandle((spaceId) => {
           const key = `spacefast:bar:session:${spaceId}`;
@@ -688,7 +685,7 @@ test("one person signs in, uses the bar, switches and signs out", async () => {
         expect((await deleted).status()).toBe(412);
         expect((await authorized).status()).toBe(200);
         expect(await stillHasToken.evaluate((check) => check())).toBe(true);
-        await expectUi(dock).toBeVisible();
+        await expectUi(sidebar).toBeVisible();
         await expectUi(comments).toHaveAttribute("aria-pressed", "true");
         await signedInAs(fresh, fixture.docs.spaceId, fixture.sam);
       } finally {

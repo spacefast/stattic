@@ -7,6 +7,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 
+import { Window } from "happy-dom";
 import { z } from "zod";
 
 import {
@@ -51,7 +52,13 @@ const ASSETS = "/wp-content/spacepress-assets/";
 
 let rt: Runtime;
 
-const classicBodySchema = z.object({ admin: z.literal("spacepress-admin"), head: z.string() });
+const classicBodySchema = z.object({
+  admin: z.literal("spacepress-admin"),
+  route: z.string().nullable(),
+  space: z.string().nullable(),
+  sessionUser: z.number().nullable(),
+  head: z.string(),
+});
 
 const adminBodySchema = z.object({
   surface: z.literal("spacepress-admin"),
@@ -199,7 +206,13 @@ header('X-Frame-Options: SAMEORIGIN');
 header('Content-Type: application/json; charset=utf-8', true);
 ob_start();
 do_action('admin_head');
-echo json_encode(['admin' => ($_GET['page'] ?? null), 'head' => (string) ob_get_clean()], JSON_UNESCAPED_SLASHES);
+echo json_encode([
+    'admin' => $_GET['page'] ?? null,
+    'route' => $_GET['p'] ?? null,
+    'space' => $GLOBALS['SPACEFAST_CONTENT_SPACE_ID'] ?? null,
+    'sessionUser' => $GLOBALS['SPACEFAST_CONTENT_ADMIN_USER_ID'] ?? null,
+    'head' => (string) ob_get_clean(),
+], JSON_UNESCAPED_SLASHES);
 `,
   );
   // SpacePress Admin's page: what WordPress would send, and who it ran as.
@@ -273,10 +286,14 @@ beforeAll(async () => {
 
 afterAll(() => rt?.stop());
 
-/** Run the page's reporter in a stub frame; the origins it posted to. */
-function reportedTo(head: string, mounted = true): string[] {
+function reporterScript(head: string): string {
   const script = /<script id="spacefast-admin-embed">([\s\S]+?)<\/script>/.exec(head)?.[1];
   if (script === undefined) throw new Error("The embedded admin printed no reporter.");
+  return script;
+}
+
+/** Run the page's reporter in a stub frame; the origins it posted to. */
+function reportedTo(head: string, mounted = true): string[] {
   const origins: string[] = [];
   const window = {
     parent: {
@@ -286,7 +303,7 @@ function reportedTo(head: string, mounted = true): string[] {
     addEventListener: () => {},
     removeEventListener: () => {},
   };
-  runInNewContext(script, {
+  runInNewContext(reporterScript(head), {
     window,
     addEventListener: () => {},
     queueMicrotask,
@@ -309,13 +326,102 @@ function reportedTo(head: string, mounted = true): string[] {
   return origins;
 }
 
+async function checkCollectionNavigation(
+  head: string,
+  initialPath: string,
+  expectedPath: string,
+  expectedHomePath: string,
+) {
+  const frame = new Window({ url: `https://${HOST}${initialPath}` });
+  const parent = new Window({ url: DASHBOARD });
+  frame.parent = parent;
+  const messages: unknown[] = [];
+  parent.postMessage = (data, origin) => {
+    expect(origin).toBe(DASHBOARD);
+    messages.push(data);
+  };
+  try {
+    const app = frame.document.createElement("main");
+    app.id = "spacepress-admin-app";
+    frame.document.body.append(app);
+    runInNewContext(reporterScript(head), {
+      window: frame,
+      addEventListener: frame.addEventListener.bind(frame),
+      document: frame.document,
+      history: frame.history,
+      location: frame.location,
+      MutationObserver: frame.MutationObserver,
+      queueMicrotask,
+      URL,
+      URLSearchParams,
+    });
+    // The mounted SpacePress router subscribes to external history replacements.
+    frame.history.replaceState({ __TSR_index: 0 }, "");
+    frame.addEventListener("beforeunload", () => {}, { capture: true });
+    const replace = frame.history.replaceState.bind(frame.history);
+    const routes: string[] = [];
+    frame.history.replaceState = (...args) => {
+      replace(...args);
+      routes.push(frame.location.pathname + frame.location.search);
+    };
+    app.append(frame.document.createElement("section"));
+    await frame.happyDOM.waitUntilComplete();
+    const ready = z
+      .object({ collectionNavigationExpiresAt: z.number(), dirty: z.literal(false) })
+      .parse(messages.at(-1));
+    expect(ready.collectionNavigationExpiresAt).toBeGreaterThan(Date.now() / 1000);
+    const navigate = (collection: string, origin = DASHBOARD, source = parent) =>
+      frame.dispatchEvent(
+        new frame.MessageEvent("message", {
+          origin,
+          source,
+          data: { type: "spacefast:admin:navigate", collection },
+        }),
+      );
+    const unsaved = (event: InstanceType<typeof frame.Event>) => event.preventDefault();
+    for (const capture of [false, true]) {
+      frame.addEventListener("beforeunload", unsaved, { capture });
+      await frame.happyDOM.waitUntilComplete();
+      expect(messages.at(-1)).toMatchObject({ dirty: true });
+      navigate("tags");
+      expect(messages.at(-1)).toMatchObject({
+        dirty: true,
+        blockedCollection: "tags",
+        route: initialPath,
+      });
+      expect(frame.location.pathname + frame.location.search).toBe(initialPath);
+      frame.removeEventListener("beforeunload", unsaved, { capture });
+      await frame.happyDOM.waitUntilComplete();
+      expect(messages.at(-1)).toMatchObject({ dirty: false });
+    }
+    navigate("tags", "https://other.test");
+    navigate("tags", DASHBOARD, frame);
+    navigate("../settings");
+    navigate("tags/edit");
+    const historyLength = frame.history.length;
+    navigate("Tags_2");
+    await frame.happyDOM.waitUntilComplete();
+    expect(routes).toEqual([expectedPath]);
+    expect(frame.history.length).toBe(historyLength);
+    expect(messages.at(-1)).toMatchObject({ route: expectedPath });
+    navigate("");
+    await frame.happyDOM.waitUntilComplete();
+    expect(routes).toEqual([expectedPath, expectedHomePath]);
+    expect(messages.at(-1)).toMatchObject({ route: expectedHomePath });
+  } finally {
+    await frame.happyDOM.close();
+    await parent.happyDOM.close();
+  }
+}
+
 let generation = 1;
 
 /**
  * Redeem a launch that lands on `landing`, and return the cookies it set.
- * `embedded` is what only the dashboard's own launch signs.
+ * The dashboard's signed embedded launch opens the query-form admin page directly.
  */
-async function signIn(landing: string, embedded = false): Promise<string> {
+async function signIn(landing: string, embeddedRoute?: string): Promise<string> {
+  const embedded = embeddedRoute !== undefined;
   generation += 1;
   const signed = await signRuntimeContentAdminLaunch({
     baseUrl: `https://${embedded ? RUNTIME_HOST : HOST}`,
@@ -342,18 +448,25 @@ async function signIn(landing: string, embedded = false): Promise<string> {
   expect(launch.hostname).toBe(HOST);
   const opened = await get(rt, launch.hostname, launch.pathname + launch.search);
   expect(opened.status, await opened.clone().text()).toBe(303);
-  expect(opened.headers.get("location")).toBe(landing);
+  const location = opened.headers.get("location");
   // The redemption is framed by the dashboard (and the Space's own admin).
   expect(opened.headers.get("content-security-policy")).toBe(`frame-ancestors 'self' ${DASHBOARD}`);
   const cookie = opened.headers
     .getSetCookie()
-    .map((cookie) => cookie.split(";", 1)[0])
+    .map((header) => header.split(";", 1)[0])
     .join("; ");
-  if (embedded) {
-    const next = new URL(opened.headers.get("location") ?? "", launch);
+  if (embeddedRoute !== undefined) {
+    expect(location).toStartWith("/wp-admin/admin.php?");
+    const next = new URL(location ?? "", launch);
     const page = await get(rt, next.hostname, next.pathname + next.search, { headers: { cookie } });
     expect(page.status).toBe(200);
-    expect(adminBodySchema.parse(await page.json()).space).toBe(SPACE);
+    expect(classicBodySchema.parse(await page.json())).toMatchObject({
+      route: embeddedRoute,
+      space: SPACE,
+      sessionUser: 42,
+    });
+  } else {
+    expect(location).toBe(landing);
   }
   return cookie;
 }
@@ -364,7 +477,10 @@ test("the dashboard's embedded launch runs SpacePress Admin as the member, frame
   expect(anonymous.status, `${await anonymous.clone().text()}\n${rt.diagnostics()}`).toBe(403);
   expect((await get(rt, HOST, ASSETS + ADMIN_ASSET)).status).toBe(403);
 
-  const cookie = await signIn("/wp-admin/new/collections/posts?embed=1", true);
+  const cookie = await signIn(
+    "/wp-admin/new/collections/posts?page=2&search=a%26b&embed=1",
+    "/collections/posts?page=2&search=a%26b&embed=1",
+  );
   // Every admin route the frame moves to stays embedded, including ones that
   // no longer carry `embed=1` themselves.
   for (const route of ["/wp-admin/new/collections/posts?embed=1", "/wp-admin/new/settings"]) {
@@ -382,12 +498,14 @@ test("the dashboard's embedded launch runs SpacePress Admin as the member, frame
     expect(reportedTo(body.head, false)).toEqual([]);
   }
 
-  // Its browser files open for the same session, kept out of shared caches.
+  // Its browser files open for the same session: cached by the browser as
+  // immutable content-addressed runtime code, while kept out of shared caches.
   const asset = await get(rt, HOST, ASSETS + ADMIN_ASSET, {
     headers: { cookie },
   });
   expect(asset.status, await asset.clone().text()).toBe(200);
-  expect(asset.headers.get("cache-control")).toBe("private, no-store");
+  expect(asset.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+  expect(asset.headers.get("a8c-edge-cache")).toBe("no-cache");
   expect(await asset.text()).toContain("sp-admin-asset");
 
   // The session opens SpacePress Admin, nothing else on the protected Space.
@@ -430,7 +548,20 @@ test("the dashboard's embedded launch runs SpacePress Admin as the member, frame
     `frame-ancestors 'self' ${DASHBOARD}`,
   );
   expect(classic.headers.get("x-frame-options")).toBeNull();
-  expect(reportedTo(classicBodySchema.parse(await classic.json()).head)).toEqual([DASHBOARD]);
+  const classicHead = classicBodySchema.parse(await classic.json()).head;
+  expect(reportedTo(classicHead)).toEqual([DASHBOARD]);
+  await checkCollectionNavigation(
+    classicHead,
+    "/wp-admin/admin.php?page=spacepress-admin&p=%2Fcollections%2Fposts%3Fpage%3D2&embed=1",
+    "/wp-admin/admin.php?page=spacepress-admin&p=%2Fcollections%2FTags_2&embed=1",
+    "/wp-admin/admin.php?page=spacepress-admin&p=%2F&embed=1",
+  );
+  await checkCollectionNavigation(
+    classicHead,
+    "/wp-admin/new/collections/posts?page=2&embed=1",
+    "/wp-admin/new/collections/Tags_2?embed=1",
+    "/wp-admin/new?embed=1",
+  );
 
   // An unsafe request from another site never runs as the member, in either
   // lane: the embedded cookie is `SameSite=None`.
@@ -478,7 +609,10 @@ test("a launch that did not ask for the embedded admin never gets the dashboard'
 });
 
 test("native SpacePress 1.0 bundles enable spacepress:* boot context and enforce parent origin on spacepress:theme", async () => {
-  const cookie = await signIn("/wp-admin/new/collections/posts?embed=1&theme=dark", true);
+  const cookie = await signIn(
+    "/wp-admin/new/collections/posts?embed=1&theme=dark",
+    "/collections/posts?embed=1&theme=dark",
+  );
   // Even after navigating to a route that drops `embed=1`, the signed embedded
   // session keeps `embed: true`, syncs `theme`, clears `return_path`, and
   // emits the capture-phase parent-origin guard instead of the legacy bridge.
@@ -570,4 +704,112 @@ test("native SpacePress 1.0 bundles enable spacepress:* boot context and enforce
   dispatch(DASHBOARD, parentWindow, { type: "spacepress:theme", theme: "light" });
   dispatch(DASHBOARD, parentWindow, { type: "spacepress:theme", theme: "dark" });
   expect(appliedThemes).toEqual(["light", "dark"]);
+
+  // Verify the emitted native guard announces in-frame collection navigation,
+  // blocks `spacefast:admin:navigate` while SpacePress 1.0's `beforeunload`
+  // listener is registered (ignoring TanStack Router's single bootstrap
+  // capturing listener), and resumes switching once the listener is removed.
+  type NavOutboundMessage = {
+    type: string;
+    dirty?: boolean;
+    blockedCollection?: string;
+    route?: string;
+    collectionNavigationExpiresAt?: number;
+  };
+  type NavInboundEvent = {
+    source: StubWindow | null;
+    origin: string;
+    data: { type: "spacefast:admin:navigate"; collection: string };
+    stopImmediatePropagation: () => void;
+  };
+  type HistoryState = { __TSR_index: number };
+  type ReplaceStateFn = (state: HistoryState, title: string, url?: string) => void;
+  const postedToParent: Array<{ message: NavOutboundMessage; targetOrigin: string }> = [];
+  const replacedUrls: string[] = [];
+  const navCaptureListeners: Array<(event: NavInboundEvent) => void> = [];
+  const navParent: StubWindow & {
+    postMessage: (message: NavOutboundMessage, targetOrigin: string) => void;
+  } = {
+    id: "parent-nav",
+    postMessage(message, targetOrigin) {
+      postedToParent.push({ message, targetOrigin });
+    },
+  };
+  const initialReplaceState: ReplaceStateFn = () => {};
+  const navWindow = {
+    parent: navParent,
+    document: { title: "Edit Post", readyState: "complete", getElementById: () => null },
+    location: {
+      origin: `http://${HOST}`,
+      pathname: "/wp-admin/new/collections/posts",
+      search: "?embed=1",
+      hash: "",
+    },
+    history: {
+      state: { __TSR_index: 0 },
+      replaceState: initialReplaceState,
+    },
+    addEventListener(
+      type: string,
+      fn: (event: NavInboundEvent) => void,
+      capture?: boolean | { capture?: boolean },
+    ) {
+      const isCap =
+        capture === true ||
+        (capture !== undefined && capture !== false && capture.capture === true);
+      if (type === "message" && isCap) navCaptureListeners.push(fn);
+    },
+    removeEventListener() {},
+  };
+  runInNewContext(guardScript ?? "", { window: navWindow, URL, URLSearchParams, queueMicrotask });
+
+  // Simulate TanStack Router bootstrap: register one capturing beforeunload
+  // listener, then wrap history.replaceState in the same tick.
+  const routerBootstrapListener = () => {};
+  navWindow.addEventListener("beforeunload", routerBootstrapListener, { capture: true });
+  navWindow.history.replaceState = (_state: HistoryState, _title: string, url?: string) => {
+    if (url) replacedUrls.push(url);
+  };
+  await Promise.resolve();
+
+  expect(postedToParent).toEqual([
+    {
+      targetOrigin: DASHBOARD,
+      message: expect.objectContaining({
+        type: "spacefast:admin:nav",
+        collectionNavigationExpiresAt: expect.any(Number),
+      }),
+    },
+  ]);
+
+  const sendNavigate = (collection: string) => {
+    for (const listener of navCaptureListeners) {
+      listener({
+        origin: DASHBOARD,
+        source: navParent,
+        data: { type: "spacefast:admin:navigate", collection },
+        stopImmediatePropagation() {},
+      });
+    }
+  };
+
+  // SpacePress 1.0 UnsavedChangesWarning adds a bubble beforeunload listener.
+  const unsavedWarning = () => {};
+  navWindow.addEventListener("beforeunload", unsavedWarning);
+  sendNavigate("tags");
+  expect(replacedUrls).toEqual([]);
+  expect(postedToParent[postedToParent.length - 1]).toEqual({
+    targetOrigin: DASHBOARD,
+    message: expect.objectContaining({
+      type: "spacefast:admin",
+      dirty: true,
+      blockedCollection: "tags",
+      route: "/wp-admin/new/collections/posts?embed=1",
+    }),
+  });
+
+  // Once the dirty warning listener is removed, in-frame navigation proceeds.
+  navWindow.removeEventListener("beforeunload", unsavedWarning);
+  sendNavigate("tags");
+  expect(replacedUrls).toEqual([`http://${HOST}/wp-admin/new/collections/tags?embed=1`]);
 });

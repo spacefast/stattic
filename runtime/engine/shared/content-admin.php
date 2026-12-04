@@ -514,7 +514,17 @@ function _stattic_content_admin_landing(array $access): string
 {
     if (is_string($access['path'] ?? null)) {
         $path = $access['path'];
-        if (_stattic_content_admin_is_spacepress_admin(explode('?', $path, 2)[0])) {
+        $pathname = explode('?', $path, 2)[0];
+        if (_stattic_content_admin_is_spacepress_admin($pathname)) {
+            if (_stattic_content_admin_embedded($access)) {
+                require_once __DIR__ . '/admin-embed.php';
+                if (_stattic_admin_embed_request_eligible($pathname, $pathname, 'GET')) {
+                    // SpacePress's pretty front controller boots WordPress only to
+                    // redirect here. Its router reads the entire inner URL from p.
+                    $route = '/' . ltrim(substr($path, strlen('/wp-admin/new')), '/');
+                    return '/wp-admin/admin.php?page=spacepress-admin&p=' . rawurlencode($route);
+                }
+            }
             return $path;
         }
         return $path . (str_contains($path, '?') ? '&' : '?') . 'classic=1';

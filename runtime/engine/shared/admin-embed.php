@@ -242,7 +242,8 @@ function _stattic_admin_embed_print_head(): void
     }
     echo _stattic_admin_embed_head_markup(
         $origin,
-        ($GLOBALS['SPACEFAST_ADMIN_EMBED_NATIVE'] ?? false) === true
+        ($GLOBALS['SPACEFAST_ADMIN_EMBED_NATIVE'] ?? false) === true,
+        (int) ($GLOBALS['SPACEFAST_CONTENT_ADMIN_SESSION_EXPIRES_AT'] ?? 0)
     );
 }
 
@@ -252,19 +253,73 @@ function _stattic_admin_embed_print_head(): void
  * not come from the framing parent window at the signed dashboard origin before
  * the bundled boot module can observe it.
  */
-function _stattic_admin_embed_guard_script(string $origin): string
+function _stattic_admin_embed_guard_script(string $origin, int $sessionExpiresAt = 0): string
 {
     $encoded = json_encode(
-        $origin,
+        ['origin' => $origin, 'expiresAt' => $sessionExpiresAt],
         JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
     );
-    return '<script id="spacefast-admin-embed-guard">((origin)=>{'
-        . 'window.addEventListener("message",(event)=>{'
-        . 'if(event.data?.type!=="spacepress:theme")return;'
+    return '<script id="spacefast-admin-embed-guard">((cfg)=>{'
+        . 'const origin=cfg.origin;'
+        . 'const reporterReplaceState=window.history?.replaceState;'
+        . 'const adminMount="/wp-admin/new";'
+        . 'const usesMount=()=>{const p=window.location?.pathname||"";return p===adminMount||p.startsWith(adminMount+"/");};'
+        . 'const usesQuery=()=>window.location?.pathname==="/wp-admin/admin.php"&&new URLSearchParams(window.location.search).get("page")==="spacepress-admin";'
+        . 'const canNav=()=>cfg.expiresAt>0&&Date.now()<cfg.expiresAt*1000&&Number.isInteger(window.history?.state?.__TSR_index)&&window.history?.replaceState!==reporterReplaceState&&(usesMount()||usesQuery());'
+        . 'const editorDirty=()=>{try{const d=window.wp?.data;return d?.select?.("core/editor")?.isEditedPostDirty?.()===true||(d?.select?.("core")?.__experimentalGetDirtyEntityRecords?.()?.length||0)>0;}catch{return false;}};'
+        . 'const listeners=new Set();const captureListeners=new Set();const bootstrapListeners=new Set();'
+        . 'const isCapture=(o)=>o===true||o?.capture===true;'
+        . 'let announced=false;'
+        . 'const announce=()=>{if(announced||window.parent===window||!canNav())return;announced=true;window.parent.postMessage({type:"spacefast:admin:nav",collectionNavigationExpiresAt:cfg.expiresAt},origin);};'
+        . 'const finishRouterSetup=()=>{if(bootstrapListeners.size===1&&window.history?.replaceState!==reporterReplaceState){for(const l of bootstrapListeners)captureListeners.delete(l);}bootstrapListeners.clear();announce();};'
+        . 'const isDirty=()=>listeners.size>0||captureListeners.size>0||typeof window.onbeforeunload==="function"||editorDirty();'
+        . 'const rawAdd=window.addEventListener;const rawRemove=window.removeEventListener;'
+        . 'if(typeof rawAdd==="function"){'
+        . 'window.addEventListener=function(type,listener,options){'
+        . 'if(type==="beforeunload"&&listener){'
+        . '(isCapture(options)?captureListeners:listeners).add(listener);'
+        . 'if(isCapture(options)&&!announced&&window.history?.replaceState===reporterReplaceState&&Number.isInteger(window.history?.state?.__TSR_index)){'
+        . 'if(bootstrapListeners.size===0)queueMicrotask(finishRouterSetup);'
+        . 'bootstrapListeners.add(listener);'
+        . '}'
+        . '}'
+        . 'return rawAdd.call(this,type,listener,options);'
+        . '};'
+        . '}'
+        . 'if(typeof rawRemove==="function"){'
+        . 'window.removeEventListener=function(type,listener,options){'
+        . 'if(type==="beforeunload"&&listener)(isCapture(options)?captureListeners:listeners).delete(listener);'
+        . 'return rawRemove.call(this,type,listener,options);'
+        . '};'
+        . '}'
+        . 'rawAdd?.call(window,"message",(event)=>{'
+        . 'if(event.data?.type==="spacepress:theme"){'
         . 'if(window.parent===window||event.source!==window.parent||event.origin!==origin){'
         . 'event.stopImmediatePropagation();'
         . '}'
+        . 'return;'
+        . '}'
+        . 'if(event.data?.type!=="spacefast:admin:navigate")return;'
+        . 'if(window.parent===window||event.source!==window.parent||event.origin!==origin||!canNav())return;'
+        . 'const col=event.data.collection;'
+        . 'const isCol=typeof col==="string"&&/^[A-Za-z][A-Za-z0-9_]*$/.test(col);'
+        . 'if(!isCol&&col!=="")return;'
+        . 'if(isDirty()){'
+        . 'window.parent.postMessage({type:"spacefast:admin",route:window.location.pathname+window.location.search+window.location.hash,title:window.document?.title||"",dirty:true,blockedCollection:col,collectionNavigationExpiresAt:cfg.expiresAt},origin);'
+        . 'return;'
+        . '}'
+        . 'const route=isCol?"/collections/"+col:"/";'
+        . 'const pretty=usesMount();'
+        . 'const target=new URL(pretty?adminMount+(route==="/"?"":route):"/wp-admin/admin.php",window.location.origin);'
+        . 'if(!pretty){target.searchParams.set("page","spacepress-admin");target.searchParams.set("p",route);}'
+        . 'target.searchParams.set("embed","1");'
+        . 'window.history.replaceState(window.history.state,"",target.href);'
         . '},true);'
+        . 'if(cfg.expiresAt>0&&window.document){'
+        . 'const watch=()=>{const app=window.document.getElementById("spacepress-admin-app");if(!app)return;const mo=new MutationObserver(()=>{if(app.firstElementChild&&canNav()){mo.disconnect();announce();}});mo.observe(app,{childList:true});announce();};'
+        . 'if(window.document.readyState==="loading")rawAdd?.call(window,"DOMContentLoaded",watch,{once:true});else watch();'
+        . 'rawAdd?.call(window,"load",announce,{once:true});'
+        . '}'
         . '})(' . $encoded . ');</script>';
 }
 
@@ -274,7 +329,7 @@ function _stattic_admin_embed_guard_script(string $origin): string
  * mounted SpacePress bundle speaks the native `spacepress:*` protocol) or the
  * origin-bound `spacefast:admin` fallback reporter for older pre-1.0 bundles.
  */
-function _stattic_admin_embed_head_markup(string $origin, bool $native = false): string
+function _stattic_admin_embed_head_markup(string $origin, bool $native = false, int $sessionExpiresAt = 0): string
 {
     $class = SPACEFAST_ADMIN_EMBED_BODY_CLASS;
     $style = <<<CSS
@@ -284,10 +339,10 @@ html.wp-toolbar:has(body.{$class}) { padding-top: 0 !important; }
 CSS;
     $styleTag = '<style id="spacefast-admin-embed-style">' . $style . '</style>';
     if ($native) {
-        return $styleTag . _stattic_admin_embed_guard_script($origin);
+        return $styleTag . _stattic_admin_embed_guard_script($origin, $sessionExpiresAt);
     }
     $config = json_encode(
-        ['origin' => $origin, 'type' => SPACEFAST_ADMIN_EMBED_MESSAGE, 'bodyClass' => $class],
+        ['origin' => $origin, 'type' => SPACEFAST_ADMIN_EMBED_MESSAGE, 'bodyClass' => $class, 'expiresAt' => $sessionExpiresAt],
         JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
     );
     $script = <<<JS
@@ -298,6 +353,13 @@ CSS;
   let ready = false;
   let dirty = false;
   let last = "";
+  const adminMount = "/wp-admin/new";
+  const usesMount = () => location.pathname === adminMount || location.pathname.startsWith(adminMount + "/");
+  const usesQuery = () => location.pathname === "/wp-admin/admin.php"
+    && new URLSearchParams(location.search).get("page") === "spacepress-admin";
+  const canNavigateCollections = () => Date.now() < config.expiresAt * 1000
+    && Number.isInteger(history.state?.__TSR_index) && history.replaceState !== reporterReplaceState
+    && (usesMount() || usesQuery());
   const report = () => {
     if (!ready) return;
     if (document.body) document.body.classList.add(config.bodyClass);
@@ -306,6 +368,7 @@ CSS;
       route: location.pathname + location.search + location.hash,
       title: document.title,
       dirty,
+      ...(canNavigateCollections() ? { collectionNavigationExpiresAt: config.expiresAt } : {}),
     };
     const key = JSON.stringify(message);
     if (key === last) return;
@@ -320,33 +383,79 @@ CSS;
       return result;
     };
   }
+  // The admin mounts its browser router after this head script. Its history
+  // wrapper observes external replaceState calls and loads the matching route.
+  const reporterReplaceState = history.replaceState;
+  addEventListener("message", (event) => {
+    if (!ready || event.origin !== config.origin || event.source !== window.parent || !canNavigateCollections()) return;
+    const data = event.data;
+    const isCollection = typeof data?.collection === "string" && /^[A-Za-z][A-Za-z0-9_]*$/.test(data.collection);
+    const isHome = data?.collection === "";
+    if (data?.type !== "spacefast:admin:navigate" || (!isCollection && !isHome)) return;
+    check();
+    if (dirty) {
+      window.parent.postMessage({
+        type: config.type, route: location.pathname + location.search + location.hash,
+        title: document.title, dirty, blockedCollection: data.collection,
+      }, config.origin);
+      return;
+    }
+    const route = isCollection ? "/collections/" + data.collection : "/";
+    const pretty = usesMount();
+    const target = new URL(pretty ? adminMount + (route === "/" ? "" : route) : "/wp-admin/admin.php", location.origin);
+    if (!pretty) {
+      target.searchParams.set("page", "spacepress-admin");
+      target.searchParams.set("p", route);
+    }
+    target.searchParams.set("embed", "1");
+    history.replaceState(history.state, "", target.href);
+  });
   addEventListener("popstate", report);
   addEventListener("hashchange", report);
-  // Unsaved state: a listener that asks the browser to confirm leaving.
   const listeners = new Set();
+  const captureListeners = new Set();
+  const capture = (options) => options === true || options?.capture === true;
+  // TanStack seeds the history entry, installs a permanent capturing
+  // beforeunload listener, then wraps replaceState, all in one call. It does
+  // this even on clean lists. Keep every other warning, including capturing
+  // ones, and keep them all if multiple listeners could be the router's.
+  const bootstrapListeners = new Set();
+  const finishRouterSetup = () => {
+    if (bootstrapListeners.size === 1 && history.replaceState !== reporterReplaceState) {
+      for (const listener of bootstrapListeners) captureListeners.delete(listener);
+    }
+    bootstrapListeners.clear();
+    check();
+  };
   const add = window.addEventListener;
   const remove = window.removeEventListener;
   window.addEventListener = function (type, listener, options) {
     if (type === "beforeunload" && listener) {
-      listeners.add(listener);
-      queueMicrotask(check);
+      (capture(options) ? captureListeners : listeners).add(listener);
+      if (capture(options) && !ready && history.replaceState === reporterReplaceState && Number.isInteger(history.state?.__TSR_index)) {
+        if (bootstrapListeners.size === 0) queueMicrotask(finishRouterSetup);
+        bootstrapListeners.add(listener);
+      } else {
+        queueMicrotask(check);
+      }
     }
     return add.call(this, type, listener, options);
   };
   window.removeEventListener = function (type, listener, options) {
-    if (type === "beforeunload" && listeners.delete(listener)) queueMicrotask(check);
+    if (type === "beforeunload" && (capture(options) ? captureListeners : listeners).delete(listener)) queueMicrotask(check);
     return remove.call(this, type, listener, options);
   };
   const editorDirty = () => {
     try {
       const editor = window.wp?.data?.select?.("core/editor");
-      return editor?.isEditedPostDirty?.() === true;
+      const dirtyEntities = window.wp?.data?.select?.("core")?.__experimentalGetDirtyEntityRecords?.();
+      return editor?.isEditedPostDirty?.() === true || (dirtyEntities?.length ?? 0) > 0;
     } catch {
       return false;
     }
   };
   function check() {
-    const next = listeners.size > 0 || typeof window.onbeforeunload === "function" || editorDirty();
+    const next = listeners.size > 0 || captureListeners.size > 0 || typeof window.onbeforeunload === "function" || editorDirty();
     if (next !== dirty) {
       dirty = next;
       report();

@@ -354,12 +354,38 @@ function spacefast_content_principal_scope_capabilities(array $capabilities): ar
 
 function spacefast_content_principal_establish_user(): int
 {
+    static $established = null;
+    $identity = spacefast_content_principal_identity();
+    $key = $identity !== null && $identity['kind'] !== 'anonymous'
+        ? [
+            spacefast_content_space_id(),
+            $identity['principal_id'],
+            spacefast_content_principal_role(),
+            (string) ($identity['profile']['display_name'] ?? ''),
+            $identity['profile']['avatar_url'] ?? null,
+        ]
+        : null;
+    if (
+        $key !== null
+        && is_array($established)
+        && $established['key'] === $key
+        && function_exists('get_current_user_id')
+        && get_current_user_id() === $established['user_id']
+    ) {
+        return $established['user_id'];
+    }
     $userId = spacefast_content_principal_current_user(0);
     if (!is_int($userId) || $userId < 1 || !function_exists('wp_set_current_user')) {
         return 0;
     }
     $user = wp_set_current_user($userId);
-    return is_object($user) && (int) ($user->ID ?? 0) === $userId ? $userId : 0;
+    if (!is_object($user) || (int) ($user->ID ?? 0) !== $userId) {
+        return 0;
+    }
+    if ($key !== null) {
+        $established = ['key' => $key, 'user_id' => $userId];
+    }
+    return $userId;
 }
 
 function spacefast_content_admin_auth_cookies(int $userId, int $ttlSeconds): ?array

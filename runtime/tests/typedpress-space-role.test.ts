@@ -396,13 +396,10 @@ add_action('rest_api_init', static function () {
           .map((entry) => entry.split(";", 1)[0])
           .join("; ");
         const landing = new URL(response.headers.get("location") ?? "", launch.url);
-        const pretty = await get(runtime, landing.host, landing.pathname + landing.search, {
-          headers: { cookie },
-        });
-        assert.equal(pretty.status, 302);
-        const classic = new URL(pretty.headers.get("location") ?? "", landing);
-        assert.equal(classic.host, HOST);
-        const page = await get(runtime, classic.host, classic.pathname + classic.search, {
+        assert.equal(landing.host, HOST);
+        assert.equal(landing.pathname, "/wp-admin/admin.php");
+        assert.equal(landing.searchParams.get("page"), "spacepress-admin");
+        const page = await get(runtime, landing.host, landing.pathname + landing.search, {
           headers: { cookie },
         });
         const html = await page.text();

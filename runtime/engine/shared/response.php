@@ -101,6 +101,18 @@ function _stattic_authenticated_response(?bool $set = null): bool
     return $marked;
 }
 
+/**
+ * Narrow browser-cache opt-in under `_stattic_authenticated_response()` for
+ * content-addressed platform runtime assets (`runtime/<64-hex>/...`) that
+ * carry no customer data. Shared edge caching stays disabled.
+ */
+function _stattic_authenticated_immutable_asset(?bool $set = null): bool
+{
+    static $marked = false;
+    if ($set === true) $marked = true;
+    return $marked;
+}
+
 function _stattic_send_document_isolation_headers(): void
 {
     if (headers_sent()) {
@@ -109,7 +121,12 @@ function _stattic_send_document_isolation_headers(): void
     if (_stattic_authenticated_response()) {
         header_remove('Expires');
         header_remove('Surrogate-Control');
-        header('Cache-Control: private, no-store', true);
+        header(
+            'Cache-Control: ' . (_stattic_authenticated_immutable_asset()
+                ? 'private, max-age=31536000, immutable'
+                : 'private, no-store'),
+            true
+        );
         header('a8c-edge-cache: no-cache', true);
     }
     if (

@@ -35,3 +35,17 @@ function _stattic_access_same_origin_post(string $requestHost): bool
     }
     return $site === 'same-origin';
 }
+
+function _stattic_safe_return_path(string $value): ?string
+{
+    if ($value === '' || $value[0] !== '/' || str_starts_with($value, '//')) {
+        return null;
+    }
+    for ($i = 0, $length = strlen($value); $i < $length; $i += 1) {
+        $ord = ord($value[$i]);
+        if ($value[$i] === '\\' || $ord < 0x20 || $ord === 0x7f) {
+            return null;
+        }
+    }
+    return $value;
+}

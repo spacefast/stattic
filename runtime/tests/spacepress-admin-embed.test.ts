@@ -10,6 +10,11 @@ import { runInNewContext } from "node:vm";
 import { z } from "zod";
 
 import {
+  spacepressEmbedHostMessageSchema,
+  type SpacepressEmbedHostMessage,
+} from "@spacefast/common/contracts/spacepress-embed";
+
+import {
   deploy,
   get,
   RUNTIME_INSTANCE_ID,
@@ -55,6 +60,8 @@ const adminBodySchema = z.object({
   sessionUser: z.number().nullable(),
   role: z.string().nullable(),
   head: z.string(),
+  bootContext: z.record(z.string(), z.unknown()).optional(),
+  bodyClass: z.string().optional(),
 });
 
 /** A compiled SpacePress version whose admin answers with who it ran as. */
@@ -196,6 +203,9 @@ echo json_encode(['admin' => ($_GET['page'] ?? null), 'head' => (string) ob_get_
 `,
   );
   // SpacePress Admin's page: what WordPress would send, and who it ran as.
+  // `?native=1` simulates a SpacePress 1.0 bundle whose `sp_admin_boot_context`
+  // declares `embed`, `theme`, and `return_path`; omitting it simulates an
+  // older pre-1.0 bundle that needs the `spacefast:admin` fallback reporter.
   writeFileSync(
     path.join(docRoot, "wp-includes", "template-loader.php"),
     `<?php
@@ -203,6 +213,16 @@ declare(strict_types=1);
 // Core frames every admin screen SAMEORIGIN; CSP frame-ancestors must win.
 header('X-Frame-Options: SAMEORIGIN');
 header('Content-Type: application/json; charset=utf-8', true);
+$bootContext = ($_GET['native'] ?? null) === '1'
+    ? apply_filters('sp_admin_boot_context', [
+        'embed' => ($_GET['embed'] ?? null) === '1',
+        'theme' => is_string($_GET['theme'] ?? null) ? $_GET['theme'] : null,
+        'return_path' => '/posts/hello',
+    ])
+    : apply_filters('sp_admin_boot_context', [
+        'mount_url' => '/wp-admin/new/',
+    ]);
+$bodyClass = apply_filters('sp_admin_body_class', 'spacepress-admin');
 ob_start();
 do_action('admin_head');
 $head = (string) ob_get_clean();
@@ -213,6 +233,8 @@ echo json_encode([
     'sessionUser' => $GLOBALS['SPACEFAST_CONTENT_ADMIN_USER_ID'] ?? null,
     'role' => $GLOBALS['SPACEFAST_CONTENT_WORDPRESS_ROLE'] ?? null,
     'head' => $head,
+    'bootContext' => $bootContext,
+    'bodyClass' => $bodyClass,
 ], JSON_UNESCAPED_SLASHES);
 `,
   );
@@ -453,4 +475,99 @@ test("a launch that did not ask for the embedded admin never gets the dashboard'
     `frame-ancestors 'self' ${DASHBOARD}`,
   );
   expect(classicBodySchema.parse(await classic.json()).head).toBe("");
+});
+
+test("native SpacePress 1.0 bundles enable spacepress:* boot context and enforce parent origin on spacepress:theme", async () => {
+  const cookie = await signIn("/wp-admin/new/collections/posts?embed=1&theme=dark", true);
+  // Even after navigating to a route that drops `embed=1`, the signed embedded
+  // session keeps `embed: true`, syncs `theme`, clears `return_path`, and
+  // emits the capture-phase parent-origin guard instead of the legacy bridge.
+  const page = await get(rt, HOST, "/wp-admin/new/settings?native=1&theme=dark", {
+    headers: { cookie },
+  });
+  expect(page.status, await page.clone().text()).toBe(200);
+  expect(page.headers.get("content-security-policy")).toBe(`frame-ancestors 'self' ${DASHBOARD}`);
+  expect(page.headers.get("x-frame-options")).toBeNull();
+  const body = adminBodySchema.parse(await page.json());
+  expect(body.bootContext).toEqual({
+    embed: true,
+    theme: "dark",
+    return_path: null,
+  });
+  expect(body.bodyClass?.split(" ")).toContain("is-embedded");
+  expect(body.bodyClass?.split(" ")).toContain("spacefast-admin-embed");
+  expect(body.head).not.toContain('id="spacefast-admin-embed"');
+
+  // Execute the emitted parent-origin guard before a SpacePress-style theme
+  // listener (which checks only `event.source === window.parent`) and verify
+  // that only the signed dashboard origin can switch themes.
+  const guardScript = /<script id="spacefast-admin-embed-guard">([\s\S]+?)<\/script>/.exec(
+    body.head,
+  )?.[1];
+  expect(guardScript).toBeTruthy();
+
+  type StubWindow = { id: string };
+  type MsgEvent = {
+    source: StubWindow | null;
+    origin: string;
+    data: SpacepressEmbedHostMessage;
+    stopImmediatePropagation: () => void;
+  };
+  const captureListeners: Array<(event: MsgEvent) => void> = [];
+  const bubbleListeners: Array<(event: MsgEvent) => void> = [];
+  const parentWindow: StubWindow = { id: "parent" };
+  const otherWindow: StubWindow = { id: "other" };
+  const fakeWindow = {
+    parent: parentWindow,
+    addEventListener(type: string, fn: (event: MsgEvent) => void, capture = false) {
+      if (type !== "message") return;
+      (capture ? captureListeners : bubbleListeners).push(fn);
+    },
+  };
+  runInNewContext(guardScript ?? "", { window: fakeWindow });
+
+  const appliedThemes: string[] = [];
+  fakeWindow.addEventListener(
+    "message",
+    (event) => {
+      if (event.source !== fakeWindow.parent) return;
+      const parsed = spacepressEmbedHostMessageSchema.safeParse(event.data);
+      if (parsed.success) {
+        appliedThemes.push(parsed.data.theme);
+      }
+    },
+    false,
+  );
+
+  const dispatch = (
+    origin: string,
+    source: StubWindow | null,
+    data: SpacepressEmbedHostMessage,
+  ) => {
+    let stopped = false;
+    const event: MsgEvent = {
+      origin,
+      source,
+      data,
+      stopImmediatePropagation() {
+        stopped = true;
+      },
+    };
+    for (const listener of captureListeners) {
+      listener(event);
+      if (stopped) return;
+    }
+    for (const listener of bubbleListeners) {
+      listener(event);
+      if (stopped) return;
+    }
+  };
+
+  dispatch("https://evil.test", parentWindow, { type: "spacepress:theme", theme: "light" });
+  dispatch(DASHBOARD, otherWindow, { type: "spacepress:theme", theme: "light" });
+  expect(appliedThemes).toEqual([]);
+
+  dispatch(DASHBOARD, parentWindow, { type: "spacepress:theme", theme: "light" });
+  dispatch(DASHBOARD, parentWindow, { type: "spacepress:theme", theme: "dark" });
+  expect(appliedThemes).toEqual(["light", "dark"]);
 });

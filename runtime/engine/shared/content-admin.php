@@ -532,6 +532,69 @@ function _stattic_content_admin_is_spacepress_admin(string $pathname): bool
 }
 
 /**
+ * Extract a safe same-origin return path from `redirect_to` on `/wp-login.php`.
+ * Accepts a root-relative path or an absolute HTTP(S) URL whose host and port
+ * match `$host` (which may carry `:port`); anything else falls back to `'/'`.
+ */
+function _stattic_content_admin_wp_login_return_path(string $host, mixed $raw = null): string
+{
+    $candidate = is_string($raw) ? trim($raw) : '';
+    if ($candidate === '') {
+        return '/';
+    }
+    require_once __DIR__ . '/request-origin.php';
+    $safe = _stattic_safe_return_path($candidate);
+    if ($safe !== null) {
+        return $safe;
+    }
+    $parts = parse_url($candidate);
+    if (
+        !is_array($parts)
+        || isset($parts['user'])
+        || isset($parts['pass'])
+        || !in_array(strtolower((string) ($parts['scheme'] ?? '')), ['http', 'https'], true)
+    ) {
+        return '/';
+    }
+    $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+    $trimmedHost = trim($host, " \t\n\f\r");
+    if ($trimmedHost === '') {
+        return '/';
+    }
+    $expectedPort = null;
+    $expectedHostPart = $trimmedHost;
+    if (
+        preg_match('/\A(.*):(\d+)\z/s', $trimmedHost, $hostMatch) === 1
+        && (!str_contains($hostMatch[1], ':') || str_ends_with($hostMatch[1], ']'))
+    ) {
+        $expectedHostPart = $hostMatch[1];
+        $expectedPort = (int) $hostMatch[2];
+    }
+    $normalizedHost = function_exists('_stattic_normalize_hostname')
+        ? _stattic_normalize_hostname($expectedHostPart)
+        : strtolower(rtrim($expectedHostPart, '.'));
+    $candidateHostRaw = (string) ($parts['host'] ?? '');
+    $candidateHost = function_exists('_stattic_normalize_hostname')
+        ? _stattic_normalize_hostname($candidateHostRaw)
+        : strtolower(rtrim($candidateHostRaw, '.'));
+    if ($candidateHost === '' || $normalizedHost === '' || !hash_equals($normalizedHost, $candidateHost)) {
+        return '/';
+    }
+    $defaultPort = $scheme === 'https' ? 443 : 80;
+    $candidatePort = isset($parts['port']) ? (int) $parts['port'] : $defaultPort;
+    $effectiveExpectedPort = $expectedPort ?? $defaultPort;
+    if ($candidatePort !== $effectiveExpectedPort) {
+        return '/';
+    }
+    $path = (string) ($parts['path'] ?? '/');
+    if ($path === '' || $path[0] !== '/') {
+        $path = '/' . $path;
+    }
+    $target = $path . (isset($parts['query']) && $parts['query'] !== '' ? '?' . $parts['query'] : '');
+    return _stattic_safe_return_path($target) ?? '/';
+}
+
+/**
  * Whether an editor session renders the embedded admin (shared/admin-embed.php):
  * its signed launch says so. The control plane signs that only for the
  * dashboard's own launch. It is never read from the landing's or a request's
@@ -671,6 +734,27 @@ function _stattic_content_admin_verify_session(
 }
 
 /**
+ * Normalize a request path the same way nginx resolves PHP scripts (percent-decode,
+ * merge slashes, resolve `.` and `..` segments) so encoded spellings like
+ * `/%77p-login.php` match the same lane as `/wp-login.php`.
+ */
+function _stattic_content_admin_normalized_path(string $path): string
+{
+    $segments = [];
+    foreach (explode('/', rawurldecode($path)) as $segment) {
+        if ($segment === '' || $segment === '.') {
+            continue;
+        }
+        if ($segment === '..') {
+            array_pop($segments);
+            continue;
+        }
+        $segments[] = $segment;
+    }
+    return '/' . implode('/', $segments);
+}
+
+/**
  * THE editor-lane request predicate. `/wp-json` is in it because WordPress's
  * own admin screens call the REST API for everything they save, and
  * `/?rest_route=` because that is where the REST API answers when pretty
@@ -687,7 +771,7 @@ function _stattic_content_admin_request_path(string $path, array $query = []): b
     $isSpacepressAdmin = _stattic_content_admin_is_spacepress_admin($path);
     return $path === '/zero-admin'
         || str_starts_with($path, '/zero-admin/')
-        || $path === '/wp-login.php'
+        || _stattic_content_admin_normalized_path($path) === '/wp-login.php'
         || (!$isSpacepressAdmin && ($path === '/wp-admin' || str_starts_with($path, '/wp-admin/')))
         || _stattic_content_rest_request_path($path, $query);
 }

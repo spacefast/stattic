@@ -1,7 +1,7 @@
 {
-  "revision": "01e9dbd3e69e74caefa8e551e86f62c8d0b58ebf",
-  "sourceHash": "dd3a4e4ec5fb69eae84f03e2c0840d972217a80626b893d7a5a176afcba4727e",
-  "manifestSha256": "57c2bf78019c44587240083faf835722f4189bda15779813c90614c11a3e7a6d",
+  "revision": "cf9f17855e21029cea355aba832a524eed92bc5c",
+  "sourceHash": "7d4817bb6b1e89af31d35ba07ef0743f9dee893ec0778ff27bdd63c9274853a6",
+  "manifestSha256": "02b6fea3c3f109e8f975f5adfe8d661314694e09cfdbd9f20d832523422d137b",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "c50244eb94e780cecacc49f2f964dc529be68bb818ee444d4e3dfb62aa9fa5a3"
+      "sha256": "4f7eecf18c8ef40183c7be8b6fa233d6ad5e59c17764565e14d517d074865c11"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "07c6faa31c6a15d1d7dfcc1fb6fe512437b5cdf9dbe62e398cbfd0384d820df9"
+      "sha256": "524f49f0bd0de783e563c9e33aa21839fa0e52ff97cfe3ddfb43b0e2f7ea0f77"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30289,7 +30289,7 @@
     },
     {
       "path": "runtime/engine/loader/request.php",
-      "sha256": "bc36d6adff84ac7ebaa923e385a40c23048389ef93e773760433e362201bb4e0"
+      "sha256": "a8456ac8d869b82d0a92dd775e9693672ec75c2528b913f10c3938d8206a29ff"
     },
     {
       "path": "runtime/engine/loader/wordpress.php",
@@ -30305,7 +30305,7 @@
     },
     {
       "path": "runtime/engine/runtime/access-rules.php",
-      "sha256": "904ba5eb72f728dadf669a197023c50df836f05d7a006eba1284978c52bd46fb"
+      "sha256": "3653acb6feed60754c2a794343a13ed529f0a4755b751aeea2e2caee80ff085a"
     },
     {
       "path": "runtime/engine/runtime/cli-invoke.php",
@@ -30413,7 +30413,7 @@
     },
     {
       "path": "runtime/engine/shared/admin-embed.php",
-      "sha256": "b74e5676f382a64f0ec1995ccd03510a1bcdb2789bc156f7ec49f06828ed84f9"
+      "sha256": "361db7bb2c272e47dfccc1278c0e9cd2c716ad790213df03eb631f7d43eb06bd"
     },
     {
       "path": "runtime/engine/shared/admission.php",
@@ -30457,7 +30457,7 @@
     },
     {
       "path": "runtime/engine/shared/content-admin.php",
-      "sha256": "98bd02e0085a4749e2cfce0ca61adcea9a83e4fc7f962682a49405f1fd8d89f9"
+      "sha256": "aee23d7cea15c4c4f686621b612c692359ee861f08bfd0bb51c35eece33c6ec8"
     },
     {
       "path": "runtime/engine/shared/content-principal.php",
@@ -30573,7 +30573,7 @@
     },
     {
       "path": "runtime/engine/shared/request-origin.php",
-      "sha256": "07ac61f2217b2784d6be4c665aec07f5513bcb70c47661e1f8ff52acf0a5b2d8"
+      "sha256": "02cd4a11f5e957a10a4224fc819e0c0909a62d9b08d70bce998acdfbd6c431c6"
     },
     {
       "path": "runtime/engine/shared/response.php",
@@ -30633,7 +30633,7 @@
     },
     {
       "path": "runtime/engine/shared/spacepress.php",
-      "sha256": "cc533e87679b5a4d22ab7f4ee58138539fd374b85ed09f4ac16dbee8288f22e2"
+      "sha256": "4a543dc022c42ef46771d7ca15e786982739aa193a9a19d4022dfdd30a9d6c91"
     },
     {
       "path": "runtime/engine/shared/storage-policy.generated.php",
@@ -30717,7 +30717,7 @@
     },
     {
       "path": "runtime/engine/wordpress/typedpress.php",
-      "sha256": "a278ab42a1d0b8b989bbb072bab78a95ee8a77f8507481d7f83bdf701664c40a"
+      "sha256": "5349f638295fdbedbe0cd1093a36c2f487b976ac940793ad18d2a3857b65225d"
     },
     {
       "path": "runtime/identity/NOTICE.md",
@@ -31293,7 +31293,7 @@
     },
     {
       "path": "runtime/tests/spacepress-admin-embed.test.ts",
-      "sha256": "2404befa56dbdaa80f78d106f2e94abb99a1ae4fb8a5b2048147238a0cda2712"
+      "sha256": "60069030ccb6be8188a54c9e5fe875a0c9024746ee481697a1eeee964f9757eb"
     },
     {
       "path": "runtime/tests/spacepress-bar.test.ts",
@@ -31314,6 +31314,10 @@
     {
       "path": "runtime/tests/spacepress-runtime.test.ts",
       "sha256": "06c896fbf255ee31138834a0b6a1def61d47872ec73cc9f8be081d77ac8ea425"
+    },
+    {
+      "path": "runtime/tests/spacepress-wp-login.test.ts",
+      "sha256": "5e02f4374556b06938f9a0c1c2fe0f9c0d834afa4a0145c5e54799a6ca872ab1"
     },
     {
       "path": "runtime/tests/spacepress-wp-mail.test.ts",
@@ -31345,11 +31349,11 @@
     },
     {
       "path": "runtime/tests/typedpress-space-role.test.ts",
-      "sha256": "ad2352fda150b2493fa476bf14a009d2809d4a279c9111747486f0ff68eb6729"
+      "sha256": "dba5b37c328cfe3f4ea3aca509286b1b226fb7ebd60d3121bae3eb127130f513"
     },
     {
       "path": "runtime/tests/unit.php",
-      "sha256": "3af53138ea83690d3ef0c88705f6ef372e285d203bc05960632c57c1dabeb664"
+      "sha256": "158aa1a27cb358d8b50e0e3ad15767158f5981915a9e8e15f052cdcb4234dcfa"
     },
     {
       "path": "runtime/tests/uploads.test.ts",

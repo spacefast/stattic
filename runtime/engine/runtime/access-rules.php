@@ -3398,20 +3398,6 @@ function _stattic_render_json_unauthenticated(string $code): never
     ]));
 }
 
-function _stattic_safe_return_path(string $value): ?string
-{
-    if ($value === '' || $value[0] !== '/' || str_starts_with($value, '//')) {
-        return null;
-    }
-    for ($i = 0, $length = strlen($value); $i < $length; $i += 1) {
-        $ord = ord($value[$i]);
-        if ($value[$i] === '\\' || $ord < 0x20 || $ord === 0x7f) {
-            return null;
-        }
-    }
-    return $value;
-}
-
 function _stattic_visitor_issuers(array $serving): array
 {
     $issuers = [];

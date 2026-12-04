@@ -142,6 +142,7 @@ function _stattic_admin_embed_begin(string $frameOrigin): void
         return;
     }
     $GLOBALS['SPACEFAST_ADMIN_EMBED_ORIGIN'] = $origin;
+    $GLOBALS['SPACEFAST_ADMIN_EMBED_NATIVE'] = false;
     // The dashboard frames the embedded admin, and SpacePress Admin frames its
     // own pages (a classic wp-admin screen, the site preview) inside it, so
     // every ancestor is the dashboard or this Space's own admin. No one else.
@@ -166,14 +167,46 @@ function _stattic_admin_embed_install_hooks(): void
     add_filter('admin_body_class', '_stattic_admin_embed_body_class', PHP_INT_MAX);
     // A SpacePress Admin that sends its own framing policy names the same one origin.
     add_filter('sp_admin_frame_ancestors', '_stattic_admin_embed_frame_ancestors', PHP_INT_MAX);
-    add_action('admin_head', '_stattic_admin_embed_print_head', PHP_INT_MAX);
+    // Priority 0 so the capture-phase `spacepress:theme` origin guard registers
+    // before any admin boot module or head script can listen for messages.
+    add_action('admin_head', '_stattic_admin_embed_print_head', 0);
 }
 
-/** The signed dashboard frame has its own origin-bound reporter. Disable the
- * bundled wildcard parent messages and parent-window-only theme listener. */
+/** Valid `light`/`dark` host theme from the boot context or current request query, or null. */
+function _stattic_admin_embed_theme(mixed $candidate = null): ?string
+{
+    if (is_string($candidate) && in_array($candidate, ['light', 'dark'], true)) {
+        return $candidate;
+    }
+    $raw = $_GET['theme'] ?? null;
+    if (!is_string($raw) && is_string($_GET['p'] ?? null)) {
+        $query = parse_url($_GET['p'], PHP_URL_QUERY);
+        if (is_string($query) && $query !== '') {
+            parse_str($query, $routeQuery);
+            $raw = $routeQuery['theme'] ?? null;
+        }
+    }
+    return is_string($raw) && in_array($raw, ['light', 'dark'], true) ? $raw : null;
+}
+
+/**
+ * Enable SpacePress 1.0's native `spacepress:*` embed protocol (`embed` and
+ * `theme` in `sp_admin_boot_context`) when the mounted bundle supports it, and
+ * fall back to the origin-bound `spacefast:admin` reporter for older bundles.
+ */
 function _stattic_admin_embed_boot_context(array $context): array
 {
-    $context['embed'] = false;
+    $native = array_key_exists('embed', $context) && array_key_exists('theme', $context);
+    $GLOBALS['SPACEFAST_ADMIN_EMBED_NATIVE'] = $native;
+    if ($native) {
+        $context['embed'] = true;
+        $context['theme'] = _stattic_admin_embed_theme($context['theme'] ?? null);
+        $context['return_path'] = null;
+        return $context;
+    }
+    if (array_key_exists('embed', $context)) {
+        $context['embed'] = false;
+    }
     return $context;
 }
 
@@ -187,26 +220,61 @@ function _stattic_admin_embed_frame_ancestors(): array
 function _stattic_admin_embed_body_class(mixed $classes): string
 {
     $classes = is_string($classes) ? trim($classes) : '';
-    return ($classes === '' ? '' : $classes . ' ') . SPACEFAST_ADMIN_EMBED_BODY_CLASS;
+    $list = $classes === '' ? [] : preg_split('/\s+/', $classes);
+    if (!is_array($list)) {
+        $list = [];
+    }
+    if (($GLOBALS['SPACEFAST_ADMIN_EMBED_NATIVE'] ?? false) === true && !in_array('is-embedded', $list, true)) {
+        $list[] = 'is-embedded';
+    }
+    if (!in_array(SPACEFAST_ADMIN_EMBED_BODY_CLASS, $list, true)) {
+        $list[] = SPACEFAST_ADMIN_EMBED_BODY_CLASS;
+    }
+    return implode(' ', $list);
 }
 
-/** `admin_head`: the chrome-free style and the parent reporter. */
+/** `admin_head`: chrome-free style plus either the native origin guard or the legacy fallback reporter. */
 function _stattic_admin_embed_print_head(): void
 {
     $origin = $GLOBALS['SPACEFAST_ADMIN_EMBED_ORIGIN'] ?? null;
     if (!is_string($origin)) {
         return;
     }
-    echo _stattic_admin_embed_head_markup($origin);
+    echo _stattic_admin_embed_head_markup(
+        $origin,
+        ($GLOBALS['SPACEFAST_ADMIN_EMBED_NATIVE'] ?? false) === true
+    );
 }
 
 /**
- * The style that hides wp-admin's and SpacePress Admin's own chrome, and the
- * script that reports `{ type, route, title, dirty }` to the dashboard: on
- * load, on every in-app navigation, when the title changes, and when unsaved
- * state changes. It posts only to `$origin`, never to `*`.
+ * Capture-phase parent-origin guard for SpacePress 1.0's native
+ * `spacepress:theme` listener. Stops any `spacepress:theme` message that did
+ * not come from the framing parent window at the signed dashboard origin before
+ * the bundled boot module can observe it.
  */
-function _stattic_admin_embed_head_markup(string $origin): string
+function _stattic_admin_embed_guard_script(string $origin): string
+{
+    $encoded = json_encode(
+        $origin,
+        JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
+    );
+    return '<script id="spacefast-admin-embed-guard">((origin)=>{'
+        . 'window.addEventListener("message",(event)=>{'
+        . 'if(event.data?.type!=="spacepress:theme")return;'
+        . 'if(window.parent===window||event.source!==window.parent||event.origin!==origin){'
+        . 'event.stopImmediatePropagation();'
+        . '}'
+        . '},true);'
+        . '})(' . $encoded . ');</script>';
+}
+
+/**
+ * The style that hides wp-admin's and Spacefast's own chrome, paired with
+ * either the capture-phase `spacepress:theme` parent-origin guard (when the
+ * mounted SpacePress bundle speaks the native `spacepress:*` protocol) or the
+ * origin-bound `spacefast:admin` fallback reporter for older pre-1.0 bundles.
+ */
+function _stattic_admin_embed_head_markup(string $origin, bool $native = false): string
 {
     $class = SPACEFAST_ADMIN_EMBED_BODY_CLASS;
     $style = <<<CSS
@@ -214,6 +282,10 @@ function _stattic_admin_embed_head_markup(string $origin): string
 .{$class} #wpcontent, .{$class}.folded #wpcontent { margin-left: 0 !important; }
 html.wp-toolbar:has(body.{$class}) { padding-top: 0 !important; }
 CSS;
+    $styleTag = '<style id="spacefast-admin-embed-style">' . $style . '</style>';
+    if ($native) {
+        return $styleTag . _stattic_admin_embed_guard_script($origin);
+    }
     $config = json_encode(
         ['origin' => $origin, 'type' => SPACEFAST_ADMIN_EMBED_MESSAGE, 'bodyClass' => $class],
         JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
@@ -310,6 +382,5 @@ CSS;
   }, { once: true });
 })();
 JS;
-    return '<style id="spacefast-admin-embed-style">' . $style . '</style>'
-        . '<script id="spacefast-admin-embed">' . $script . '</script>';
+    return $styleTag . '<script id="spacefast-admin-embed">' . $script . '</script>';
 }

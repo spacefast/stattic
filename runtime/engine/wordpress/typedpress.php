@@ -92,6 +92,10 @@ function spacefast_tp_install(): void
     add_filter('tp_identity_provider_account', 'spacefast_tp_identity_provider_account', 10, 3);
     add_filter('sp_identity_callback_url', 'spacefast_sp_provider_callback_url', 10, 2);
     add_filter('home_url', 'spacefast_tp_provider_callback_url', 20, 2);
+    // wp-login.php Share identity routing: register only the hooks that apply
+    // to this Space's app-account mode so `has_action('login_form')` stays
+    // false on Spaces without app accounts (keeping `<LoginForm />` cacheable).
+    spacefast_tp_install_login_hooks();
     // The lent role, from the live Space session on this request.
     add_filter('user_has_cap', 'spacefast_space_role_capabilities', 20, 4);
     // A row the platform keeps authenticates only through the platform: it
@@ -117,6 +121,141 @@ function spacefast_tp_install(): void
     add_action('rest_api_init', 'spacefast_sp_register_bar_rest_route');
     // COMPAT(pre-spacepress-return-link): remove once spacepress-source.zip bundles spacefast/spacepress#660.
     add_filter('sp_admin_boot_context', 'spacefast_sp_admin_return_link_compat', 20);
+}
+
+/**
+ * Register the `wp-login.php` Share routing hooks for this Space's app-account
+ * mode. `login_form` is registered only when app accounts are enabled so
+ * SpacePress's `LoginView::form()` (`has_action('login_form')`) stays cacheable
+ * when app accounts are off.
+ */
+function spacefast_tp_install_login_hooks(): void
+{
+    if (!function_exists('add_action') || !function_exists('add_filter')) {
+        return;
+    }
+    if (spacefast_tp_has_app_accounts()) {
+        add_action('login_form', 'spacefast_tp_render_login_form_spacefast_option', 20);
+        add_filter('sp_login_providers', 'spacefast_tp_login_providers');
+        return;
+    }
+    add_filter('login_url', 'spacefast_tp_login_url', 20, 3);
+    add_filter('logout_url', 'spacefast_tp_logout_url', 20, 2);
+    add_action('login_init', 'spacefast_tp_login_init', 1);
+}
+
+/** Whether this Space enables app-owned user accounts (Space Users or SpacePress identity). */
+function spacefast_tp_has_app_accounts(): bool
+{
+    require_once __DIR__ . '/../shared/spacepress.php';
+    $serving = is_array($GLOBALS['SPACEFAST_PAGE_SERVING'] ?? null)
+        ? $GLOBALS['SPACEFAST_PAGE_SERVING']
+        : [];
+    $root = is_string($GLOBALS['SPACEFAST_SPACEPRESS_ROOT'] ?? null)
+        ? $GLOBALS['SPACEFAST_SPACEPRESS_ROOT']
+        : '';
+    $manifest = $root !== '' ? _stattic_spacepress_manifest($root) : null;
+    return _stattic_spacepress_has_app_accounts($serving, $manifest);
+}
+
+/** Build a Share endpoint URL (`/__spacefast/sign-in` or `/__spacefast/access/logout`) with a safe return path. */
+function spacefast_tp_share_auth_url(string $endpointPath, string $redirect = ''): string
+{
+    require_once __DIR__ . '/../shared/content-admin.php';
+    $host = (string) ($_SERVER['HTTP_HOST'] ?? '');
+    $returnPath = _stattic_content_admin_wp_login_return_path($host, $redirect);
+    $origin = function_exists('spacefast_content_request_origin')
+        ? spacefast_content_request_origin()
+        : '';
+    $base = ($origin !== '' ? $origin : '') . $endpointPath;
+    return $returnPath !== '/'
+        ? $base . '?return=' . rawurlencode($returnPath)
+        : $base;
+}
+
+/** Point WordPress login URLs to Share when this Space has no app accounts. */
+function spacefast_tp_login_url(mixed $loginUrl, mixed $redirect = '', mixed $forceReauth = false): mixed
+{
+    if (spacefast_tp_has_app_accounts()) {
+        return $loginUrl;
+    }
+    $endpoint = defined('STATTIC_SHARE_OAUTH_START_PATH')
+        ? STATTIC_SHARE_OAUTH_START_PATH
+        : '/__spacefast/sign-in';
+    return spacefast_tp_share_auth_url($endpoint, is_string($redirect) ? $redirect : '');
+}
+
+/** Point WordPress logout URLs to Share when this Space has no app accounts. */
+function spacefast_tp_logout_url(mixed $logoutUrl, mixed $redirect = ''): mixed
+{
+    if (spacefast_tp_has_app_accounts()) {
+        return $logoutUrl;
+    }
+    $endpoint = defined('STATTIC_ACCESS_LOGOUT_PATH')
+        ? STATTIC_ACCESS_LOGOUT_PATH
+        : '/__spacefast/access/logout';
+    return spacefast_tp_share_auth_url($endpoint, is_string($redirect) ? $redirect : '');
+}
+
+/** Defense-in-depth on `wp-login.php`: refuse direct form POSTs when app accounts are off. */
+function spacefast_tp_login_init(): void
+{
+    if (spacefast_tp_has_app_accounts()) {
+        return;
+    }
+    $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+    if (!in_array($method, ['GET', 'HEAD'], true)) {
+        if (function_exists('_stattic_problem_response')) {
+            _stattic_problem_response(
+                405,
+                'wp_login_disabled',
+                'Direct WordPress login is disabled on this Space. Sign in with Spacefast.',
+                [],
+                [
+                    'Allow' => 'GET, HEAD',
+                    'Cache-Control' => 'private, no-store',
+                ]
+            );
+        }
+        if (function_exists('wp_die')) {
+            header('Allow: GET, HEAD', true);
+            wp_die('Direct WordPress login is disabled on this Space. Sign in with Spacefast.', 'Method Not Allowed', ['response' => 405]);
+        }
+    }
+}
+
+/** Register "Continue with Spacefast" on `wp-login.php` when app accounts are enabled. */
+function spacefast_tp_render_login_form_spacefast_option(): void
+{
+    if (!spacefast_tp_has_app_accounts()) {
+        return;
+    }
+    $redirect = is_string($_REQUEST['redirect_to'] ?? null) ? (string) $_REQUEST['redirect_to'] : '';
+    $endpoint = defined('STATTIC_SHARE_OAUTH_START_PATH')
+        ? STATTIC_SHARE_OAUTH_START_PATH
+        : '/__spacefast/sign-in';
+    $href = spacefast_tp_share_auth_url($endpoint, $redirect);
+    $escaped = htmlspecialchars($href, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    echo '<p class="spacefast-login-option" style="margin:12px 0;">'
+        . '<a class="button button-secondary spacefast-continue-button" style="display:block;text-align:center;" href="' . $escaped . '">'
+        . 'Continue with Spacefast</a></p>';
+}
+
+/** Expose the Spacefast Share sign-in option to SpacePress login surfaces when app accounts are enabled. */
+function spacefast_tp_login_providers(mixed $providers): mixed
+{
+    if (!is_array($providers) || !spacefast_tp_has_app_accounts()) {
+        return $providers;
+    }
+    $endpoint = defined('STATTIC_SHARE_OAUTH_START_PATH')
+        ? STATTIC_SHARE_OAUTH_START_PATH
+        : '/__spacefast/sign-in';
+    $providers[SPACEFAST_TP_PROVIDER] = [
+        'id' => SPACEFAST_TP_PROVIDER,
+        'label' => 'Continue with Spacefast',
+        'url' => $endpoint,
+    ];
+    return $providers;
 }
 
 /**
@@ -848,7 +987,12 @@ function spacefast_sp_sanitize_return_path(mixed $raw): ?string
 
 function spacefast_sp_admin_return_link_compat(mixed $context): mixed
 {
-    if (!is_array($context) || array_key_exists('return_path', $context) || !empty($context['embed'])) {
+    if (
+        !is_array($context)
+        || array_key_exists('return_path', $context)
+        || !empty($context['embed'])
+        || is_string($GLOBALS['SPACEFAST_ADMIN_EMBED_ORIGIN'] ?? null)
+    ) {
         return $context;
     }
     $query = $_GET;

@@ -408,6 +408,13 @@ return static function (array $loader): void {
             $restCookieAllowed = !$isRestRequest || ($hasRestCookieBoundary
                 ? _stattic_wordpress_rest_cookie_allowed($host) : $restOriginAllowed && !$platformCredentialPresented);
             $session = $restCookieAllowed ? _stattic_content_admin_verify_session($privateRoot, $token, $host) : null;
+            if (
+                $session !== null
+                && $accessTarget['kind'] === 'present'
+                && $session['space_id'] !== $accessTarget['space_id']
+            ) {
+                $session = null;
+            }
             // An embedded session's cookie is `SameSite=None` so the dashboard's
             // frame can carry it; an unsafe method on it must come from this
             // Space's own pages, as the serve.php lane requires
@@ -544,6 +551,8 @@ return static function (array $loader): void {
                     $accessTarget['version_id']
                 );
             }
+            $selectedSpacepress = false;
+            $spacepressManifest = null;
             if ($accessTarget['kind'] === 'present') {
                 require_once $releaseRoot . '/engine/shared/context.php';
                 $targetVersionRoot = function_exists('_stattic_version_root')
@@ -554,12 +563,12 @@ return static function (array $loader): void {
                     : 'none';
                 $hasSpacepress = is_file($targetVersionRoot . '/.spacepress-compiled/manifest.json');
                 $hasZeroCompiled = is_file($targetVersionRoot . '/.zero-compiled/manifest.json');
-                $selectedSpacepress = false;
                 if ($hasSpacepress || $hasZeroCompiled) {
                     $spacepressHost = $releaseRoot . '/engine/shared/spacepress.php';
                     if (is_file($spacepressHost)) {
                         require_once $spacepressHost;
-                        if (_stattic_spacepress_version_manifest($targetVersionRoot) !== null) {
+                        $spacepressManifest = _stattic_spacepress_version_manifest($targetVersionRoot);
+                        if ($spacepressManifest !== null) {
                             require_once $releaseRoot . '/engine/shared/spacepress-preview.php';
                             $isSpacepressPreview = _stattic_spacepress_is_preview(
                                 $privateRoot,
@@ -592,6 +601,45 @@ return static function (array $loader): void {
                             $GLOBALS['SPACEFAST_PAGE_SERVING'] ??= $accessTarget['serving'];
                         }
                     }
+                }
+            }
+            // Three-case wp-login.php Share identity routing:
+            // 1. Private Space: Share already answered above via `_stattic_access_enforce_v4`.
+            // 2. Public Space without app accounts: redirect GET/HEAD to `/__spacefast/sign-in`
+            //    (or `/__spacefast/access/logout` on logout) and refuse direct form POSTs (405).
+            // 3. Public Space with app accounts: keep native password/2FA `wp-login.php` intact
+            //    (`typedpress.php` registers the "Continue with Spacefast" option).
+            if (
+                $scriptPath === '/wp-login.php'
+                && $session === null
+                && $accessTarget['kind'] === 'present'
+            ) {
+                require_once $releaseRoot . '/engine/shared/spacepress.php';
+                if (!_stattic_spacepress_has_app_accounts($accessTarget['serving'], $spacepressManifest)) {
+                    $loginMethod = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+                    if (!in_array($loginMethod, ['GET', 'HEAD'], true)) {
+                        _stattic_problem_response(
+                            405,
+                            'wp_login_disabled',
+                            'Direct WordPress login is disabled on this Space. Sign in with Spacefast.',
+                            [],
+                            [
+                                'Allow' => 'GET, HEAD',
+                                'Cache-Control' => 'private, no-store',
+                            ]
+                        );
+                    }
+                    $returnHost = is_string($_SERVER['HTTP_HOST'] ?? null) && $_SERVER['HTTP_HOST'] !== ''
+                        ? $_SERVER['HTTP_HOST']
+                        : $host;
+                    $returnPath = _stattic_content_admin_wp_login_return_path($returnHost, $_GET['redirect_to'] ?? null);
+                    $action = is_string($_GET['action'] ?? null) ? strtolower($_GET['action']) : '';
+                    $location = ($action === 'logout' ? STATTIC_ACCESS_LOGOUT_PATH : STATTIC_SHARE_OAUTH_START_PATH)
+                        . '?return=' . rawurlencode($returnPath);
+                    header('Cache-Control: private, no-store', true);
+                    header('Referrer-Policy: no-referrer', true);
+                    header('Location: ' . $location, true, 302);
+                    exit;
                 }
             }
             // Both REST doors end here. /wp-admin needs none of it: those are

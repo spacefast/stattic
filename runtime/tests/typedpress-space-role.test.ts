@@ -415,11 +415,13 @@ add_action('rest_api_init', static function () {
           page.headers.get("content-security-policy"),
           "frame-ancestors 'self' https://my.spacefast.test",
         );
+        assert.match(html, /<script id="spacefast-admin-embed-guard">/);
+        assert.doesNotMatch(html, /<script id="spacefast-admin-embed">/);
         const authority = /<meta name="test-app-authority" content="([^"]+)">/.exec(html)?.[1];
         assert.ok(authority, `the real admin must run admin_head: ${html.slice(0, 500)}`);
         assert.deepEqual(JSON.parse(authority.replaceAll("&quot;", '"')), {
           role: role === "manager" ? "admin" : "editor",
-          bundleEmbed: false,
+          bundleEmbed: true,
           options: role === "manager",
           install: false,
           export: false,

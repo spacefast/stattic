@@ -6926,6 +6926,139 @@ check(
 );
 _stattic_job_runner_unit_rm_recursive($spBundleBase);
 
+// --- SpacePress wp-login Share routing & native admin-embed protocol unit checks ---
+require_once __DIR__ . '/../engine/shared/admin-embed.php';
+require_once __DIR__ . '/../engine/wordpress/typedpress.php';
+
+check(
+    _stattic_content_admin_wp_login_return_path('demo.space.fast', '/dashboard?tab=1') === '/dashboard?tab=1',
+    'wp-login return path keeps root-relative paths with query'
+);
+check(
+    _stattic_content_admin_wp_login_return_path('demo.space.fast', 'https://demo.space.fast/posts?p=2') === '/posts?p=2',
+    'wp-login return path normalizes same-host absolute URLs'
+);
+check(
+    _stattic_content_admin_wp_login_return_path('demo.space.fast', 'https://evil.test/phish') === '/',
+    'wp-login return path rejects cross-host absolute URLs'
+);
+check(
+    _stattic_content_admin_wp_login_return_path('demo.space.fast', '//evil.test/phish') === '/',
+    'wp-login return path rejects protocol-relative URLs'
+);
+check(
+    _stattic_content_admin_wp_login_return_path('demo.space.fast', 'https://user@demo.space.fast/admin') === '/',
+    'wp-login return path rejects URLs with userinfo'
+);
+check(
+    _stattic_content_admin_wp_login_return_path('127.0.0.1:8080', 'http://127.0.0.1:8080/dashboard?tab=1') === '/dashboard?tab=1',
+    'wp-login return path preserves matching host:port authorities'
+);
+check(
+    _stattic_content_admin_wp_login_return_path('demo.space.fast', 'https://demo.space.fast:443/posts') === '/posts'
+        && _stattic_content_admin_wp_login_return_path('demo.space.fast:443', 'https://demo.space.fast/posts') === '/posts',
+    'wp-login return path accepts explicit default scheme ports matching host authority'
+);
+check(
+    _stattic_content_admin_wp_login_return_path('demo.space.fast', 'https://demo.space.fast:8443/dashboard') === '/'
+        && _stattic_content_admin_wp_login_return_path('127.0.0.1:8080', 'http://127.0.0.1/dashboard') === '/'
+        && _stattic_content_admin_wp_login_return_path('127.0.0.1:8080', 'http://127.0.0.1:9999/dashboard') === '/'
+        && _stattic_content_admin_wp_login_return_path('demo.space.fast:443', 'http://demo.space.fast/dashboard') === '/',
+    'wp-login return path rejects mismatched ports'
+);
+$loginHookProbe = <<<'PHP'
+$hooks = [];
+function add_filter(string $tag, callable|string $fn, int $priority = 10, int $args = 1): bool {
+    $GLOBALS['hooks'][$tag][] = [$priority, $fn];
+    return true;
+}
+function add_action(string $tag, callable|string $fn, int $priority = 10, int $args = 1): bool {
+    return add_filter($tag, $fn, $priority, $args);
+}
+function has_action(string $tag, callable|string|false $fn = false): bool|int {
+    foreach ($GLOBALS['hooks'][$tag] ?? [] as [$priority, $cb]) {
+        if ($fn === false || $cb === $fn) return $priority;
+    }
+    return false;
+}
+require_once $argv[1];
+$GLOBALS['SPACEFAST_PAGE_SERVING'] = ['users' => ['enabled' => false]];
+spacefast_tp_install_login_hooks();
+$withoutAccounts = has_action('login_form', 'spacefast_tp_render_login_form_spacefast_option');
+$GLOBALS['hooks'] = [];
+$GLOBALS['SPACEFAST_PAGE_SERVING'] = ['users' => ['enabled' => true]];
+spacefast_tp_install_login_hooks();
+$withAccounts = has_action('login_form', 'spacefast_tp_render_login_form_spacefast_option');
+echo json_encode(['without' => $withoutAccounts, 'with' => $withAccounts]);
+PHP;
+$loginHookCmd = escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($loginHookProbe) . ' ' . escapeshellarg(__DIR__ . '/../engine/wordpress/typedpress.php');
+$loginHookOut = json_decode((string) shell_exec($loginHookCmd), true);
+check(
+    is_array($loginHookOut) && ($loginHookOut['without'] ?? null) === false && ($loginHookOut['with'] ?? null) === 20,
+    'login_form hook is absent without app accounts (keeping LoginForm cacheable) and registered with app accounts'
+);
+check(
+    _stattic_spacepress_has_app_accounts(['users' => ['enabled' => false]], ['summary' => ['identity' => false]]) === false,
+    'has_app_accounts is false when neither Space Users nor SpacePress identity is enabled'
+);
+check(
+    _stattic_spacepress_has_app_accounts(['users' => ['enabled' => true]], null) === true,
+    'has_app_accounts is true when Space Users is enabled'
+);
+check(
+    _stattic_spacepress_has_app_accounts([], ['summary' => ['identity' => true]]) === true,
+    'has_app_accounts is true when SpacePress manifest summary.identity is true'
+);
+check(
+    _stattic_spacepress_has_app_accounts([], ['identity' => true]) === true,
+    'has_app_accounts is true when legacy top-level manifest.identity is true'
+);
+
+$savedEmbedOrigin = $GLOBALS['SPACEFAST_ADMIN_EMBED_ORIGIN'] ?? null;
+$savedEmbedNative = $GLOBALS['SPACEFAST_ADMIN_EMBED_NATIVE'] ?? null;
+$savedGetTheme = $_GET['theme'] ?? null;
+$GLOBALS['SPACEFAST_ADMIN_EMBED_ORIGIN'] = 'https://my.spacefast.test';
+$GLOBALS['SPACEFAST_ADMIN_EMBED_NATIVE'] = false;
+$_GET['theme'] = 'dark';
+$nativeBoot = _stattic_admin_embed_boot_context([
+    'embed' => false,
+    'theme' => null,
+    'return_path' => '/posts/hello',
+]);
+check(
+    $nativeBoot['embed'] === true
+        && $nativeBoot['theme'] === 'dark'
+        && $nativeBoot['return_path'] === null
+        && ($GLOBALS['SPACEFAST_ADMIN_EMBED_NATIVE'] ?? false) === true,
+    'admin-embed enables native spacepress:* boot context, syncs theme, and clears return_path'
+);
+$nativeHead = _stattic_admin_embed_head_markup('https://my.spacefast.test', true);
+check(
+    str_contains($nativeHead, 'id="spacefast-admin-embed-guard"')
+        && str_contains($nativeHead, 'spacepress:theme')
+        && !str_contains($nativeHead, 'id="spacefast-admin-embed"'),
+    'native admin-embed head prints origin guard without legacy reporter script'
+);
+$legacyBoot = _stattic_admin_embed_boot_context(['mount_url' => '/wp-admin/new/']);
+check(
+    !array_key_exists('embed', $legacyBoot)
+        && ($GLOBALS['SPACEFAST_ADMIN_EMBED_NATIVE'] ?? true) === false,
+    'admin-embed keeps legacy fallback mode for pre-1.0 bundles without embed/theme boot keys'
+);
+$legacyHead = _stattic_admin_embed_head_markup('https://my.spacefast.test', false);
+check(
+    str_contains($legacyHead, 'id="spacefast-admin-embed"')
+        && !str_contains($legacyHead, 'id="spacefast-admin-embed-guard"'),
+    'legacy admin-embed head keeps spacefast:admin fallback reporter'
+);
+check(
+    spacefast_sp_admin_return_link_compat(['mount_url' => '/wp-admin/new/']) === ['mount_url' => '/wp-admin/new/'],
+    'return-link compat is a no-op while SPACEFAST_ADMIN_EMBED_ORIGIN is active'
+);
+if ($savedEmbedOrigin === null) unset($GLOBALS['SPACEFAST_ADMIN_EMBED_ORIGIN']); else $GLOBALS['SPACEFAST_ADMIN_EMBED_ORIGIN'] = $savedEmbedOrigin;
+if ($savedEmbedNative === null) unset($GLOBALS['SPACEFAST_ADMIN_EMBED_NATIVE']); else $GLOBALS['SPACEFAST_ADMIN_EMBED_NATIVE'] = $savedEmbedNative;
+if ($savedGetTheme === null) unset($_GET['theme']); else $_GET['theme'] = $savedGetTheme;
+
 if ($failures !== []) {
     fwrite(STDERR, "unit.php FAILED:\n");
     foreach ($failures as $failure) {

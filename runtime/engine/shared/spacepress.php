@@ -85,6 +85,27 @@ function _stattic_spacepress_version_manifest(string $versionRoot): ?array
 }
 
 /**
+ * Whether this Space has app-owned user accounts (either Space Users enabled on
+ * the Space config or a compiled SpacePress app declaring an auth/identity
+ * collection).
+ */
+function _stattic_spacepress_has_app_accounts(array $serving, ?array $manifest = null): bool
+{
+    if (($serving['users']['enabled'] ?? false) === true) {
+        return true;
+    }
+    if (is_array($manifest)) {
+        if (($manifest['summary']['identity'] ?? false) === true) {
+            return true;
+        }
+        if (($manifest['identity'] ?? false) === true) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * Where a SpacePress build's browser files live on disk: the Space's private
  * storage, never the public document root. Atomic's Nginx serves anything
  * under `wp-content/` itself, before `serve.php` runs, so a copy there would

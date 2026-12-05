@@ -24,6 +24,7 @@ use crate::{
     storage::{blob_path, blob_root},
     zero_v2::{self, Compiled},
 };
+use flate2::read::GzDecoder;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, CallExpression, Expression, ImportDeclarationSpecifier, ImportOrExportKind, Statement,
@@ -35,7 +36,13 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    io::Read,
+    path::{Component, Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::{Duration, SystemTime},
 };
 
 pub(crate) const SPACEPRESS_CONFIG_FILE: &str = "spacepress.config.ts";
@@ -102,6 +109,455 @@ pub(crate) fn is_declared(stage: &Path, files: &BTreeMap<String, FileMeta>) -> b
 fn compiler_source_pin() -> Value {
     serde_json::from_str(include_str!("../../spacepress/SOURCE.json"))
         .expect("checked-in SpacePress compiler SOURCE.json")
+}
+
+const EMBEDDED_RUNTIME_ARCHIVE: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/spacepress-runtime.bin.gz"));
+const EMBEDDED_RUNTIME_SHA256: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/spacepress-runtime.sha256"));
+const RUNTIME_COMPLETE_MARKER: &str = ".spacepress-runtime-ready";
+const REQUIRED_RUNTIME_FILES: &[&str] = &[
+    "SpacePress/bootstrap.php",
+    "wp-plugin/spacepress-runtime.php",
+    "identity/spacepress-identity.php",
+    "admin/spacepress-admin.php",
+    "spacepress-plugin/spacepress.php",
+];
+
+static RUNTIME_STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct MaterializedRuntimeState {
+    path: PathBuf,
+    /// Shared kernel lock on `<parent>/.used-<EMBEDDED_RUNTIME_SHA256>` held
+    /// from before readiness/materialization through the process lifetime so a
+    /// concurrent pruner cannot rename or delete the active tree.
+    lock: Option<fs::File>,
+}
+
+/// Serializes runtime-dir discovery/materialization and tracks the last path
+/// this process auto-materialized into `SP_RUNTIME_DIR`.
+///
+/// In production, `stattic-runtime` executes one command per invocation
+/// (`finalize` or `spacepress-recompile`) and is single-threaded. In Rust unit
+/// tests, multiple threads share one process with ephemeral `TempDir`s; the
+/// mutex serializes staging/env updates and tracking the auto-materialized path
+/// lets a dropped `TempDir` be refreshed without overriding a caller's explicit
+/// `SP_RUNTIME_DIR`.
+static LAST_MATERIALIZED_RUNTIME_DIR: Mutex<Option<MaterializedRuntimeState>> = Mutex::new(None);
+
+fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+fn runtime_tree_ready(dir: &Path) -> bool {
+    is_regular_file(&dir.join(RUNTIME_COMPLETE_MARKER))
+        && REQUIRED_RUNTIME_FILES
+            .iter()
+            .all(|rel| is_regular_file(&dir.join(rel)))
+}
+
+fn validate_embedded_runtime_path(rel: &str) -> Result<()> {
+    if rel.is_empty()
+        || rel.contains('\0')
+        || rel.contains('\\')
+        || rel.contains(':')
+        || rel.starts_with('/')
+        || rel.ends_with('/')
+    {
+        return invalid(
+            "spacepress_build_io",
+            format!("invalid path in embedded SpacePress runtime archive: {rel:?}"),
+        );
+    }
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return invalid(
+                "spacepress_build_io",
+                format!("unsafe path in embedded SpacePress runtime archive: {rel:?}"),
+            );
+        }
+    }
+    let mut saw_component = false;
+    for component in Path::new(rel).components() {
+        match component {
+            Component::Normal(_) => saw_component = true,
+            _ => {
+                return invalid(
+                    "spacepress_build_io",
+                    format!("unsafe path in embedded SpacePress runtime archive: {rel:?}"),
+                );
+            }
+        }
+    }
+    if !saw_component {
+        return invalid(
+            "spacepress_build_io",
+            format!("empty path in embedded SpacePress runtime archive: {rel:?}"),
+        );
+    }
+    validate_relative_path(rel)
+}
+
+/// Unpack the compiled-in SpacePress PHP runtime tree into `target` atomically.
+/// SpacePress 1.0's compiler crate loads PHP runtime files from disk (`SP_RUNTIME_DIR`
+/// or `CARGO_MANIFEST_DIR/runtime`) instead of embedding them in the MIT CLI binary;
+/// the hosted `stattic-runtime` binary carries the matching runtime tree and stages
+/// it once per digest under `<private>/runtime/spacepress-runtime/<sha256>/`.
+fn materialize_embedded_runtime(target: &Path) -> Result<()> {
+    if runtime_tree_ready(target) {
+        return Ok(());
+    }
+    let parent = target.parent().ok_or_else(|| {
+        invalid_error(
+            "spacepress_build_io",
+            "invalid SpacePress runtime cache path",
+        )
+    })?;
+    fs::create_dir_all(parent).map_err(io_failure)?;
+    let seq = RUNTIME_STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let staged = parent.join(format!(
+        ".staging-{}-{seq}-{}",
+        std::process::id(),
+        EMBEDDED_RUNTIME_SHA256
+    ));
+    if staged.exists() {
+        let _ = fs::remove_dir_all(&staged);
+    }
+    fs::create_dir_all(&staged).map_err(io_failure)?;
+
+    let unpack = (|| -> Result<()> {
+        let mut decoder = GzDecoder::new(EMBEDDED_RUNTIME_ARCHIVE);
+        let mut raw = Vec::new();
+        decoder.read_to_end(&mut raw).map_err(io_failure)?;
+        let mut cursor = raw.as_slice();
+        while !cursor.is_empty() {
+            if cursor.len() < 4 {
+                return invalid(
+                    "spacepress_build_io",
+                    "corrupt embedded SpacePress runtime archive",
+                );
+            }
+            let path_len = u32::from_le_bytes(cursor[..4].try_into().unwrap()) as usize;
+            cursor = &cursor[4..];
+            if cursor.len() < path_len {
+                return invalid(
+                    "spacepress_build_io",
+                    "corrupt embedded SpacePress runtime archive",
+                );
+            }
+            let rel = std::str::from_utf8(&cursor[..path_len]).map_err(|_| {
+                invalid_error(
+                    "spacepress_build_io",
+                    "non-UTF-8 path in embedded SpacePress runtime archive",
+                )
+            })?;
+            cursor = &cursor[path_len..];
+            if cursor.len() < 4 {
+                return invalid(
+                    "spacepress_build_io",
+                    "corrupt embedded SpacePress runtime archive",
+                );
+            }
+            let body_len = u32::from_le_bytes(cursor[..4].try_into().unwrap()) as usize;
+            cursor = &cursor[4..];
+            if cursor.len() < body_len {
+                return invalid(
+                    "spacepress_build_io",
+                    "corrupt embedded SpacePress runtime archive",
+                );
+            }
+            let body = &cursor[..body_len];
+            cursor = &cursor[body_len..];
+            validate_embedded_runtime_path(rel)?;
+            let dest = staged.join(rel);
+            if let Some(dir) = dest.parent() {
+                fs::create_dir_all(dir).map_err(io_failure)?;
+            }
+            fs::write(&dest, body).map_err(io_failure)?;
+        }
+        fs::write(
+            staged.join(RUNTIME_COMPLETE_MARKER),
+            EMBEDDED_RUNTIME_SHA256,
+        )
+        .map_err(io_failure)?;
+        if let Err(error) = fs::rename(&staged, target) {
+            if !runtime_tree_ready(target) {
+                return Err(io_failure(error));
+            }
+        }
+        Ok(())
+    })();
+    if unpack.is_err() || staged.exists() {
+        let _ = fs::remove_dir_all(&staged);
+    }
+    unpack
+}
+
+const STAGING_PRUNE_GRACE: Duration = Duration::from_secs(600);
+/// Keep recently used prior runtime digest trees alive across rolling release
+/// switches and rollbacks (max finalize/recompile timeout is 310 s).
+const OLD_DIGEST_PRUNE_GRACE: Duration = Duration::from_secs(3600);
+const USED_MARKER_PREFIX: &str = ".used-";
+const TRASH_DIR_PREFIX: &str = ".trash-";
+
+fn is_sha256_hex(name: &str) -> bool {
+    name.len() == 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn is_older_than(modified: SystemTime, grace: Duration, now: SystemTime) -> bool {
+    now.duration_since(modified).is_ok_and(|age| age >= grace)
+}
+
+#[cfg(unix)]
+fn file_matches_path(file: &fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), fs::symlink_metadata(path)) {
+        (Ok(open_meta), Ok(path_meta)) => {
+            open_meta.dev() == path_meta.dev() && open_meta.ino() == path_meta.ino()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn file_matches_path(_file: &fs::File, path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Acquire a shared kernel lock on `<parent>/.used-<digest>` and refresh its
+/// mtime. Loops briefly if a concurrent pruner unlinked the file right before
+/// the shared lock was acquired, ensuring the returned handle locks the live
+/// directory entry.
+fn acquire_runtime_used_lock(parent: &Path, digest: &str) -> Option<fs::File> {
+    let marker = parent.join(format!("{USED_MARKER_PREFIX}{digest}"));
+    for _ in 0..4 {
+        let Ok(file) = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&marker)
+        else {
+            return None;
+        };
+        if file.lock_shared().is_err() {
+            return None;
+        }
+        if file_matches_path(&file, &marker) {
+            let _ = file.set_modified(SystemTime::now());
+            return Some(file);
+        }
+    }
+    None
+}
+
+fn remove_locked_marker(lock: fs::File, marker: &Path) {
+    #[cfg(unix)]
+    {
+        let _ = fs::remove_file(marker);
+        drop(lock);
+    }
+    #[cfg(not(unix))]
+    {
+        drop(lock);
+        let _ = fs::remove_file(marker);
+    }
+}
+
+fn prune_stale_runtime_dirs_at(
+    parent: &Path,
+    current_digest: &str,
+    staging_grace: Duration,
+    digest_grace: Duration,
+    now: SystemTime,
+) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // DirEntry::file_type() does not follow symlinks, so symlinks are skipped.
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            if name == current_digest {
+                continue;
+            }
+            if is_sha256_hex(name) {
+                let marker_path = parent.join(format!("{USED_MARKER_PREFIX}{name}"));
+                let (lock_file, marker_existed) =
+                    match fs::OpenOptions::new().write(true).open(&marker_path) {
+                        Ok(file) => (file, true),
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                            match fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&marker_path)
+                            {
+                                Ok(file) => (file, false),
+                                Err(_) => continue,
+                            }
+                        }
+                        Err(_) => continue,
+                    };
+                if lock_file.try_lock().is_err() || !file_matches_path(&lock_file, &marker_path) {
+                    continue;
+                }
+                let dir_mtime = fs::symlink_metadata(entry.path())
+                    .and_then(|meta| meta.modified())
+                    .ok();
+                let marker_mtime = if marker_existed {
+                    lock_file.metadata().and_then(|meta| meta.modified()).ok()
+                } else {
+                    None
+                };
+                let last_used = match (dir_mtime, marker_mtime) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                if !last_used.is_some_and(|ts| is_older_than(ts, digest_grace, now)) {
+                    if !marker_existed {
+                        if let Some(ts) = dir_mtime {
+                            let _ = lock_file.set_modified(ts);
+                        }
+                    }
+                    continue;
+                }
+                // Atomically move the stale digest tree aside while holding the
+                // exclusive lock on `.used-<digest>` so no concurrent reviver can
+                // observe a half-deleted directory or race readiness against deletion.
+                let seq = RUNTIME_STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+                let trash = parent.join(format!(
+                    "{TRASH_DIR_PREFIX}{}-{seq}-{name}",
+                    std::process::id()
+                ));
+                if fs::rename(entry.path(), &trash).is_ok() {
+                    remove_locked_marker(lock_file, &marker_path);
+                    let _ = fs::remove_dir_all(&trash);
+                }
+                continue;
+            }
+            if name.starts_with(".staging-") || name.starts_with(TRASH_DIR_PREFIX) {
+                let stale = entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .is_some_and(|modified| is_older_than(modified, staging_grace, now));
+                if stale {
+                    let _ = fs::remove_dir_all(entry.path());
+                }
+            }
+        } else if file_type.is_file() {
+            if let Some(digest) = name.strip_prefix(USED_MARKER_PREFIX) {
+                if digest != current_digest
+                    && is_sha256_hex(digest)
+                    && !parent.join(digest).exists()
+                {
+                    let marker_path = entry.path();
+                    if let Ok(lock_file) = fs::OpenOptions::new().write(true).open(&marker_path) {
+                        if lock_file.try_lock().is_ok()
+                            && file_matches_path(&lock_file, &marker_path)
+                            && !parent.join(digest).exists()
+                            && lock_file
+                                .metadata()
+                                .and_then(|meta| meta.modified())
+                                .ok()
+                                .is_some_and(|modified| is_older_than(modified, digest_grace, now))
+                        {
+                            remove_locked_marker(lock_file, &marker_path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn prune_stale_runtime_dirs(
+    parent: &Path,
+    current_digest: &str,
+    staging_grace: Duration,
+    digest_grace: Duration,
+) {
+    prune_stale_runtime_dirs_at(
+        parent,
+        current_digest,
+        staging_grace,
+        digest_grace,
+        SystemTime::now(),
+    );
+}
+
+fn ensure_spacepress_runtime_dir_inner(
+    private: &Path,
+    local_checkout_runtime: Option<&Path>,
+    last_auto: &mut Option<MaterializedRuntimeState>,
+    mut get_env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    mut set_env: impl FnMut(&str, &Path),
+) -> Result<()> {
+    if let Some(existing) = get_env("SP_RUNTIME_DIR").filter(|value| !value.is_empty()) {
+        let existing_path = PathBuf::from(&existing);
+        if let Some(state) = last_auto.as_mut().filter(|s| s.path == existing_path) {
+            if let Some(lock) = state.lock.as_ref() {
+                let _ = lock.set_modified(SystemTime::now());
+            } else if let Some(parent) = existing_path.parent() {
+                state.lock = acquire_runtime_used_lock(parent, EMBEDDED_RUNTIME_SHA256);
+            }
+            if runtime_tree_ready(&existing_path) {
+                return Ok(());
+            }
+        } else {
+            return Ok(());
+        }
+    }
+    let release_override = get_env("SP_RELEASE_BASE_URL").is_some_and(|value| !value.is_empty());
+    if option_env!("SP_RUNTIME_SHA256").is_none()
+        && !release_override
+        && local_checkout_runtime.is_some_and(|dir| {
+            REQUIRED_RUNTIME_FILES
+                .iter()
+                .all(|rel| is_regular_file(&dir.join(rel)))
+        })
+    {
+        return Ok(());
+    }
+    let runtime_parent = private.join("runtime").join("spacepress-runtime");
+    let target = runtime_parent.join(EMBEDDED_RUNTIME_SHA256);
+    fs::create_dir_all(&runtime_parent).map_err(io_failure)?;
+    // Hold a shared kernel lock on `.used-<digest>` before checking/materializing
+    // its tree so a concurrent pruner cannot rename or delete it mid-use.
+    let lock = acquire_runtime_used_lock(&runtime_parent, EMBEDDED_RUNTIME_SHA256);
+    materialize_embedded_runtime(&target)?;
+    prune_stale_runtime_dirs(
+        &runtime_parent,
+        EMBEDDED_RUNTIME_SHA256,
+        STAGING_PRUNE_GRACE,
+        OLD_DIGEST_PRUNE_GRACE,
+    );
+    set_env("SP_RUNTIME_DIR", &target);
+    *last_auto = Some(MaterializedRuntimeState { path: target, lock });
+    Ok(())
+}
+
+fn ensure_spacepress_runtime_dir(private: &Path) -> Result<()> {
+    let local_checkout_runtime =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../spacepress/runtime");
+    let mut last_auto = LAST_MATERIALIZED_RUNTIME_DIR
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    ensure_spacepress_runtime_dir_inner(
+        private,
+        Some(&local_checkout_runtime),
+        &mut last_auto,
+        |key| std::env::var_os(key),
+        |key, value| std::env::set_var(key, value),
+    )
 }
 
 /// How [`place_tree`] puts each regular file at its target.
@@ -261,17 +717,32 @@ fn is_valid_js_ident(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
 
-fn relative_generated_api_import(path: &str) -> String {
-    let canonical = current_source_path(path);
-    let inside = canonical
-        .strip_prefix("sp/")
-        .or_else(|| canonical.split_once('/').map(|(_, rest)| rest))
-        .unwrap_or(&canonical);
-    let depth = inside.matches('/').count();
-    if depth == 0 {
-        "./_generated/api".into()
+fn relative_generated_api_import(path: &str, layout: &compiler::layout::Layout) -> String {
+    let normalized = path.replace('\\', "/");
+    let canonical = current_source_path(&normalized);
+    let target = layout.rel("_generated/api");
+    let from_dir: Vec<&str> = match canonical.rsplit_once('/') {
+        Some((parent, _)) => parent
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect(),
+        None => Vec::new(),
+    };
+    let target_parts: Vec<&str> = target
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    let common = from_dir
+        .iter()
+        .zip(target_parts.iter())
+        .take_while(|(left, right)| left == right)
+        .count();
+    let up = from_dir.len() - common;
+    let tail = target_parts[common..].join("/");
+    if up == 0 {
+        format!("./{tail}")
     } else {
-        format!("{}_generated/api", "../".repeat(depth))
+        format!("{}{tail}", "../".repeat(up))
     }
 }
 
@@ -331,7 +802,19 @@ impl<'a> Visit<'a> for LegacyUseLiveFinder<'_> {
     }
 }
 
-fn current_source_text(path: &str, mut text: String) -> String {
+fn bundle_layout(bundle: &compiler::bundle::SourceBundle) -> compiler::layout::Layout {
+    bundle
+        .files
+        .get(SPACEPRESS_CONFIG_FILE)
+        .or_else(|| bundle.files.get("typedpress.config.ts"))
+        .and_then(|source| {
+            compiler::layout::Layout::from_config_source(Path::new(SPACEPRESS_CONFIG_FILE), source)
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
+fn current_source_text(path: &str, mut text: String, layout: &compiler::layout::Layout) -> String {
     let Ok(kind) = SourceType::from_path(path) else {
         return text;
     };
@@ -517,7 +1000,7 @@ fn current_source_text(path: &str, mut text: String) -> String {
                 .directives
                 .last()
                 .map_or(0, |d| d.span.end as usize);
-            let rel_api = relative_generated_api_import(path);
+            let rel_api = relative_generated_api_import(path, layout);
             edits.push((
                 insert_at,
                 insert_at,
@@ -535,10 +1018,11 @@ fn current_source_text(path: &str, mut text: String) -> String {
 }
 
 fn bundle_needs_adaptation(bundle: &compiler::bundle::SourceBundle) -> bool {
+    let layout = bundle_layout(bundle);
     bundle.files.iter().any(|(path, text)| {
         path == "typedpress.config.ts"
             || path.starts_with("tp/")
-            || current_source_text(path, text.clone()) != *text
+            || current_source_text(path, text.clone(), &layout) != *text
     })
 }
 
@@ -592,6 +1076,7 @@ fn prepare_captured_spacepress_sources(source_dir: &Path, compat_dir: &Path) -> 
         }
         Ok(renamed)
     }
+    let app_layout = bundle_layout(&app);
     let adapt_bundle = |mut bundle: compiler::bundle::SourceBundle| -> Result<Vec<u8>> {
         // CSS @import and url() are resolved by the compiler. Preserve the old lookup names
         // while keeping one copy of each file at its new canonical path.
@@ -622,7 +1107,9 @@ fn prepare_captured_spacepress_sources(source_dir: &Path, compat_dir: &Path) -> 
             }
             *text = serde_json::to_string(&manifest).map_err(invalid_styles)?;
         }
-        bundle.files = rename_map(bundle.files, current_source_text)?;
+        bundle.files = rename_map(bundle.files, |path, text| {
+            current_source_text(path, text, &app_layout)
+        })?;
         bundle.binary = rename_map(bundle.binary, |_, bytes| bytes)?;
         bundle.canonical = rename_map(bundle.canonical, |_, path| current_source_path(&path))?;
         if !aliases.is_empty() {
@@ -669,6 +1156,7 @@ fn captured_source_paths(sources_dir: &Path) -> BTreeSet<String> {
         for path in bundle
             .files
             .keys()
+            .chain(bundle.binary.keys())
             .chain(bundle.canonical.keys())
             .chain(bundle.canonical.values())
         {
@@ -782,6 +1270,7 @@ pub(crate) fn compile(
         .map(|previous| seed_baseline(private, &input.space_id, previous, &store))
         .transpose()?;
 
+    ensure_spacepress_runtime_dir(private)?;
     let work = SourceWork::new(stage);
     let compile_result = compiler_sources(kind, &work, &stage.join("files"), inline_app_source)
         .and_then(|sources_dir| {
@@ -1148,6 +1637,7 @@ pub fn recompile(
         } else {
             return not_spacepress();
         };
+        ensure_spacepress_runtime_dir(private)?;
         let work = SourceWork::new(&stage);
         let sources = compiler_sources(kind, &work, &files, inline_app_source)?;
         let assets = work.compiler_assets(kind, &files)?;
@@ -1242,7 +1732,17 @@ fn promote_public_assets(stage: &Path, files: &mut BTreeMap<String, FileMeta>) -
 
 #[cfg(test)]
 mod tests {
-    use super::{current_source_text, extract_inline_app_config};
+    use super::{
+        acquire_runtime_used_lock, compiler, current_source_text,
+        ensure_spacepress_runtime_dir_inner, extract_inline_app_config,
+        materialize_embedded_runtime, prune_stale_runtime_dirs_at, relative_generated_api_import,
+        runtime_tree_ready, validate_embedded_runtime_path, MaterializedRuntimeState,
+        EMBEDDED_RUNTIME_SHA256, OLD_DIGEST_PRUNE_GRACE, STAGING_PRUNE_GRACE, USED_MARKER_PREFIX,
+    };
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+    use std::time::{Duration, SystemTime};
 
     #[cfg(unix)]
     use super::{place_tree, tree, Placement};
@@ -1323,33 +1823,38 @@ mod tests {
 
     #[test]
     fn current_source_text_adapts_legacy_spacepress_imports() {
+        let default_layout = compiler::layout::Layout::default();
         let mixed = r#"import { db, f, HttpError, mutation, table } from "spacepress";"#;
         assert_eq!(
-            current_source_text("sp/contact.ts", mixed.into()),
+            current_source_text("sp/contact.ts", mixed.into(), &default_layout),
             "import { f, mutation, table } from \"spacepress\";\nimport { db, HttpError } from \"spacepress/server\";"
         );
 
         let server_only = r#"import { db } from "spacepress";"#;
         assert_eq!(
-            current_source_text("sp/app/page.tsx", server_only.into()),
+            current_source_text("sp/app/page.tsx", server_only.into(), &default_layout),
             "import { db } from \"spacepress/server\";"
         );
 
         let wp_import = "import { is_user_logged_in } from \"php/wordpress\";\n";
         assert_eq!(
-            current_source_text("sp/app/account/page.tsx", wp_import.into()),
+            current_source_text("sp/app/account/page.tsx", wp_import.into(), &default_layout),
             "import { is_user_logged_in } from \"spacepress/server/wp\";\n"
         );
 
         let desktop_client = "\"use client\";\nimport { useEvent, useMount, useState } from \"spacepress/client\";\n";
         assert_eq!(
-            current_source_text("sp/components/desktop/SignIn.tsx", desktop_client.into()),
+            current_source_text(
+                "sp/components/desktop/SignIn.tsx",
+                desktop_client.into(),
+                &default_layout,
+            ),
             "\"use client\";\nimport { useState } from \"react\";\nimport { useEvent, useMount } from \"spacepress/react\";\n"
         );
 
         let scoped_client = "import { createClient } from \"@spacefast/spacepress/client\";\n";
         assert_eq!(
-            current_source_text("sp/lib.ts", scoped_client.into()),
+            current_source_text("sp/lib.ts", scoped_client.into(), &default_layout),
             "import { createClient } from \"spacepress/client\";\n"
         );
 
@@ -1358,21 +1863,450 @@ mod tests {
             "import { posts } from \"@spacefast/spacepress:db\";\n",
         ] {
             assert_eq!(
-                current_source_text("sp/app/page.tsx", legacy_db.into()),
+                current_source_text("sp/app/page.tsx", legacy_db.into(), &default_layout),
                 "import { posts } from \"spacepress:db\";\n"
             );
         }
 
         let legacy_use_live = "\"use client\";\nimport { useLive, useState } from \"spacepress/client\";\nexport function Todos() {\n  const [ready] = useState(true);\n  const a = useLive(\"todos\");\n  const b = useLive<{ id: number }>(\"todos\", { limit: 20 });\n  const c = useLive(\"todos\", { limit: 5 }, { enabled: ready });\n  return <div>{a.data}{b.data}{c.data}</div>;\n}\n";
         assert_eq!(
-            current_source_text("sp/components/desktop/Todos.tsx", legacy_use_live.into()),
+            current_source_text(
+                "sp/components/desktop/Todos.tsx",
+                legacy_use_live.into(),
+                &default_layout,
+            ),
+            "\"use client\";\nimport { api as __sp_legacy_api } from \"../../_generated/api\";\nimport { useState } from \"react\";\nimport { useLive } from \"spacepress/react\";\nexport function Todos() {\n  const [ready] = useState(true);\n  const a = useLive(__sp_legacy_api.todos.list());\n  const b = useLive(__sp_legacy_api.todos.list({ limit: 20 }));\n  const c = useLive(__sp_legacy_api.todos.list({ limit: 5 }), { enabled: ready });\n  return <div>{a.data}{b.data}{c.data}</div>;\n}\n"
+        );
+
+        let root_layout = compiler::layout::Layout::new(".").unwrap();
+        assert_eq!(
+            current_source_text(
+                "components/desktop/Todos.tsx",
+                legacy_use_live.into(),
+                &root_layout,
+            ),
             "\"use client\";\nimport { api as __sp_legacy_api } from \"../../_generated/api\";\nimport { useState } from \"react\";\nimport { useLive } from \"spacepress/react\";\nexport function Todos() {\n  const [ready] = useState(true);\n  const a = useLive(__sp_legacy_api.todos.list());\n  const b = useLive(__sp_legacy_api.todos.list({ limit: 20 }));\n  const c = useLive(__sp_legacy_api.todos.list({ limit: 5 }), { enabled: ready });\n  return <div>{a.data}{b.data}{c.data}</div>;\n}\n"
         );
 
         let modern = "import { mutation } from \"spacepress\";\nimport { db } from \"spacepress/server\";\nimport { Link } from \"spacepress/app\";\n";
         assert_eq!(
-            current_source_text("sp/app/page.tsx", modern.into()),
+            current_source_text("sp/app/page.tsx", modern.into(), &default_layout),
             modern
+        );
+    }
+
+    #[test]
+    fn relative_generated_api_import_handles_root_default_and_nested_layouts() {
+        let root = compiler::layout::Layout::new(".").unwrap();
+        assert_eq!(
+            relative_generated_api_import("Todos.tsx", &root),
+            "./_generated/api"
+        );
+        assert_eq!(
+            relative_generated_api_import("components/Todos.tsx", &root),
+            "../_generated/api"
+        );
+        assert_eq!(
+            relative_generated_api_import("components/desktop/Todos.tsx", &root),
+            "../../_generated/api"
+        );
+        assert_eq!(
+            relative_generated_api_import("./components/Todos.tsx", &root),
+            "../_generated/api"
+        );
+        assert_eq!(
+            relative_generated_api_import(r"components\desktop\Todos.tsx", &root),
+            "../../_generated/api"
+        );
+
+        let default = compiler::layout::Layout::default();
+        assert_eq!(
+            relative_generated_api_import("sp/Todos.tsx", &default),
+            "./_generated/api"
+        );
+        assert_eq!(
+            relative_generated_api_import("sp/components/Todos.tsx", &default),
+            "../_generated/api"
+        );
+        assert_eq!(
+            relative_generated_api_import("sp/components/desktop/Todos.tsx", &default),
+            "../../_generated/api"
+        );
+
+        let nested = compiler::layout::Layout::new("src/sp").unwrap();
+        assert_eq!(
+            relative_generated_api_import("src/sp/Todos.tsx", &nested),
+            "./_generated/api"
+        );
+        assert_eq!(
+            relative_generated_api_import("src/sp/components/Todos.tsx", &nested),
+            "../_generated/api"
+        );
+    }
+
+    #[test]
+    fn embedded_spacepress_runtime_materializes_complete_runtime_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("spacepress-runtime");
+        // Concurrent threads targeting the same cache directory stage independently
+        // without clobbering each other's temporary directories.
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| materialize_embedded_runtime(&target)))
+                .collect();
+            for handle in handles {
+                handle.join().unwrap().expect("concurrent materialize");
+            }
+        });
+        assert!(runtime_tree_ready(&target));
+        // Second call is an idempotent cache hit.
+        materialize_embedded_runtime(&target).expect("reuse materialized runtime");
+        assert!(runtime_tree_ready(&target));
+
+        for invalid in [
+            "",
+            ".",
+            "./SpacePress/bootstrap.php",
+            "SpacePress/./bootstrap.php",
+            "../outside.php",
+            "C:foo.php",
+            "SpacePress/a:b.php",
+            r"SpacePress\bootstrap.php",
+            "/abs.php",
+            "SpacePress/",
+        ] {
+            assert!(
+                validate_embedded_runtime_path(invalid).is_err(),
+                "expected validate_embedded_runtime_path({invalid:?}) to fail"
+            );
+        }
+        assert!(validate_embedded_runtime_path("SpacePress/bootstrap.php").is_ok());
+    }
+
+    #[test]
+    fn ensure_spacepress_runtime_dir_refreshes_dropped_tempdir_and_respects_explicit_env() {
+        let env: std::cell::RefCell<HashMap<String, OsString>> =
+            std::cell::RefCell::new(HashMap::new());
+        let mut last_auto: Option<MaterializedRuntimeState> = None;
+
+        let first_temp = tempfile::tempdir().unwrap();
+        ensure_spacepress_runtime_dir_inner(
+            first_temp.path(),
+            None,
+            &mut last_auto,
+            |k| env.borrow().get(k).cloned(),
+            |k, v| {
+                env.borrow_mut()
+                    .insert(k.to_string(), v.as_os_str().to_os_string());
+            },
+        )
+        .expect("auto-materialize into first tempdir");
+        let first_dir = PathBuf::from(env.borrow().get("SP_RUNTIME_DIR").unwrap());
+        assert!(first_dir.starts_with(first_temp.path()));
+        assert!(runtime_tree_ready(&first_dir));
+
+        // Dropping the first TempDir invalidates the auto-materialized directory;
+        // a subsequent call refreshes SP_RUNTIME_DIR under the new private root.
+        drop(first_temp);
+        assert!(!runtime_tree_ready(&first_dir));
+
+        let second_temp = tempfile::tempdir().unwrap();
+        ensure_spacepress_runtime_dir_inner(
+            second_temp.path(),
+            None,
+            &mut last_auto,
+            |k| env.borrow().get(k).cloned(),
+            |k, v| {
+                env.borrow_mut()
+                    .insert(k.to_string(), v.as_os_str().to_os_string());
+            },
+        )
+        .expect("refresh after dropped tempdir");
+        let second_dir = PathBuf::from(env.borrow().get("SP_RUNTIME_DIR").unwrap());
+        assert!(second_dir.starts_with(second_temp.path()));
+        assert!(runtime_tree_ready(&second_dir));
+
+        // When SP_RELEASE_BASE_URL is set, local checkout runtime does not short-circuit.
+        env.borrow_mut().remove("SP_RUNTIME_DIR");
+        env.borrow_mut().insert(
+            "SP_RELEASE_BASE_URL".to_string(),
+            OsString::from("https://releases.example.test"),
+        );
+        let third_temp = tempfile::tempdir().unwrap();
+        ensure_spacepress_runtime_dir_inner(
+            third_temp.path(),
+            Some(&second_dir),
+            &mut last_auto,
+            |k| env.borrow().get(k).cloned(),
+            |k, v| {
+                env.borrow_mut()
+                    .insert(k.to_string(), v.as_os_str().to_os_string());
+            },
+        )
+        .expect("materialize when SP_RELEASE_BASE_URL is set");
+        let third_dir = PathBuf::from(env.borrow().get("SP_RUNTIME_DIR").unwrap());
+        assert!(third_dir.starts_with(third_temp.path()));
+        assert!(runtime_tree_ready(&third_dir));
+
+        // An explicit caller-supplied SP_RUNTIME_DIR is never overwritten.
+        let explicit = second_temp.path().join("caller-explicit-runtime");
+        env.borrow_mut().insert(
+            "SP_RUNTIME_DIR".to_string(),
+            explicit.as_os_str().to_os_string(),
+        );
+        ensure_spacepress_runtime_dir_inner(
+            second_temp.path(),
+            None,
+            &mut last_auto,
+            |k| env.borrow().get(k).cloned(),
+            |k, v| {
+                env.borrow_mut()
+                    .insert(k.to_string(), v.as_os_str().to_os_string());
+            },
+        )
+        .expect("preserve explicit SP_RUNTIME_DIR");
+        assert_eq!(
+            PathBuf::from(env.borrow().get("SP_RUNTIME_DIR").unwrap()),
+            explicit
+        );
+    }
+
+    #[test]
+    fn prune_stale_runtime_dirs_removes_old_digests_and_stale_staging_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("spacepress-runtime");
+        let current_digest = "a".repeat(64);
+        let old_digest = "b".repeat(64);
+        let recently_used_digest = "d".repeat(64);
+        let orphan_marker_digest = "e".repeat(64);
+
+        let current_dir = parent.join(&current_digest);
+        let old_dir = parent.join(&old_digest);
+        let old_marker = parent.join(format!("{USED_MARKER_PREFIX}{old_digest}"));
+        let recently_used_dir = parent.join(&recently_used_digest);
+        let recently_used_marker =
+            parent.join(format!("{USED_MARKER_PREFIX}{recently_used_digest}"));
+        let orphan_marker = parent.join(format!("{USED_MARKER_PREFIX}{orphan_marker_digest}"));
+        let staging_dir = parent.join(format!(".staging-1234-0-{old_digest}"));
+        let trash_dir = parent.join(format!(".trash-1234-0-{old_digest}"));
+        let unrelated_dir = parent.join("keep-me");
+        let unrelated_file = parent.join("notes.txt");
+        let external_target = temp.path().join("external-target");
+
+        std::fs::create_dir_all(&current_dir).unwrap();
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::write(&old_marker, b"").unwrap();
+        std::fs::create_dir_all(&recently_used_dir).unwrap();
+        std::fs::write(&recently_used_marker, b"").unwrap();
+        std::fs::write(&orphan_marker, b"").unwrap();
+        std::fs::create_dir_all(&staging_dir).unwrap();
+        std::fs::create_dir_all(&trash_dir).unwrap();
+        std::fs::create_dir_all(&unrelated_dir).unwrap();
+        std::fs::create_dir_all(&external_target).unwrap();
+        std::fs::write(&unrelated_file, b"ok").unwrap();
+        #[cfg(unix)]
+        {
+            let symlink_digest = "c".repeat(64);
+            std::os::unix::fs::symlink(&external_target, parent.join(&symlink_digest)).unwrap();
+        }
+
+        // Advance the recently-used marker's mtime past the directory's own mtime
+        // to simulate an older extracted tree still actively used by an in-flight binary.
+        let t0 = SystemTime::now();
+        let recent_touch = t0 + Duration::from_secs(3000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&recently_used_marker)
+            .unwrap()
+            .set_modified(recent_touch)
+            .unwrap();
+
+        // 1) Within both grace windows: everything (including old_dir and fresh .staging-*) stays.
+        prune_stale_runtime_dirs_at(
+            &parent,
+            &current_digest,
+            STAGING_PRUNE_GRACE,
+            OLD_DIGEST_PRUNE_GRACE,
+            t0,
+        );
+        assert!(current_dir.is_dir(), "current digest must be preserved");
+        assert!(
+            old_dir.is_dir(),
+            "non-current digest within digest_grace must be preserved"
+        );
+        assert!(
+            recently_used_dir.is_dir(),
+            "recently-used digest must be preserved"
+        );
+        assert!(
+            staging_dir.is_dir(),
+            "fresh .staging-* dir must be preserved during staging_grace"
+        );
+        assert!(
+            trash_dir.is_dir(),
+            "fresh .trash-* dir must be preserved during staging_grace"
+        );
+        assert!(
+            orphan_marker.is_file(),
+            "fresh orphan .used-* marker must be preserved during digest_grace"
+        );
+        assert!(unrelated_dir.is_dir(), "unrelated dir must be preserved");
+        assert!(unrelated_file.is_file(), "unrelated file must be preserved");
+        #[cfg(unix)]
+        assert!(
+            external_target.is_dir(),
+            "symlinked digest dir target must never be removed"
+        );
+
+        // 2) Past staging_grace (605s) but still within digest_grace (3600s):
+        //    stale .staging-* and .trash-* are removed; non-current digest dirs stay alive for rolling releases.
+        prune_stale_runtime_dirs_at(
+            &parent,
+            &current_digest,
+            STAGING_PRUNE_GRACE,
+            OLD_DIGEST_PRUNE_GRACE,
+            t0 + STAGING_PRUNE_GRACE + Duration::from_secs(5),
+        );
+        assert!(!staging_dir.exists(), "stale .staging-* dir must be pruned");
+        assert!(!trash_dir.exists(), "stale .trash-* dir must be pruned");
+        assert!(
+            old_dir.is_dir(),
+            "non-current digest still within digest_grace must stay"
+        );
+        assert!(recently_used_dir.is_dir());
+
+        // 3) Past digest_grace relative to t0 (3605s):
+        //    - old_dir + .used-<old> are pruned (no fresh marker)
+        //    - orphan .used-* marker is pruned
+        //    - recently_used_dir stays because its .used-* marker was touched at t0 + 3000s (605s ago)
+        prune_stale_runtime_dirs_at(
+            &parent,
+            &current_digest,
+            STAGING_PRUNE_GRACE,
+            OLD_DIGEST_PRUNE_GRACE,
+            t0 + OLD_DIGEST_PRUNE_GRACE + Duration::from_secs(5),
+        );
+        assert!(!old_dir.exists(), "old 64-hex digest must be pruned");
+        assert!(
+            !old_marker.exists(),
+            "pruned digest's .used-* marker must be removed too"
+        );
+        assert!(
+            !orphan_marker.exists(),
+            "stale orphan .used-* marker must be pruned"
+        );
+        assert!(
+            recently_used_dir.is_dir(),
+            "old dir with fresh .used-* marker must be preserved"
+        );
+        assert!(current_dir.is_dir(), "current digest must remain intact");
+        assert!(unrelated_dir.is_dir(), "unrelated dir must remain intact");
+
+        // 4) Past digest_grace relative to recent_touch too: recently_used_dir + marker are pruned.
+        prune_stale_runtime_dirs_at(
+            &parent,
+            &current_digest,
+            STAGING_PRUNE_GRACE,
+            OLD_DIGEST_PRUNE_GRACE,
+            recent_touch + OLD_DIGEST_PRUNE_GRACE + Duration::from_secs(5),
+        );
+        assert!(
+            !recently_used_dir.exists(),
+            "recently_used_dir must be pruned once its .used-* marker ages out"
+        );
+        assert!(!recently_used_marker.exists());
+        assert!(current_dir.is_dir());
+        assert!(unrelated_dir.is_dir());
+        assert!(
+            std::fs::read_dir(&parent)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with(".trash-")),
+            "rename-then-delete must leave no .trash-* directories behind"
+        );
+
+        // Verify ensure_spacepress_runtime_dir_inner touches sibling .used-<digest> outside target.
+        let env: std::cell::RefCell<HashMap<String, OsString>> =
+            std::cell::RefCell::new(HashMap::new());
+        let mut last_auto: Option<MaterializedRuntimeState> = None;
+        let private = temp.path().join("private");
+        ensure_spacepress_runtime_dir_inner(
+            &private,
+            None,
+            &mut last_auto,
+            |k| env.borrow().get(k).cloned(),
+            |k, v| {
+                env.borrow_mut()
+                    .insert(k.to_string(), v.as_os_str().to_os_string());
+            },
+        )
+        .expect("materialize and touch used marker");
+        let runtime_parent = private.join("runtime").join("spacepress-runtime");
+        let target = runtime_parent.join(EMBEDDED_RUNTIME_SHA256);
+        assert!(runtime_parent
+            .join(format!("{USED_MARKER_PREFIX}{EMBEDDED_RUNTIME_SHA256}"))
+            .is_file());
+        assert!(!target
+            .join(format!("{USED_MARKER_PREFIX}{EMBEDDED_RUNTIME_SHA256}"))
+            .exists());
+    }
+
+    #[test]
+    fn prune_stale_runtime_dirs_skips_digest_while_shared_lock_is_held() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("spacepress-runtime");
+        let current_digest = "a".repeat(64);
+        let old_digest = "f".repeat(64);
+        let old_dir = parent.join(&old_digest);
+        let old_marker = parent.join(format!("{USED_MARKER_PREFIX}{old_digest}"));
+        std::fs::create_dir_all(&old_dir).unwrap();
+
+        let shared_lock = acquire_runtime_used_lock(&parent, &old_digest)
+            .expect("acquire shared lock on .used-<old_digest>");
+        assert!(old_marker.is_file());
+
+        // Even with digest_grace = Duration::ZERO and future `now`, an active
+        // shared lock blocks pruning completely.
+        let future = SystemTime::now() + Duration::from_secs(10_000);
+        prune_stale_runtime_dirs_at(
+            &parent,
+            &current_digest,
+            Duration::ZERO,
+            Duration::ZERO,
+            future,
+        );
+        assert!(
+            old_dir.is_dir(),
+            "active shared lock must prevent pruning old digest dir"
+        );
+        assert!(
+            old_marker.is_file(),
+            "active shared lock must prevent unlinking .used-* marker"
+        );
+
+        // Once the shared lock is dropped, pruning atomically renames and removes it.
+        drop(shared_lock);
+        prune_stale_runtime_dirs_at(
+            &parent,
+            &current_digest,
+            Duration::ZERO,
+            Duration::ZERO,
+            future,
+        );
+        assert!(
+            !old_dir.exists(),
+            "digest dir must be pruned once shared lock is released"
+        );
+        assert!(
+            !old_marker.exists(),
+            "marker must be removed once shared lock is released and digest is pruned"
+        );
+        assert!(
+            std::fs::read_dir(&parent)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with(".trash-")),
+            "rename-then-delete must leave no .trash-* directories behind"
         );
     }
 

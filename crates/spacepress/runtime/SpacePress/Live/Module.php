@@ -105,9 +105,12 @@ final class Module {
 		if ( count( $queries ) > self::MAX_QUERIES ) {
 			throw HttpError::invalidInput( 'At most ' . self::MAX_QUERIES . ' queries per request', '/queries' );
 		}
-		$viewer  = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
-		$results = self::evaluate( $plugin->app()->db, $viewer, $queries );
-		$poll    = array_map( 'intval', array_intersect_key( (array) apply_filters( 'sp_live_poll', self::POLL ), self::POLL ) + self::POLL );
+		$viewer          = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+		$db              = $plugin->app()->db;
+		$evaluated       = self::evaluate_with_revisions( $db, $viewer, $queries );
+		$results         = $evaluated['results'];
+		$topic_revisions = $evaluated['revisions'];
+		$poll            = array_map( 'intval', array_intersect_key( (array) apply_filters( 'sp_live_poll', self::POLL ), self::POLL ) + self::POLL );
 
 		// Results are spliced in as the JSON their hash was taken of.
 		$parts = array_map(
@@ -121,15 +124,91 @@ final class Module {
 			$results
 		);
 
+		$headers = array(
+			'Content-Type'  => 'application/json; charset=utf-8',
+			'Cache-Control' => 'private, no-store',
+			'Vary'          => 'Origin, Cookie, Authorization',
+		);
+		if ( array() !== $topic_revisions ) {
+			$rev_header = \SpacePress\Wp\SyncTransport::format_revisions_header( $topic_revisions );
+			if ( '' !== $rev_header ) {
+				$headers[ \SpacePress\Wp\SyncTransport::HEADER_REVISIONS ] = $rev_header;
+			}
+		}
+		$rev_json = array() !== $topic_revisions
+			? ',"revisions":' . (string) json_encode( $topic_revisions, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE )
+			: '';
+
 		return array(
 			200,
-			array(
-				'Content-Type'  => 'application/json; charset=utf-8',
-				'Cache-Control' => 'private, no-store',
-				'Vary'          => 'Origin, Cookie, Authorization',
-			),
-			'{"data":{"results":[' . implode( ',', $parts ) . '],"poll":' . json_encode( $poll ) . '}}',
+			$headers,
+			'{"data":{"results":[' . implode( ',', $parts ) . '],"poll":' . json_encode( $poll ) . $rev_json . '}}',
 		);
+	}
+
+	/**
+	 * Targeted `<Live>` fragment endpoint: `GET /wp-json/spacepress/v1/_live/region?url=/path&region=id[&token=...]`.
+	 *
+	 * Re-renders ONLY the targeted `<Live>` region without wrapping layouts or page metadata,
+	 * answering `304 Not Modified` when the token is still current or `200 OK` JSON with the
+	 * fragment HTML, dependencies, and fresh token.
+	 *
+	 * @param array<string, mixed> $query
+	 * @return array{int, array<string, string>, string}
+	 */
+	public static function serve_region( Plugin $plugin, string $method, array $query ): array {
+		App::allow( $method, array( 'GET', 'HEAD' ) );
+		$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+		$url    = $query['url'] ?? null;
+		$region = $query['region'] ?? null;
+		$token  = isset( $query['token'] ) && is_string( $query['token'] ) && '' !== $query['token'] ? $query['token'] : null;
+
+		$descriptor = array(
+			'op'   => 'page',
+			'args' => array(
+				'url'    => $url,
+				'region' => $region,
+			),
+		);
+		if ( null !== $token ) {
+			$descriptor['token'] = $token;
+		}
+		$db     = $plugin->app()->db;
+		$result = self::evaluate( $db, $viewer, array( $descriptor ) )[0];
+		if ( isset( $result['error'] ) ) {
+			$err = $result['error'];
+			throw new HttpError(
+				(int) ( $err['status'] ?? 500 ),
+				(string) ( $err['code'] ?? 'error' ),
+				(string) ( $err['detail'] ?? 'Live region failed' ),
+				isset( $err['pointer'] ) && is_string( $err['pointer'] ) ? $err['pointer'] : null
+			);
+		}
+		$headers = array(
+			'Cache-Control' => 'private, no-store',
+			'Vary'          => 'Origin, Cookie, Authorization',
+		);
+		if ( isset( $result['changed'] ) && false === $result['changed'] ) {
+			if ( isset( $result['token'] ) && is_string( $result['token'] ) ) {
+				$headers['X-SpacePress-Live-Token'] = $result['token'];
+			}
+
+			return array( 304, $headers, '' );
+		}
+		$data                    = is_array( $result['data'] ?? null ) ? $result['data'] : array();
+		$payload                 = array(
+			'data' => array(
+				'id'      => (string) $region,
+				'url'     => (string) $url,
+				'html'    => (string) ( $data['html'] ?? '' ),
+				'kinds'   => is_array( $data['kinds'] ?? null ) ? $data['kinds'] : array(),
+				'token'   => (string) ( $result['token'] ?? '' ),
+				'changed' => true,
+			),
+		);
+		$headers['Content-Type'] = 'application/json; charset=utf-8';
+
+		return array( 200, $headers, (string) json_encode( $payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) );
 	}
 
 	/**
@@ -148,14 +227,26 @@ final class Module {
 	 * @return list<array<string, mixed>>
 	 */
 	public static function evaluate( Db $db, Viewer $viewer, array $queries, int $budgetMs = self::BUDGET_MS ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		return self::evaluate_with_revisions( $db, $viewer, $queries, $budgetMs )['results']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/**
+	 * Evaluate a batch and also return the pre-read viewer-authorized topic revisions that cover
+	 * the completed results (never a post-read snapshot, and never topics of unfinished results).
+	 *
+	 * @param list<mixed> $queries
+	 * @return array{results: list<array<string, mixed>>, revisions: array<string, int>}
+	 */
+	private static function evaluate_with_revisions( Db $db, Viewer $viewer, array $queries, int $budget_ms = self::BUDGET_MS ): array {
 		return $db->current(
-			static function () use ( $db, $viewer, $queries, $budgetMs ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			static function () use ( $db, $viewer, $queries, $budget_ms ): array {
 				$store = $db->store();
 				if ( ! $store instanceof CompositeStore ) {
 					throw new \LogicException( 'Reactive queries need the WordPress store' );
 				}
-				$plans = array();
-				$pairs = array();
+				$collections = $db->schema()->collections();
+				$plans       = array();
+				$pairs       = array();
 				foreach ( $queries as $i => $query ) {
 					try {
 						$plan = self::plan( $db, $viewer, $query, "/queries/$i" );
@@ -185,13 +276,29 @@ final class Module {
 						$plans[ $i ] = array( 'pending' => true );
 					}
 				}
-				// Every counter this request may look at, in one read, before any query runs: a write
-				// that commits meanwhile leaves the token behind, never ahead.
-				$versions = array_combine( array_keys( $pairs ), Versions::read( $store->db, array_values( $pairs ) ) );
-				$now      = intdiv( Js::now(), 1000 );
-				$spent    = 0.0;
-				$ran      = 0;
-				$results  = array();
+				// Every counter this request may look at, read directly from the authoritative DB table
+				// in one shot before any query runs: a write that commits meanwhile leaves the token and
+				// advertised batch revisions behind, never ahead.
+				$versions        = array_combine( array_keys( $pairs ), Versions::read( $store->db, array_values( $pairs ) ) );
+				$now             = intdiv( Js::now(), 1000 );
+				$spent           = 0.0;
+				$ran             = 0;
+				$results         = array();
+				$batch_revisions = array();
+				$pending_topics  = array();
+				$record_counters = static function ( ?array $counters ) use ( &$batch_revisions, $collections ): void {
+					if ( null === $counters ) {
+						return;
+					}
+					foreach ( $counters as [$col, $_scope, $ver] ) {
+						$spec = $collections[ $col ] ?? null;
+						if ( null === $spec || ( ! ( $spec['api']['list'] ?? false ) && ! ( $spec['api']['get'] ?? false ) ) ) {
+							continue;
+						}
+						$topic                     = (string) ( $spec['key'] ?? $col );
+						$batch_revisions[ $topic ] = (int) $ver;
+					}
+				};
 				foreach ( $plans as $plan ) {
 					if ( isset( $plan['error'] ) ) {
 						$results[] = array( 'error' => $plan['error'] );
@@ -211,6 +318,7 @@ final class Module {
 					$held = $plan['held'];
 					if ( null !== $held && null !== $counters && ( $held['c'] ?? null ) === $counters
 					&& is_int( $held['t'] ?? null ) && $held['t'] <= $now && $now - $held['t'] < self::TRUST_SECONDS ) {
+						$record_counters( $counters );
 						$results[] = array(
 							'changed' => false,
 							'token'   => Token::seal( $held ),
@@ -218,7 +326,16 @@ final class Module {
 						continue;
 					}
 					// The first read always runs, so every request makes progress.
-					if ( $ran > 0 && $spent >= $budgetMs ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+					if ( $ran > 0 && $spent >= $budget_ms ) {
+						if ( is_string( $plan['kind'] ?? null ) && '' !== $plan['kind'] ) {
+							$pending_topics[ $plan['kind'] ] = true;
+						}
+						if ( null !== $plan['scopes'] ) {
+							foreach ( array_keys( $plan['scopes'] ) as $col ) {
+								$topic                    = (string) ( $collections[ $col ]['key'] ?? $col );
+								$pending_topics[ $topic ] = true;
+							}
+						}
 						$results[] = array( 'pending' => true );
 						continue;
 					}
@@ -256,6 +373,7 @@ final class Module {
 							'kinds' => self::keys( $db, array_keys( $data['reads'] ), $data['notices'] ?? array() ),
 						);
 					}
+					$record_counters( $counters );
 					$json      = Js::jsonStringify( $data ) ?? 'null';
 					$hash      = self::answer_hash( $json, 'page' === $plan['op'] );
 					$token     = Token::seal(
@@ -278,8 +396,15 @@ final class Module {
 						'json'    => $json,
 					);
 				}
+				foreach ( array_keys( $pending_topics ) as $topic ) {
+					unset( $batch_revisions[ $topic ] );
+				}
+				ksort( $batch_revisions, SORT_STRING );
 
-				return $results;
+				return array(
+					'results'   => $results,
+					'revisions' => $batch_revisions,
+				);
 			}
 		);
 	}
@@ -559,6 +684,16 @@ final class Module {
 		}
 
 		return 1 + $deepest;
+	}
+
+	/** The collection of a client schema key (`client.<key>`), or null. */
+	public static function collection_for_key( Db $db, string $key ): ?string {
+		return self::collection( $db, $key );
+	}
+
+	/** The counter scope (`all`, `published`, or `null`) that may answer `$viewer` for `$collection`. */
+	public static function scope_for_viewer( Db $db, Viewer $viewer, string $collection ): ?string {
+		return self::scope( $db, $viewer, $collection );
 	}
 
 	/** The collection of a client schema key (`client.<key>`), or null. */

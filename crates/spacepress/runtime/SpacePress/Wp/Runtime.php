@@ -6,7 +6,7 @@ namespace SpacePress\Wp;
 final class Runtime {
 
 	public const SERIES              = \SpacePress\Schema::SERIES;
-	public const VERSION             = '0.3.0';
+	public const VERSION             = '1.0.1';
 	private static ?Plugin $plugin   = null;
 	private static ?string $app_file = null;
 	private static bool $booted      = false;
@@ -39,11 +39,16 @@ final class Runtime {
 		register_activation_hook( $runtimeFile, array( self::class, 'activate' ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		PageCaches::register();
 		// As with app migrations: a runtime updated by copying files in sets up its tables on the
-		// first request of any kind, once, under a lock.
+		// first request of any kind, once, under a lock — unless the site opts out of live-traffic
+		// init auto-migrations (SP_DISABLE_AUTO_MIGRATE / `sp_auto_migrate_on_init` filter).
 		add_action(
 			'init',
 			static function (): void {
 				if ( ! self::installs() || get_option( 'sp_runtime_tables' ) === self::tablesVersion() || Platform::problems() !== array() || BrandUpgrade::pending() ) {
+					return;
+				}
+				if ( ! self::autoMigrates() && ! ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+					self::$unavailable = 'Pending SpacePress system table migrations require explicit execution (wp spacepress migrate).';
 					return;
 				}
 				global $wpdb;
@@ -142,6 +147,18 @@ final class Runtime {
 	}
 
 	/**
+	 * Whether live-traffic `init` requests may run automatic migrations. Sites that execute
+	 * `wp spacepress migrate` explicitly during deployment can opt out by defining
+	 * `SP_DISABLE_AUTO_MIGRATE` (true), `SP_AUTO_MIGRATE` (false), or filtering `sp_auto_migrate_on_init`.
+	 */
+	public static function autoMigrates(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
+		$enabled = ! ( defined( 'SP_DISABLE_AUTO_MIGRATE' ) && SP_DISABLE_AUTO_MIGRATE )
+			&& ! ( defined( 'SP_AUTO_MIGRATE' ) && false === SP_AUTO_MIGRATE );
+
+		return (bool) apply_filters( 'sp_auto_migrate_on_init', $enabled );
+	}
+
+	/**
 	 * The host calls this on the candidate before exposing its immutable URL. `$drops` are the
 	 * publisher's `--drop` confirmations (`['likes' => 1204]`); a refused schema change throws
 	 * SchemaRefused with every refusal and its fix, before any table changes.
@@ -201,14 +218,12 @@ final class Runtime {
 	}
 
 	/**
-	 * One rebuild of the stored rewrite rules, with every rule this build registers (kind URLs, SpacePress
-	 * Admin's): first the `rewrite_rules` option (and SpacePress's fingerprint of it), then, where WordPress
-	 * writes one, the server's `.htaccess`. Two steps because WP-CLI, where a host initializes, has no
-	 * Apache module to ask: WordPress there never writes `.htaccess`, so the file is written only when
-	 * the site's own web server is Apache with mod_rewrite (`$is_apache`, set from the server software).
-	 * A server that never reads the file sends `/wp-admin/new/` to index.php, where SpacePress Admin answers.
+	 * One rebuild of the stored WordPress rewrite rules (`rewrite_rules` option and SpacePress's
+	 * fingerprint), with every rule this build registers (kind URLs and SpacePress Admin's).
+	 * Never writes `.htaccess`: every server (nginx/Pressable/Spacefast and Apache) routes
+	 * `/wp-admin/new/` through WordPress's `index.php`.
 	 *
-	 * @return array{rules: bool, htaccess: ?bool} what was written; `htaccess` null when not attempted
+	 * @return array{rules: bool, htaccess: ?bool} what was written; `htaccess` is always null
 	 */
 	public static function installRewrites(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! self::rewrites_behind() ) {
@@ -223,36 +238,14 @@ final class Runtime {
 		}
 		flush_rewrite_rules( false );
 		KindUrls::record();
-		$htaccess = null;
-		if ( function_exists( 'sp_admin_add_rewrite_rule' ) ) {
-			$htaccess = self::write_htaccess();
+		if ( function_exists( 'sp_admin_record_rewrite' ) ) {
 			sp_admin_record_rewrite();
 		}
 
 		return array(
 			'rules'    => true,
-			'htaccess' => $htaccess,
+			'htaccess' => null,
 		);
-	}
-
-	/**
-	 * `.htaccess` with the rules just stored, as WordPress writes it from a web request under Apache
-	 * with mod_rewrite. From WP-CLI, `got_mod_rewrite()` is false (no Apache module to ask), so it says
-	 * yes when the site's `.htaccess` already holds WordPress's own block: core put it there from a web
-	 * request under Apache. Anywhere else it writes nothing.
-	 */
-	private static function write_htaccess(): bool {
-		require_once ABSPATH . 'wp-admin/includes/file.php';
-		require_once ABSPATH . 'wp-admin/includes/misc.php';
-		$file   = get_home_path() . '.htaccess';
-		$apache = is_file( $file ) && str_contains( (string) @file_get_contents( $file ), '# BEGIN WordPress' );
-		$force  = static fn ( bool $got ): bool => $got || $apache;
-		add_filter( 'got_rewrite', $force );
-		try {
-			return save_mod_rewrite_rules() === true;
-		} finally {
-			remove_filter( 'got_rewrite', $force );
-		}
 	}
 
 	/**
@@ -390,6 +383,7 @@ final class Runtime {
 		// Features finish their own install here (private files write their deny rules and probe).
 		do_action( 'sp_runtime_tables_installed' );
 		update_option( 'sp_runtime_tables', self::tablesVersion(), false );
+		self::$unavailable = null;
 		InstallMarker::forget();
 	}
 
@@ -452,7 +446,15 @@ final class Runtime {
 	}
 
 	public static function unavailable(): ?string {
-		return self::$unavailable;
+		if ( null !== self::$unavailable ) {
+			return self::$unavailable;
+		}
+		if ( ! self::$managed && ! ( defined( 'WP_CLI' ) && WP_CLI ) && ! self::autoMigrates()
+			&& get_option( 'sp_runtime_tables' ) !== self::tablesVersion() && ! BrandUpgrade::pending() ) {
+			return 'Pending SpacePress system table migrations require explicit execution (wp spacepress migrate).';
+		}
+
+		return null;
 	}
 
 	public static function plugin(): ?Plugin {

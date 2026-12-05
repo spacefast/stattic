@@ -48,6 +48,7 @@ final class MarkdownTwins {
 		add_action( 'wp', array( self::class, 'answer' ), PHP_INT_MIN );
 		add_action( 'wp_head', array( self::class, 'linkTag' ), 1 );
 		add_filter( 'robots_txt', array( self::class, 'robots' ), PHP_INT_MAX );
+		add_filter( 'posts_where', array( self::class, 'exportAfter' ), 10, 2 );
 		add_filter( 'rest_request_before_callbacks', array( self::class, 'restFields' ), 10, 3 );
 		add_filter( 'rest_pre_serve_request', array( self::class, 'restMarkdown' ), 10, 4 );
 		add_filter( 'wpai_markdown_feeds_conflicting_plugins', static fn ( mixed $plugins ): array => self::conflicting( (array) $plugins, $mainFile ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -265,6 +266,72 @@ final class MarkdownTwins {
 		return rtrim( implode( "\n", $lines ), "\n" ) . "\n";
 	}
 
+	/** Pages per `/markdown-export.json` answer. */
+	public const EXPORT_PAGE = 50;
+
+	/**
+	 * `/markdown-export.json?after=<id>`: every page a twin shows, oldest id first, a page of them at
+	 * a time, for indexers that keep their own copy of the site's Markdown. Each entry carries its
+	 * twin's exact Markdown and that text's SHA-256, so an indexer can tell what changed and build a
+	 * complete generation before switching to it; `next` is the cursor for the rest, null at the end.
+	 * It lists what the twins already show anyone and nothing more: published, publicly viewable,
+	 * unguarded items of public kinds, read as a signed-out visitor.
+	 *
+	 * @return array{version: int, pages: list<array<string, mixed>>, next: ?int}
+	 */
+	public static function export( int $after = 0 ): array {
+		self::anonymous();
+		$types = array_values( array_diff( get_post_types( array( 'public' => true ) ), array( 'attachment' ) ) );
+		$found = array() === $types ? array() : get_posts(
+			array(
+				'post_type'        => $types,
+				'post_status'      => 'publish',
+				'numberposts'      => self::EXPORT_PAGE + 1,
+				'orderby'          => 'ID',
+				'order'            => 'ASC',
+				'suppress_filters' => false,
+				'sp_export_after'  => $after,
+			)
+		);
+		$more  = count( $found ) > self::EXPORT_PAGE;
+		$pages = array();
+		foreach ( array_slice( $found, 0, self::EXPORT_PAGE ) as $post ) {
+			$url = (string) get_permalink( $post );
+			if ( ! self::has_twin( $post ) || self::guarded( $url, $post->post_type ) ) {
+				continue;
+			}
+			$markdown = '' === $post->post_password ? self::post( $post ) : '# ' . self::plain( $post->post_title ) . "\n\nThis content is password protected.\n";
+			$pages[]  = array(
+				'id'       => $post->ID,
+				'type'     => $post->post_type,
+				'url'      => $url,
+				'twin'     => self::twin( $url ),
+				'title'    => self::plain( $post->post_title ),
+				'modified' => mysql2date( 'Y-m-d\\TH:i:s\\Z', $post->post_modified_gmt, false ),
+				'sha256'   => hash( 'sha256', $markdown ),
+				'markdown' => $markdown,
+			);
+		}
+		$last = $more ? (int) $found[ self::EXPORT_PAGE - 1 ]->ID : null;
+
+		return array(
+			'version' => 1,
+			'pages'   => $pages,
+			'next'    => $last,
+		);
+	}
+
+	/** get_posts() above: ids after the cursor (WP_Query has no `ID >` argument of its own). */
+	public static function exportAfter( string $where, \WP_Query $query ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Hook callback.
+		$after = (int) $query->get( 'sp_export_after' );
+		if ( $after > 0 ) {
+			global $wpdb;
+			$where .= $wpdb->prepare( " AND {$wpdb->posts}.ID > %d", $after );
+		}
+
+		return $where;
+	}
+
 	/** The `Content-Signal` value (contentsignals.org); the `sp_content_signal` filter changes it, '' sends none. */
 	public static function contentSignal(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return (string) apply_filters( 'sp_content_signal', self::CONTENT_SIGNAL );
@@ -281,6 +348,11 @@ final class MarkdownTwins {
 		$path = (string) ( wp_parse_url( $uri, PHP_URL_PATH ) ?? '/' );
 		if ( $path === self::base() . '/llms.txt' ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 			self::emit( 200, array( 'Content-Type' => 'text/plain; charset=UTF-8' ) + self::headers(), self::llms() );
+		}
+		if ( $path === self::base() . '/markdown-export.json' ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+			$after = isset( $_GET['after'] ) && is_string( $_GET['after'] ) && ctype_digit( $_GET['after'] ) ? (int) $_GET['after'] : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- A public, read-only listing.
+			$json  = (string) wp_json_encode( self::export( $after ), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+			self::emit( 200, array( 'Content-Type' => 'application/json; charset=UTF-8' ) + self::headers(), $json . "\n" );
 		}
 		$html = self::html_path( $path );
 		if ( null !== $html && ! str_starts_with( $path . '/', self::base() . '/' . rest_get_url_prefix() . '/' ) ) {
@@ -671,7 +743,7 @@ final class MarkdownTwins {
 	 * block then see what a signed-out visitor sees, and every password-protected post stays locked,
 	 * a `wp-postpass_*` cookie notwithstanding (a Query Loop's post content included).
 	 */
-	private static function anonymous(): void {
+	public static function anonymous(): void {
 		wp_set_current_user( 0 );
 		add_filter( 'determine_current_user', static fn (): int => 0, PHP_INT_MAX );
 		add_filter(

@@ -238,7 +238,7 @@ fn schema_of(t: &Ty, input: bool) -> Option<Value> {
             let items = items.iter().map(ty_schema).collect::<Option<Vec<_>>>()?;
             json!({ "type": "array", "items": items, "minItems": items.len(), "maxItems": items.len() })
         }
-        Ty::Obj(fields) => {
+        Ty::Obj(fields) | Ty::ObjLiteral(fields) => {
             let mut props = serde_json::Map::new();
             let mut required = Vec::new();
             for (k, (ft, optional)) in fields {

@@ -25,10 +25,12 @@ interface FileStorage {
 	 * @param list<int> $ids
 	 * @return array<int, array{id: int, bucket: string, filename: string, mime: string, size: int, path: string, ownerId: ?int, createdAt: string}>
 	 */
-	public function getMany( array $ids ): array; // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+	public function getMany( array $ids, bool $including_retired = false ): array; // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 
-	/** Delete the row now and its bytes once the transaction commits. */
-	public function delete( array $row ): void;
+	/** Retain the immutable bytes and metadata for revision restores. */
+	public function set_retired( int $id, bool $retired ): void;
+
+	public function intact( array $row ): bool;
 
 	/** Prepare a bounded download; provider failures must occur before response headers. */
 	public function stream( string $rel ): \Closure;

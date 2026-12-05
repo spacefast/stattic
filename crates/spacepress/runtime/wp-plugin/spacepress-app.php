@@ -5,7 +5,6 @@
  * Requires at least: {{wpVersion}}
  * Requires PHP: {{phpVersion}}
  * Requires Plugins: {{requires}}
- * License: GPL-2.0-or-later
  */
 declare(strict_types=1);
 defined( 'ABSPATH' ) || exit;

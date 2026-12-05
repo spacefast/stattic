@@ -541,7 +541,8 @@ pub fn load(fs: Rc<dyn Fs>, project: &Path) -> Result<(crate::loader::Program, B
     let Some(site) = detect_within(&root.scoped(&*fs), project).map_err(|d| vec![d])? else {
         return Err(vec![
             Diag::new(Span::NONE, format!("no spacepress.config.ts in {}", project.display()))
-                .help("add spacepress.config.ts, or put Markdown files (`index.md`, `about.md`) in the folder to build them as a site"),
+                .help("add spacepress.config.ts, or put Markdown files (`index.md`, `about.md`) in the folder to build them as a site")
+                .code(Code::Import),
         ]);
     };
     let generated = site.files.keys().cloned().collect();
@@ -688,7 +689,7 @@ mod tests {
             || Ok(crate::pipeline::Previous::none()),
             |_| None,
         )
-        .unwrap_or_else(|d| panic!("{}", d.message));
+        .unwrap_or_else(|d| panic!("{d:?}"));
         let content = &built.schema.app.as_ref().unwrap().content;
         let mut pages: Vec<_> = content
             .values()

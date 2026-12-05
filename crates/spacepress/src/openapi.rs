@@ -1754,6 +1754,11 @@ impl Builder<'_> {
             .ok(200, envelope("One result per read, in order, and the wait the client keeps between two requests.", json!({ "type": "object", "properties": {
                 "results": { "type": "array", "items": result },
                 "poll": { "type": "object", "properties": { "minMs": { "type": "integer" }, "maxMs": { "type": "integer" } }, "required": ["minMs", "maxMs"] },
+                "revisions": {
+                    "type": "object",
+                    "additionalProperties": { "type": "integer", "minimum": 0 },
+                    "description": "Pre-read monotonic revision numbers for subscribed topics the caller may observe via shared counters, omitted when none apply."
+                },
             }, "required": ["results", "poll"] })))
             .errors(&[405, 413]));
     }
@@ -1832,7 +1837,7 @@ pub fn document(schema: &Schema) -> Value {
     if !schema.files.is_empty() {
         b.define("PrivateFile", json!({ "type": "object", "properties": {
             "id": { "type": "integer" }, "bucket": { "type": "string" }, "filename": { "type": "string" }, "mime": { "type": "string" },
-            "size": { "type": "integer" }, "ownerId": { "type": ["integer", "null"] }, "createdAt": { "type": "string", "format": "date-time" },
+            "size": { "type": "integer" }, "sha256": { "type": ["string", "null"] }, "ownerId": { "type": ["integer", "null"] }, "createdAt": { "type": "string", "format": "date-time" },
             "url": { "type": "string", "description": "A signed link to the file's bytes, valid for a short time." },
         }, "required": ["id", "bucket", "filename", "mime", "size", "ownerId", "createdAt", "url"] }));
     }
@@ -2015,7 +2020,7 @@ mod tests {
             || Ok(crate::pipeline::Previous::none()),
             |_| None,
         )
-        .unwrap_or_else(|d| panic!("{}", d.message))
+        .unwrap_or_else(|d| panic!("{d:?}"))
         .openapi
     }
 

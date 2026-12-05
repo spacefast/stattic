@@ -8,25 +8,26 @@ use std::process::ExitCode;
 
 /// Compiles the project and writes nothing: the schema, for a command that only needs to know it.
 pub(super) fn compile(project: &Path) -> Result<crate::schema::Schema, Diag> {
-    build(project, false).map(|built| built.schema)
+    build(project, false).map(|built| built.schema).map_err(first)
 }
 
 /// Runs the whole pipeline in memory.
-pub(super) fn build(project: &Path, frozen: bool) -> Result<Built, Diag> {
+pub(super) fn build(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
     build_with(project, frozen, false)
 }
 
 /// [`build`] for a command that writes the site (`build`, `export`): every stylesheet
 /// `@spacepress/frontend` builds must be in `public/`. `check`, `init` and `add` compile without
 /// them, so a fresh clone checks before its first frontend build.
-pub(super) fn build_site(project: &Path, frozen: bool) -> Result<Built, Diag> {
+pub(super) fn build_site(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
     build_with(project, frozen, true)
 }
 
-fn build_with(project: &Path, frozen: bool, site: bool) -> Result<Built, Diag> {
-    let (program, generated) = load(project).map_err(first)?;
+fn build_with(project: &Path, frozen: bool, site: bool) -> Result<Built, Vec<Diag>> {
+    let (program, generated) = load(project)?;
     if site {
-        crate::assets::require_frontend_styles(&program, |file| project.join("public").join(file).is_file())?;
+        crate::assets::require_frontend_styles(&program, |file| project.join("public").join(file).is_file())
+            .map_err(|d| vec![d])?;
     }
     build_program(project, &program, &generated, frozen)
 }
@@ -48,7 +49,7 @@ fn build_program(
     program: &loader::Program,
     generated: &std::collections::BTreeSet<PathBuf>,
     frozen: bool,
-) -> Result<Built, Diag> {
+) -> Result<Built, Vec<Diag>> {
     let mut built = pipeline::build(
         project,
         program,
@@ -57,7 +58,7 @@ fn build_program(
             previous.frozen = frozen;
             Ok(previous)
         },
-        runtime_file,
+        crate::client::embedded_file,
     )?;
     built.lint_warnings.retain(|w| !generated.contains(&w.path));
     Ok(built)
@@ -80,7 +81,7 @@ fn migrations_dir(project: &Path, layout: &layout::Layout) -> PathBuf {
 /// Reads all committed `<id>/ops.json` migration folders in `<dir>/_generated/migrations/` and folds
 /// them into the baseline schema state.
 fn read_previous(project: &Path, layout: &layout::Layout) -> Result<pipeline::Previous, Diag> {
-    if project.join(layout.old_ledger()).exists() {
+    if !layout.is_root() && project.join(layout.old_ledger()).exists() {
         return Err(pipeline::moved_ledger_for(layout));
     }
     let root = crate::project_root::ProjectRoot::new(&loader::Disk, project)
@@ -186,7 +187,8 @@ fn write_new(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<()> {
 /// changes the runtime schema lock, so the types and the typed client follow the lock. The error
 /// is the rendered diagnostic.
 pub(super) fn refresh(project: &Path) -> Result<(), String> {
-    let built = build(project, false).map_err(|d| diag::render(&d, project))?;
+    let built =
+        build(project, false).map_err(|ds| ds.iter().map(|d| diag::render(d, project)).collect::<Vec<_>>().join(""))?;
     emit_project(project, &built).map_err(|e| e.to_string())
 }
 
@@ -357,16 +359,19 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     prepared.install_into(&stage.join("plugins"))?;
     let commerce_bootstrap = stage.join("mu-plugins/spacepress-commerce.php");
     if built.schema.store.is_some() {
-        write(
-            &commerce_bootstrap,
-            runtime_file("wp-plugin/spacepress-commerce.php").expect("embedded commerce bootstrap"),
-        )?;
+        let commerce = runtime_file("wp-plugin/spacepress-commerce.php")?.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "missing runtime asset: wp-plugin/spacepress-commerce.php",
+            )
+        })?;
+        write(&commerce_bootstrap, commerce)?;
     } else if commerce_bootstrap.is_file() {
         std::fs::remove_file(commerce_bootstrap)?;
     }
     let plugins = stage.join("plugins");
     let generated = crate::app_plugin::sp_plugins(&built.schema);
-    let revision = crate::store::runtime_revision();
+    let revision = crate::store::try_runtime_revision()?;
     let previous_revision = std::fs::read(stage.join("spacepress-manifest.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -523,8 +528,9 @@ fn runtime_plugin_intact(directory: &Path, slug: &str) -> std::io::Result<bool> 
         return Ok(false);
     }
     let prefix = format!("{slug}/");
-    let mut expected: Vec<(String, u64)> = runtime_tree()
-        .into_iter()
+    let tree = runtime_tree()?;
+    let mut expected: Vec<(String, u64)> = tree
+        .iter()
         .filter_map(|(rel, bytes)| {
             rel.strip_prefix(&prefix)
                 .map(|rest| (rest.to_string(), bytes.len() as u64))
@@ -612,13 +618,13 @@ fn remove_empty_dirs(dir: &Path) -> std::io::Result<bool> {
 }
 
 /// What `spacepress check --json` answers: the `spacepress-diagnostics` envelope, and the build when it has
-/// no diagnostics. Compiles in memory and writes nothing.
-pub(crate) fn check(project: &Path, frozen: bool) -> (serde_json::Value, Option<Built>) {
+/// no diagnostics. Compiles in memory and writes nothing. With `types`, a project that compiles is also
+/// type-checked: its type errors are `typeDiagnostics` and make `ok` false.
+pub(crate) fn check(project: &Path, frozen: bool, types: bool) -> (serde_json::Value, Option<Built>) {
     let built = match load(project) {
         Err(diagnostics) => Err(diagnostics),
         Ok((program, generated)) => build_program(project, &program, &generated, frozen)
-            .and_then(|built| check_seed(project, &built).map(|()| built))
-            .map_err(|d| vec![d]),
+            .and_then(|built| check_seed(project, &built).map(|()| built).map_err(|d| vec![d])),
     };
     let mut envelope = diag::envelope(built.as_ref().err().map_or(&[], Vec::as_slice), project);
     if let Ok(built) = &built {
@@ -630,6 +636,15 @@ pub(crate) fn check(project: &Path, frozen: bool) -> (serde_json::Value, Option<
         && built.plugin_report.as_array().is_some_and(|p| !p.is_empty())
     {
         envelope["plugins"] = built.plugin_report.clone();
+    }
+    if types && let Ok(built) = &built {
+        let types = crate::typecheck::check(project, built);
+        if !types.diagnostics.is_empty() {
+            envelope["typeDiagnostics"] = serde_json::to_value(&types.diagnostics).expect("type diagnostics serialize");
+        }
+        if types.errors > 0 {
+            envelope["ok"] = false.into();
+        }
     }
     if let Ok(built) = &built
         && !built.lint_warnings.is_empty()
@@ -679,9 +694,9 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     }
     let frozen = frozen(args.frozen);
     if args.command == "check" && args.json {
-        let (envelope, built) = check(&project, frozen);
+        let (envelope, built) = check(&project, frozen, true);
         println!("{envelope}");
-        return if built.is_some() {
+        return if built.is_some() && envelope["ok"] == true {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(1)
@@ -703,27 +718,33 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     let _frontend = if args.command == "build" {
         match crate::frontend::prepare_styles(&project) {
             Ok(guard) => guard,
-            Err(d) => {
-                report(std::slice::from_ref(&d));
-                eprint!("{}", diag::render(&d, &project));
-                return ExitCode::FAILURE;
+            Err(diagnostics) => {
+                report(&diagnostics);
+                for d in &diagnostics {
+                    eprint!("{}", diag::render_with_code(d, &project));
+                }
+                return ExitCode::from(1);
             }
         }
     } else {
         None
     };
     let compile = if args.command == "build" { build_site } else { build };
-    let mut built = match compile(&project, frozen).and_then(|built| check_seed(&project, &built).map(|()| built)) {
+    let mut built = match compile(&project, frozen)
+        .and_then(|built| check_seed(&project, &built).map(|()| built).map_err(|d| vec![d]))
+    {
         Ok(b) => b,
-        Err(d) => {
-            report(std::slice::from_ref(&d));
+        Err(diagnostics) => {
+            report(&diagnostics);
             // `build` names the code in the heading; `check` keeps the plain `error:` others match on.
             let render = if args.command == "build" {
                 diag::render_with_code
             } else {
                 diag::render
             };
-            eprint!("{}", render(&d, &project));
+            for d in &diagnostics {
+                eprint!("{}", render(d, &project));
+            }
             return ExitCode::from(1);
         }
     };
@@ -736,12 +757,15 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
                     if files == 1 { "" } else { "s" }
                 );
                 built = match diag::isolated(|| {
-                    build(&project, frozen).and_then(|built| check_seed(&project, &built).map(|()| built))
+                    build(&project, frozen)
+                        .and_then(|built| check_seed(&project, &built).map(|()| built).map_err(|d| vec![d]))
                 }) {
                     Ok(b) => b,
-                    Err(d) => {
-                        report(std::slice::from_ref(&d));
-                        eprint!("{}", diag::render(&d, &project));
+                    Err(diagnostics) => {
+                        report(&diagnostics);
+                        for d in &diagnostics {
+                            eprint!("{}", diag::render(d, &project));
+                        }
                         return ExitCode::from(1);
                     }
                 };
@@ -775,6 +799,18 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             for h in built.hints.iter().chain(&agent_files) {
                 eprintln!("hint: {h}");
             }
+        }
+        let types = crate::typecheck::check(&project, &built);
+        for d in &types.diagnostics {
+            eprintln!("{d}");
+        }
+        if types.errors > 0 {
+            eprintln!(
+                "error: {} type error{}",
+                types.errors,
+                if types.errors == 1 { "" } else { "s" }
+            );
+            return ExitCode::from(1);
         }
         println!("ok: {} ({:.0?})", built.summary(), started.elapsed());
         return ExitCode::SUCCESS;
@@ -908,6 +944,16 @@ mod tests {
         std::fs::create_dir_all(project.path().join("sp/migrations")).unwrap();
         let error = read_previous(project.path(), &crate::layout::Layout::default()).unwrap_err();
         assert_eq!(error.message, "sp/migrations/ moved to sp/_generated/migrations/");
+
+        // Custom subdirectories still refuse a legacy `<dir>/migrations/` ledger.
+        std::fs::create_dir_all(project.path().join("cms/migrations")).unwrap();
+        let cms_err = read_previous(project.path(), &crate::layout::Layout::new("cms").unwrap()).unwrap_err();
+        assert_eq!(cms_err.message, "cms/migrations/ moved to cms/_generated/migrations/");
+
+        // Root-dir layout (`dir: "."`) never had a legacy SpacePress ledger, so a root `migrations/` dir is ignored.
+        std::fs::create_dir_all(project.path().join("migrations")).unwrap();
+        let root_prev = read_previous(project.path(), &crate::layout::Layout::new(".").unwrap()).unwrap();
+        assert!(root_prev.ids.is_empty());
     }
 
     /// Every changed file is linted, not only the first: a syntax error anywhere fails the build.

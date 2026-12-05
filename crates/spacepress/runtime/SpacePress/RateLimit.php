@@ -53,7 +53,13 @@ final class RateLimit {
 			$retry = $ends - $now;
 			throw new HttpError( 429, 'rate_limited', 'Too many requests. Try again in ' . $retry . ' second' . ( 1 === $retry ? '' : 's' ) . '.' );
 		}
-		$connection->onRollback( static fn () => $count() );
+		$reapply = static function () use ( &$reapply, $connection, $count ): void {
+			$count();
+			if ( $connection->inTransaction() ) {
+				$connection->onRollback( $reapply );
+			}
+		};
+		$connection->onRollback( $reapply );
 		if ( random_int( 0, 99 ) === 0 ) {
 			$connection->run( "DELETE FROM $table WHERE `ends` < ?", array( $now - 86400 ) );
 		}

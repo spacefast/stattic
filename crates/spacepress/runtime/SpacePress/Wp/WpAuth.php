@@ -61,7 +61,7 @@ final class WpAuth implements Auth {
 		$role = match ( true ) {
 			$user->has_cap( 'manage_options' ) => 'admin',
 			$user->has_cap( 'edit_others_posts' ) => 'editor',
-			$user->has_cap( 'publish_posts' ), $user->has_cap( 'edit_posts' ) => 'author',
+			$user->has_cap( 'publish_posts' ) => 'author',
 			in_array( 'sp_guest', (array) $user->roles, true ) => 'guest',
 			default => 'subscriber',
 		};

@@ -15,6 +15,8 @@ final class Site {
 	public const HISTORY = 'sp_deployments';
 	/** Option: deployments that are uploading or waiting to be made live, by ID. */
 	public const PENDING = 'sp_pending_deployments';
+	/** Option: the build ID that has prepared (migrated) the database and is awaiting finalization. */
+	public const PREPARED = 'sp_prepared_build';
 
 	/** Option: the random part of the store directory's name. */
 	public const KEY = 'sp_store_key';
@@ -235,16 +237,105 @@ final class Site {
 			&& is_dir( $root . '/app/' . $manifest['app'] . '/plugins/spacepress-app-' . $manifest['name'] );
 	}
 
-	/** This receiver has no checkout suspension or shipping-compatible selection/recovery yet. */
+	/**
+	 * Qualifies a commerce build before activation, mounting, or rollback.
+	 * Verifies the hosted manifest, table prefix length, active WooCommerce floor,
+	 * and legacy order storage compatibility (HPOS disabled).
+	 */
 	public static function checkCommerce( array $manifest ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$path   = self::root() . '/app/' . $manifest['app'] . '/manifest.json';
 		$hosted = json_decode( (string) @file_get_contents( $path ), true );
 		if ( ! is_array( $hosted ) || ( $hosted['format'] ?? null ) !== 'spacepress.hosted.v1' ) {
 			throw new \RuntimeException( 'The build is missing its hosted manifest. Upload it again.' );
 		}
-		if ( array_key_exists( 'woocommerce', $hosted['requires'] ?? array() ) ) {
-			throw new \RuntimeException( 'The SpacePress deployment receiver does not yet support commerce builds: managed shipping selection and recovery are not qualified. Use a qualified commerce host or a standalone local/plugin installation.' );
+		if ( ! array_key_exists( 'woocommerce', $hosted['requires'] ?? array() ) ) {
+			return;
 		}
+		global $wpdb;
+		if ( strlen( $wpdb->prefix ) > 20 ) {
+			throw new \RuntimeException( 'WooCommerce requires a WordPress table prefix of at most 20 characters.' );
+		}
+		$raw_constraint = is_string( $hosted['requires']['woocommerce'] ) ? $hosted['requires']['woocommerce'] : '';
+		$min_version    = ltrim( trim( $raw_constraint ), '>=^~ ' );
+		if ( '' === $min_version || preg_match( '/\A[0-9]+(?:\.[0-9]+)*\z/', $min_version ) !== 1 ) {
+			$min_version = '11.3.0';
+		}
+		$wc_version = defined( 'WC_VERSION' ) && is_string( WC_VERSION ) ? WC_VERSION : null;
+		if ( null === $wc_version ) {
+			$wc = Requirements::installed()['woocommerce'] ?? null;
+			if ( is_array( $wc ) && ! empty( $wc['active'] ) && is_string( $wc['version'] ?? null ) ) {
+				$wc_version = $wc['version'];
+			}
+		}
+		if ( null === $wc_version || version_compare( $wc_version, $min_version, '<' ) ) {
+			throw new \RuntimeException( "This commerce build requires WooCommerce {$min_version} or later to be installed and active." );
+		}
+		$hpos_values = $wpdb->get_col(
+			"SELECT option_value FROM {$wpdb->options} WHERE option_name IN ('woocommerce_custom_orders_table_enabled', 'woocommerce_custom_orders_table_data_sync_enabled')"
+		);
+		if ( '' !== $wpdb->last_error ) {
+			throw new \RuntimeException( 'Unable to verify WooCommerce order storage.' );
+		}
+		if ( ( is_array( $hpos_values ) && in_array( 'yes', $hpos_values, true ) )
+			|| 'yes' === get_option( 'woocommerce_custom_orders_table_enabled' )
+			|| 'yes' === get_option( 'woocommerce_custom_orders_table_data_sync_enabled' ) ) {
+			throw new \RuntimeException( 'SpacePress commerce requires legacy order storage with HPOS synchronization disabled. Change storage in WooCommerce after completing synchronization.' );
+		}
+	}
+
+	/**
+	 * Build IDs to retain during garbage collection: the live build, the baseline build,
+	 * the newest `$retain` distinct valid builds from history, and any non-expired pending builds.
+	 * Only builds whose current-format manifest exists on disk are included so Store::gc() never throws.
+	 *
+	 * @return list<string>
+	 */
+	public static function retainedBuilds( int $retain = 5 ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$root = self::root();
+		if ( null === $root ) {
+			return array();
+		}
+		$retain   = max( 1, $retain );
+		$kept     = array();
+		$eligible = static function ( mixed $id ) use ( $root ): bool {
+			if ( ! self::validId( $id ) || ! is_file( $root . '/build/' . $id . '.json' ) ) {
+				return false;
+			}
+			try {
+				$manifest = self::manifest( (string) $id );
+
+				return null !== $manifest && ! Legacy::build( $manifest );
+			} catch ( \Throwable ) {
+				return false;
+			}
+		};
+		$add      = static function ( mixed $id ) use ( &$kept, $eligible ): void {
+			if ( is_string( $id ) && ! isset( $kept[ $id ] ) && $eligible( $id ) ) {
+				$kept[ $id ] = true;
+			}
+		};
+		$add( self::live() );
+		$add( self::baseline() );
+		$add( self::prepared() );
+		$history_kept = array();
+		foreach ( array_reverse( self::history() ) as $entry ) {
+			if ( count( $history_kept ) >= $retain ) {
+				break;
+			}
+			$id = $entry['build'] ?? null;
+			if ( is_string( $id ) && ! isset( $history_kept[ $id ] ) && $eligible( $id ) ) {
+				$history_kept[ $id ] = true;
+				$kept[ $id ]         = true;
+			}
+		}
+		$now = time();
+		foreach ( self::pending() as $record ) {
+			if ( (int) ( $record['expires'] ?? 0 ) > $now ) {
+				$add( $record['build'] ?? null );
+			}
+		}
+
+		return array_keys( $kept );
 	}
 
 	/** Whether the build has been initialized on this site, so it can be made live without installing. */
@@ -268,6 +359,13 @@ final class Site {
 		return is_array( $pending ) ? array_filter( $pending, 'is_array' ) : array();
 	}
 
+	/** Build ID that has already run migrations during `prepare` and owns the migrated baseline until finalized. */
+	public static function prepared(): ?string {
+		$build = get_option( self::PREPARED );
+
+		return self::validId( $build ) ? $build : null;
+	}
+
 	/**
 	 * The build the next one is compiled against: the one deployed last, whether or not its files are
 	 * still in the store, because the database is at its schema. Making an earlier build live again
@@ -283,38 +381,206 @@ final class Site {
 		return self::live();
 	}
 
+	/** @var array<string, array{table: string, key: string, owner: string, ttl: int, expires: int, lost: bool}> active deployment leases held in this request */
+	private static array $active_leases = array();
+
 	/**
-	 * Run $fn as the only writer of this site's deployments: creating one, making a build live and
-	 * making an earlier one live again each read what is stored and write it back. The lock is the
-	 * store's own (`<store>/.lock`, the one the compiler and the loader take). What another request
-	 * wrote while this one waited is read from the database again.
+	 * Run $fn as the only writer of this site's deployments across containers: acquires an atomic
+	 * lease row in `{prefix}sp__locks` (paired with MySQL `GET_LOCK()` when supported), and also
+	 * takes `<store>/.lock` when a local build store exists for single-node compiler coordination.
+	 * Re-verifies lease ownership after acquiring the local flock so a delayed waiter never enters
+	 * `$fn` after its lease expired.
 	 */
-	public static function locked( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		// A site with no store has no deployment to lock: {@see Receiver::create()} makes it first.
-		$root = self::root() ?? throw new \RuntimeException( 'This site has no SpacePress build store yet' );
-		Trees::prepare( $root );
-		$handle = fopen( $root . '/.lock', 'c' );
-		if ( false === $handle || ! flock( $handle, LOCK_EX ) ) {
-			throw new \RuntimeException( 'Cannot lock the SpacePress build store' );
+	public static function locked( callable $fn, string $name = 'deploy', int $seconds = 30, int $lease_seconds = 180, bool $store_lock = true ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
+		global $wpdb;
+		$table = $wpdb->prefix . 'sp__locks';
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+		$created = $wpdb->query( "CREATE TABLE IF NOT EXISTS `$table` (`name` VARCHAR(191) NOT NULL, `owner` CHAR(32) NOT NULL, `acquired_at` BIGINT UNSIGNED NOT NULL, `expires_at` BIGINT UNSIGNED NOT NULL, PRIMARY KEY (`name`), KEY `expires_at` (`expires_at`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
+		if ( false === $created ) {
+			$err = '' !== $wpdb->last_error ? $wpdb->last_error : 'database error';
+			throw new \RuntimeException( "Cannot prepare SpacePress deployment lock table $table: $err" );
 		}
+		$lock_key   = 'spacepress:site:' . substr( hash( 'sha256', DB_NAME . ':' . $wpdb->prefix . ':' . $name ), 0, 40 );
+		$owner      = bin2hex( random_bytes( 16 ) );
+		$ttl        = max( $lease_seconds, $seconds + 60, 120 );
+		$deadline   = microtime( true ) + max( 0, $seconds );
+		$acquired   = false;
+		$mysql_lock = false;
+		$try_mysql  = ! ( $wpdb->dbh instanceof \PDO );
+		$expires    = 0;
+		while ( true ) {
+			$got_mysql = false;
+			if ( $try_mysql ) {
+				$wait     = max( 0, (int) ceil( $deadline - microtime( true ) ) );
+				$prev_sup = $wpdb->suppress_errors( true );
+				try {
+					$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $lock_key, $wait ) );
+					$err = (string) $wpdb->last_error;
+				} finally {
+					$wpdb->suppress_errors( $prev_sup );
+				}
+				if ( '' !== $err || null === $got ) {
+					$try_mysql = false;
+				} elseif ( 1 !== (int) $got ) {
+					if ( 0 === $wait || microtime( true ) >= $deadline ) {
+						throw new LockBusy( 'Another SpacePress deployment operation is currently in progress; try again shortly.' );
+					}
+					usleep( 50_000 );
+					continue;
+				} else {
+					$got_mysql = true;
+				}
+			}
+			$now     = time();
+			$expires = $now + $ttl;
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+			$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM `$table` WHERE `name` = %s AND `expires_at` <= %d", $lock_key, $now ) );
+			if ( false === $deleted ) {
+				if ( $got_mysql ) {
+					$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_key ) );
+				}
+				$del_err = (string) $wpdb->last_error;
+				if ( ! str_contains( $del_err, 'database is locked' ) && ! str_contains( $del_err, 'database table is locked' ) ) {
+					throw new \RuntimeException( 'Cannot clean expired SpacePress deployment locks: ' . ( '' !== $del_err ? $del_err : 'database error' ) );
+				}
+			}
+			$previous = $wpdb->suppress_errors( true );
+			try {
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+				$inserted = $wpdb->query( $wpdb->prepare( "INSERT INTO `$table` (`name`, `owner`, `acquired_at`, `expires_at`) VALUES (%s, %s, %d, %d)", $lock_key, $owner, $now, $expires ) );
+				$err      = (string) $wpdb->last_error;
+				$errno    = $wpdb->dbh instanceof \mysqli ? (int) $wpdb->dbh->errno : 0;
+			} finally {
+				$wpdb->suppress_errors( $previous );
+			}
+			if ( 1 === $inserted ) {
+				$acquired   = true;
+				$mysql_lock = $got_mysql;
+				break;
+			}
+			if ( $got_mysql ) {
+				$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_key ) );
+			}
+			$contention = 1062 === $errno
+				|| str_contains( $err, 'Duplicate entry' )
+				|| str_contains( $err, 'UNIQUE constraint failed' )
+				|| str_contains( $err, 'PRIMARY KEY constraint failed' )
+				|| str_contains( $err, 'database is locked' )
+				|| str_contains( $err, 'database table is locked' );
+			if ( ! $contention ) {
+				throw new \RuntimeException( 'Cannot acquire SpacePress deployment lock: ' . ( '' !== $err ? $err : 'database error' ) );
+			}
+			if ( microtime( true ) >= $deadline ) {
+				throw new LockBusy( 'Another SpacePress deployment operation is currently in progress; try again shortly.' );
+			}
+			usleep( 50_000 );
+		}
+		self::$active_leases[ $name ] = array(
+			'table'   => $table,
+			'key'     => $lock_key,
+			'owner'   => $owner,
+			'ttl'     => $ttl,
+			'expires' => $expires,
+			'lost'    => false,
+		);
+		$handle                       = null;
 		try {
-			foreach ( array( self::LIVE, self::HISTORY, self::PENDING, 'alloptions', 'notoptions' ) as $cached ) {
+			if ( 'deploy' === $name && $store_lock ) {
+				// A site with no store has no deployment to lock: {@see Receiver::create()} makes it first.
+				$root = self::root() ?? throw new \RuntimeException( 'This site has no SpacePress build store yet' );
+				Trees::prepare( $root );
+				$handle = fopen( $root . '/.lock', 'c' );
+				if ( false === $handle || ! flock( $handle, LOCK_EX ) ) {
+					throw new \RuntimeException( 'Cannot lock the SpacePress build store' );
+				}
+				// Re-verify DB lease ownership after blocking on the local flock so a delayed waiter
+				// cannot invoke $fn after another node took over the deployment lease.
+				self::assertLease( $name );
+			}
+			foreach ( array( self::LIVE, self::HISTORY, self::PENDING, self::PREPARED, 'alloptions', 'notoptions' ) as $cached ) {
 				wp_cache_delete( $cached, 'options' );
 			}
 
 			return $fn();
 		} finally {
-			flock( $handle, LOCK_UN );
-			fclose( $handle );
+			unset( self::$active_leases[ $name ] );
+			if ( is_resource( $handle ) ) {
+				flock( $handle, LOCK_UN );
+				fclose( $handle );
+			}
+			if ( $acquired ) {
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+				$wpdb->query( $wpdb->prepare( "DELETE FROM `$table` WHERE `name` = %s AND `owner` = %s", $lock_key, $owner ) );
+				if ( $mysql_lock ) {
+					$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_key ) );
+				}
+			}
 		}
 	}
 
 	/**
-	 * Make a build the live one and record who did it. Call it inside {@see locked()}. The history is
-	 * written first: a request that dies between the two writes leaves the old code live with the
-	 * right baseline, never new code beside a baseline the database has moved past.
+	 * Verify (and renew when needed) that this process still owns the active `$name` deployment lease
+	 * and that `expires_at` is in the future. Throws if the lease was lost or expired.
+	 */
+	public static function assertLease( string $name = 'deploy', bool $renew = true ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
+		if ( ! isset( self::$active_leases[ $name ] ) ) {
+			return;
+		}
+		$lease = self::$active_leases[ $name ];
+		if ( ! empty( $lease['lost'] ) ) {
+			throw new \RuntimeException( "Lost SpacePress deployment lock lease ($name); another worker may have taken over." );
+		}
+		global $wpdb;
+		$now   = time();
+		$table = $lease['table'];
+		if ( $renew && $now + $lease['ttl'] > $lease['expires'] ) {
+			$new_expires = $now + $lease['ttl'];
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+			$updated = $wpdb->query( $wpdb->prepare( "UPDATE `$table` SET `expires_at` = %d WHERE `name` = %s AND `owner` = %s AND `expires_at` > %d", $new_expires, $lease['key'], $lease['owner'], $now ) );
+			if ( 1 !== $updated ) {
+				self::$active_leases[ $name ]['lost'] = true;
+				throw new \RuntimeException( "Lost SpacePress deployment lock lease ($name); another worker may have taken over." );
+			}
+			self::$active_leases[ $name ]['expires'] = $new_expires;
+
+			return;
+		}
+		$suffix = $wpdb->dbh instanceof \PDO ? '' : ' FOR UPDATE';
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+		$still_held = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM `$table` WHERE `name` = %s AND `owner` = %s AND `expires_at` > %d LIMIT 1$suffix", $lease['key'], $lease['owner'], $now ) );
+		if ( null === $still_held ) {
+			self::$active_leases[ $name ]['lost'] = true;
+			throw new \RuntimeException( "Lost SpacePress deployment lock lease ($name); another worker may have taken over." );
+		}
+	}
+
+	/**
+	 * Persist `Site::PREPARED` before migrations begin and confirm the reservation was saved under
+	 * the active deployment lease.
+	 */
+	public static function reservePrepared( string $build ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
+		self::assertLease( 'deploy' );
+		$saved = update_option( self::PREPARED, $build, false );
+		if ( ! $saved ) {
+			wp_cache_delete( self::PREPARED, 'options' );
+			wp_cache_delete( 'alloptions', 'options' );
+			if ( self::prepared() !== $build ) {
+				throw new \RuntimeException( 'Cannot persist SpacePress prepared build reservation.' );
+			}
+		}
+	}
+
+	/**
+	 * Make a build the live one and record who did it. Call it inside {@see locked()}.
+	 * Runs inside one DB transaction fenced by an exclusive row lock on the active deploy lease row
+	 * so a former holder cannot overwrite `HISTORY` or `LIVE` after lease takeover, confirms both
+	 * options persisted before clearing `PREPARED`, and never clears `PREPARED` via rollback.
 	 */
 	public static function makeLive( string $build, array $manifest, string $kind ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( 'rollback' === $kind && self::prepared() === $build ) {
+			throw new \RuntimeException( "Build $build has prepared migrations awaiting finalization and must be finalized through deployment activation, not rollback." );
+		}
+		global $wpdb;
 		$history   = self::history();
 		$history[] = array(
 			'build'    => $build,
@@ -324,8 +590,77 @@ final class Site {
 			'user'     => get_current_user_id(),
 			'kind'     => $kind,
 		);
-		update_option( self::HISTORY, $history, false );
-		update_option( self::LIVE, $build, true );
+		$own_tx    = ! ( $wpdb->dbh instanceof \PDO && $wpdb->dbh->inTransaction() );
+		if ( $own_tx ) {
+			$started = $wpdb->query( 'START TRANSACTION' );
+			if ( false === $started ) {
+				throw new \RuntimeException( 'Cannot start database transaction to publish SpacePress build.' );
+			}
+		}
+		try {
+			// Fence HISTORY, LIVE, and PREPARED atomically against the active deploy lease row.
+			if ( isset( self::$active_leases['deploy'] ) ) {
+				$lease = self::$active_leases['deploy'];
+				if ( ! empty( $lease['lost'] ) ) {
+					throw new \RuntimeException( 'Lost SpacePress deployment lock lease (deploy); another worker may have taken over.' );
+				}
+				$now   = time();
+				$table = $lease['table'];
+				if ( $wpdb->dbh instanceof \PDO ) {
+					$new_expires = max( $now + $lease['ttl'], $lease['expires'] );
+					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+					$updated = $wpdb->query( $wpdb->prepare( "UPDATE `$table` SET `expires_at` = %d WHERE `name` = %s AND `owner` = %s AND `expires_at` > %d", $new_expires, $lease['key'], $lease['owner'], $now ) );
+					if ( 1 !== $updated ) {
+						self::$active_leases['deploy']['lost'] = true;
+						throw new \RuntimeException( 'Lost SpacePress deployment lock lease (deploy); another worker may have taken over.' );
+					}
+					self::$active_leases['deploy']['expires'] = $new_expires;
+				} else {
+					// InnoDB X-lock on the lease row excludes takeover until COMMIT.
+					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
+					$row = $wpdb->get_row( $wpdb->prepare( "SELECT `owner`, `expires_at` FROM `$table` WHERE `name` = %s FOR UPDATE", $lease['key'] ), ARRAY_A );
+					if ( ! is_array( $row ) || ( $row['owner'] ?? null ) !== $lease['owner'] || (int) ( $row['expires_at'] ?? 0 ) <= $now ) {
+						self::$active_leases['deploy']['lost'] = true;
+						throw new \RuntimeException( 'Lost SpacePress deployment lock lease (deploy); another worker may have taken over.' );
+					}
+				}
+			}
+
+			$history_ok = update_option( self::HISTORY, $history, false );
+			if ( ! $history_ok ) {
+				wp_cache_delete( self::HISTORY, 'options' );
+				wp_cache_delete( 'alloptions', 'options' );
+				if ( self::history() !== $history ) {
+					throw new \RuntimeException( 'Cannot record SpacePress deployment history; prepared state preserved.' );
+				}
+			}
+			$live_ok = update_option( self::LIVE, $build, true );
+			if ( ! $live_ok ) {
+				wp_cache_delete( self::LIVE, 'options' );
+				wp_cache_delete( 'alloptions', 'options' );
+				if ( self::live() !== $build ) {
+					throw new \RuntimeException( 'Cannot update live SpacePress build; prepared state preserved.' );
+				}
+			}
+			// Clear the prepared reservation only on normal deployment finalization after both HISTORY and LIVE are persisted.
+			if ( 'deploy' === $kind ) {
+				delete_option( self::PREPARED );
+			}
+			if ( $own_tx ) {
+				$committed = $wpdb->query( 'COMMIT' );
+				if ( false === $committed ) {
+					throw new \RuntimeException( 'Cannot commit SpacePress build publication.' );
+				}
+			}
+		} catch ( \Throwable $e ) {
+			if ( $own_tx ) {
+				$wpdb->query( 'ROLLBACK' );
+			}
+			foreach ( array( self::LIVE, self::HISTORY, self::PREPARED, 'alloptions', 'notoptions' ) as $cached ) {
+				wp_cache_delete( $cached, 'options' );
+			}
+			throw $e;
+		}
 		// Every page may render differently now: page caches and the edge purge the whole host, once,
 		// when this request ends (nothing is announced where no page cache listens).
 		if ( method_exists( \SpacePress\Wp\Purges::class, 'everything' ) ) {
@@ -467,4 +802,9 @@ final class Site {
 	public static function passwords(): bool {
 		return function_exists( 'wp_is_application_passwords_available' ) && wp_is_application_passwords_available();
 	}
+}
+
+/** Raised by {@see Site::locked()} when another worker holds the requested deployment lock past the wait budget. */
+// phpcs:ignore Generic.Files.OneObjectStructurePerFile.MultipleFound -- Keep the existing autoload and declaration layout.
+final class LockBusy extends \RuntimeException {
 }

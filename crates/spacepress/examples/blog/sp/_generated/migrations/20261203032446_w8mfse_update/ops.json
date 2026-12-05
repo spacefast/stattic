@@ -1,0 +1,241 @@
+{
+  "version": 1,
+  "id": "20261203032446_w8mfse_update",
+  "ops": [
+    {
+      "op": "createTable",
+      "table": "sp__meta_authors",
+      "physicalTable": "{prefix}sp__meta_authors",
+      "def": {
+        "editor": false,
+        "drafts": false,
+        "softDelete": true,
+        "shadow": {
+          "collection": "authors"
+        },
+        "columns": {
+          "post_id": {
+            "type": "integer",
+            "notNull": true,
+            "primaryKey": true,
+            "autoIncrement": false,
+            "unique": false,
+            "unsigned": true,
+            "max": null,
+            "default": null,
+            "references": null
+          },
+          "_live": {
+            "type": "boolean",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "default": true,
+            "references": null
+          },
+          "email": {
+            "type": "email",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": true,
+            "max": 191.0,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "bio": {
+            "type": "text",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": 500.0,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "avatar": {
+            "type": "media",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "userId": {
+            "type": "integer",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          }
+        },
+        "queried": [
+          "userId"
+        ]
+      }
+    },
+    {
+      "op": "createTable",
+      "table": "sp__meta_posts",
+      "physicalTable": "{prefix}sp__meta_posts",
+      "def": {
+        "editor": false,
+        "drafts": false,
+        "softDelete": true,
+        "shadow": {
+          "collection": "posts"
+        },
+        "columns": {
+          "post_id": {
+            "type": "integer",
+            "notNull": true,
+            "primaryKey": true,
+            "autoIncrement": false,
+            "unique": false,
+            "unsigned": true,
+            "max": null,
+            "default": null,
+            "references": null
+          },
+          "_live": {
+            "type": "boolean",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "default": true,
+            "references": null
+          },
+          "excerpt": {
+            "type": "text",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": 300.0,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "cover": {
+            "type": "media",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "tags": {
+            "type": "select",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "authorId": {
+            "type": "integer",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": {
+              "table": "authors",
+              "column": "id",
+              "onDelete": "set null",
+              "onUpdate": null,
+              "unsigned": true
+            }
+          },
+          "seo": {
+            "type": "group",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "deck": {
+            "type": "file",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "gallery": {
+            "type": "repeater",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "sections": {
+            "type": "blocks",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "createdAt": {
+            "type": "timestamp",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          },
+          "updatedAt": {
+            "type": "timestamp",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "enum": null,
+            "default": null,
+            "references": null
+          }
+        }
+      }
+    }
+  ]
+}

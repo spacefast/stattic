@@ -581,22 +581,30 @@ final class Kinds {
 		return $post instanceof \WP_Post ? MarkdownTwins::post( $post ) : null;
 	}
 
+	/**
+	 * Lightweight in-memory schema metadata (`name`, `kinds`, `globals`) for SpacePress Admin boot.
+	 *
+	 * Skips diagnostic `Extensions::schemaDescribe` hooks (`pendingMigrations` / `information_schema`,
+	 * `Sync\Module::siteId` `INSERT IGNORE`, `storageProblems`, etc.) while keeping hidden-column
+	 * stripping and field-access summaries intact.
+	 */
+	public static function describe_admin( Plugin $plugin ): array {
+		$model = $plugin->schema->describe_model();
+		$model = \SpacePress\Auth\Module::describe( $model );
+		$model = \SpacePress\FieldAccess::describe( $model );
+
+		return array(
+			'name'    => $plugin->schema->name(),
+			'kinds'   => self::describe_kinds( $plugin, $model['collections'] ),
+			'globals' => $model['globals'],
+		);
+	}
+
 	/** `GET /wp-json/spacepress/v1`: the app's kinds (with their routes), fields, globals and actions. */
 	public static function describe( Plugin $plugin ): array {
 		$described = \SpacePress\Extensions::describe( $plugin->schema->describe() );
-		$kinds     = array();
-		foreach ( self::all( $plugin ) as $name => $kind ) {
-			$kinds[ $name ] = array(
-				'route' => $kind['route'],
-				'type'  => self::first( $kind ) ? $kind['type'] : 'builtin',
-			)
-				+ ( self::first( $kind ) ? ( $described['collections'][ $kind['spec']['key'] ?? $name ] ?? $described['collections'][ $name ] ?? array() ) : array() );
-		}
-		$kinds['settings'] = array(
-			'route' => '/wp/v2/settings',
-			'type'  => 'builtin',
-		);
-		$actions           = array();
+		$kinds     = self::describe_kinds( $plugin, $described['collections'] ?? array() );
+		$actions   = array();
 		foreach ( $plugin->schema->actions() as $name => $a ) {
 			if ( ( $a['signature'] ?? null ) !== null ) {
 				continue;
@@ -625,6 +633,29 @@ final class Kinds {
 				'globals' => $described['globals'] ?? array(),
 				'actions' => $actions,
 			);
+	}
+
+	/**
+	 * Build the facade `kinds` map from already-described collection specs.
+	 *
+	 * @param array<string, array> $collections
+	 * @return array<string, array>
+	 */
+	private static function describe_kinds( Plugin $plugin, array $collections ): array {
+		$kinds = array();
+		foreach ( self::all( $plugin ) as $name => $kind ) {
+			$kinds[ $name ] = array(
+				'route' => $kind['route'],
+				'type'  => self::first( $kind ) ? $kind['type'] : 'builtin',
+			)
+				+ ( self::first( $kind ) ? ( $collections[ $kind['spec']['key'] ?? $name ] ?? $collections[ $name ] ?? array() ) : array() );
+		}
+		$kinds['settings'] = array(
+			'route' => '/wp/v2/settings',
+			'type'  => 'builtin',
+		);
+
+		return $kinds;
 	}
 
 	private static function text( mixed $v ): mixed {

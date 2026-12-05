@@ -181,7 +181,7 @@ final class Api {
 		if ( 'sign-in/password' === $op && 'POST' === $method ) {
 			$login = $this->field( $r, 'login', 254 );
 			$this->security->limit(
-				'password:' . ( $_SERVER['REMOTE_ADDR'] ?? '' ),
+				'password:' . Security::clientIp(),
 			);
 			$this->security->limit( 'password-account:' . strtolower( $login ) );
 			$password = $this->field( $r, 'password', 1024 );
@@ -202,7 +202,7 @@ final class Api {
 		if ( 'sign-in/email' === $op && 'POST' === $method ) {
 			$email = Accounts::email( $this->field( $r, 'email', 254 ) );
 			$this->security->limit(
-				'mail-ip:' . ( $_SERVER['REMOTE_ADDR'] ?? '' ),
+				'mail-ip:' . Security::clientIp(),
 				20,
 			);
 			$this->security->limit( 'mail:' . $email, 5 );
@@ -231,7 +231,7 @@ final class Api {
 			);
 		}
 		if ( 'sign-in/mfa' === $op && 'POST' === $method ) {
-			$this->security->limit( 'mfa:' . ( $_SERVER['REMOTE_ADDR'] ?? '' ) );
+			$this->security->limit( 'mfa:' . Security::clientIp() );
 			$code = $this->field( $r, 'code', 100 );
 			// The challenge is consumed in its own transaction (failed attempts must count), then
 			// factor and session run under the account lock with the challenge rechecked: a password
@@ -268,7 +268,7 @@ final class Api {
 		}
 		if ( 'sign-in/passkey/options' === $op && 'POST' === $method ) {
 			$this->security->limit(
-				'passkey:' . ( $_SERVER['REMOTE_ADDR'] ?? '' ),
+				'passkey:' . Security::clientIp(),
 				20,
 			);
 			return ( new Passkeys( $this->db, $this->security ) )->options( null );

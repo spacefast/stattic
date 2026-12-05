@@ -258,9 +258,10 @@ impl Compiler<'_, '_> {
 }
 
 impl Compiler<'_, '_> {
-    /// Imported JavaScript `async` and `function*` bodies run behind the promise/iterator runtime.
+    /// `async` functions (in both authored TypeScript and imported JavaScript) and imported
+    /// JavaScript `function*` bodies run behind the promise/iterator runtime.
     pub(super) fn suspends(&self, f: &Func) -> bool {
-        (f.is_async || f.is_generator) && self.javascript_module(f.module)
+        f.is_async || (f.is_generator && self.javascript_module(f.module))
     }
 
     /// A generator body must be a PHP Generator even when no `yield` is reached.
@@ -271,8 +272,17 @@ impl Compiler<'_, '_> {
         format!("{}if (false) {{ yield; }}\n", pad(indent))
     }
 
+    pub(super) fn mark_uses_jobs(&mut self) {
+        self.uses_jobs = true;
+        if !self.current.is_empty() {
+            self.job_functions.insert(self.current.clone());
+        }
+    }
+
     fn suspending_kind(&mut self, f: &Func) -> &'static str {
-        self.uses_jobs |= f.is_async;
+        if f.is_async {
+            self.mark_uses_jobs();
+        }
         match (f.is_async, f.is_generator) {
             (true, true) => "\\SpacePress\\JsAsyncGenerator",
             (false, true) => "\\SpacePress\\JsGenerator",
@@ -320,9 +330,29 @@ impl Compiler<'_, '_> {
         Ok(Out::atom(php, Ty::Dynamic))
     }
 
-    /// Every root starts on an empty queue and, when generated code can queue jobs, finishes it.
+    fn reaches_jobs(&self, root: &str) -> bool {
+        let mut seen = HashSet::new();
+        let mut stack = vec![root.to_string()];
+        while let Some(name) = stack.pop() {
+            if self.job_functions.contains(&name) {
+                return true;
+            }
+            for callee in self.calls.get(&name).into_iter().flatten() {
+                if seen.insert(callee.clone()) {
+                    stack.push(callee.clone());
+                }
+            }
+        }
+        false
+    }
+
+    /// Every root reaching code that queues or awaits jobs runs inside `JsJobs::run`, starting on
+    /// an empty queue and finishing it before returning.
     pub(super) fn wrap_roots_with_job_queue(&mut self, roots: &[(Slot, String)]) {
         for (_, name) in roots {
+            if !self.reaches_jobs(name) {
+                continue;
+            }
             // Source paths in PHPDoc can contain declaration-like text. Only match
             // an emitted declaration at the start of a line.
             let header = format!("\nfunction {name}(");

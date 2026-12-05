@@ -278,18 +278,22 @@ fn rewrite_dir(content: &str, layout: &crate::layout::Layout) -> String {
     if layout.is_default() {
         return content.to_string();
     }
-    let dir = layout.root();
+    let root_label = if layout.is_root() {
+        "the project root".to_string()
+    } else {
+        format!("`{}/`", layout.root())
+    };
     content
-        .replace("./sp/_generated/", &format!("./{dir}/_generated/"))
-        .replace("sp/_generated/", &format!("{dir}/_generated/"))
-        .replace("sp/app/", &format!("{dir}/app/"))
-        .replace("sp/components/", &format!("{dir}/components/"))
-        .replace("sp/tables.ts", &format!("{dir}/tables.ts"))
-        .replace("sp/shop.ts", &format!("{dir}/shop.ts"))
-        .replace("sp/DATABASE.md", &format!("{dir}/DATABASE.md"))
-        .replace("sp/API.md", &format!("{dir}/API.md"))
-        .replace("`sp/`", &format!("`{dir}/`"))
-        .replace("\"sp/**/*.ts\"", &format!("\"{dir}/**/*.ts\""))
+        .replace("./sp/_generated/", &format!("./{}/", layout.generated()))
+        .replace("sp/_generated/", &format!("{}/", layout.generated()))
+        .replace("sp/app/", &format!("{}/", layout.app()))
+        .replace("sp/components/", &format!("{}/", layout.components()))
+        .replace("sp/tables.ts", &layout.rel("tables.ts"))
+        .replace("sp/shop.ts", &layout.rel("shop.ts"))
+        .replace("sp/DATABASE.md", &layout.rel("DATABASE.md"))
+        .replace("sp/API.md", &layout.rel("API.md"))
+        .replace("`sp/`", &root_label)
+        .replace("\"sp/**/*.ts\"", &format!("\"{}\"", layout.rel("**/*.ts")))
 }
 
 /// Why `file` doesn't belong in a project with this schema, or None when it does.

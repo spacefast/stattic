@@ -566,8 +566,9 @@ final class TableController extends \WP_REST_Controller {
 			}
 			$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
 			$db     = $this->db();
+			$run    = in_array( strtoupper( $request->get_method() ), array( 'GET', 'HEAD' ), true ) ? $db->reading( ... ) : $db->transaction( ... );
 
-			return $db->transaction(
+			return $run(
 				function () use ( $db, $viewer, $fn ) {
 					$previous = $db->actor();
 					$db->setActor( $viewer->user );

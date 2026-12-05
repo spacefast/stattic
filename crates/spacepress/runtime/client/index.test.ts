@@ -1996,6 +1996,69 @@ test("useQuery keeps data through a network failure and drops it when the server
   assert.equal(changed, 4);
 });
 
+test("createHooks keeps cached get(id) misses in 404 state and never selects mutation cache from last rendered query", async () => {
+  const { createHooks } = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "react.ts")).href);
+  const makeReact = () => ({
+    useMemo: (factory: () => unknown) => factory(),
+    useSyncExternalStore: (subscribe: (onChange: () => void) => () => void, snapshot: () => unknown) => {
+      const stop = subscribe(() => {});
+      const out = snapshot();
+      stop();
+      return out;
+    },
+    useRef: (current: unknown) => ({ current }),
+    useState: (s: unknown) => [s, () => {}],
+    useCallback: (fn: unknown) => fn,
+    useEffect: (fn: () => void) => fn(),
+    useLayoutEffect: (fn: () => void) => fn(),
+  });
+  liveServer((q) => (q.op === "get" ? null : [{ id: 1, title: q.kind }]));
+  const clientA = mod.createClient({ url, realtime: { transport: false, pollMs: false } });
+  const clientB = mod.createClient({ url, realtime: { transport: false, pollMs: false } });
+
+  // Warm cached 404 miss for get(999) on clientA.
+  const stopMiss = clientA.posts.get(999).subscribe(() => {}, () => {});
+  await tick();
+  stopMiss();
+
+  const hooks = createHooks(makeReact());
+  const miss = hooks.useQuery(clientA.posts.get(999));
+  assert.equal(miss.data, undefined, "cached get(id) miss must not return data: null");
+  assert.equal(miss.loading, false);
+  assert.equal(miss.error?.status, 404, "cached get(id) miss preserves 404 not-found state on initial render");
+
+  // Warm lists on both clientA and clientB; render clientB last.
+  const stopA = clientA.posts.list().subscribe(() => {});
+  const stopB = clientB.posts.list().subscribe(() => {});
+  await tick();
+  hooks.useQuery(clientA.posts.list());
+  hooks.useQuery(clientB.posts.list());
+
+  // Untargeted store.updateKind without an explicit client must refuse rather than mutating clientB (last rendered).
+  const unbound = hooks.useMutation(async () => "ok", {
+    optimistic(store: any) {
+      store.updateKind("posts", () => [{ id: 99, title: "wrong" }]);
+    },
+  });
+  await assert.rejects(() => unbound.mutate(), TypeError);
+  assert.deepEqual(clientB.cache.get(clientB.posts.list()), [{ id: 1, title: "posts" }], "clientB must remain untouched");
+
+  // Passing explicit client targets clientA only, never clientB.
+  const boundA = hooks.useMutation(async () => {
+    assert.deepEqual(clientA.cache.get(clientA.posts.list()), [{ id: 42, title: "optimistic-A" }]);
+    assert.deepEqual(clientB.cache.get(clientB.posts.list()), [{ id: 1, title: "posts" }]);
+    return "ok";
+  }, {
+    client: clientA,
+    optimistic(store: any) {
+      store.updateKind("posts", () => [{ id: 42, title: "optimistic-A" }]);
+    },
+  });
+  await boundA.mutate();
+  stopA();
+  stopB();
+});
+
 // pageRead: SpacePress's own `<Live>` regions (docs/decisions/2026-11-14-live-regions.md).
 
 test("pageRead: a page read is keyed apart from every kind read, and asks with { op: page, args: { url, region } }", async () => {

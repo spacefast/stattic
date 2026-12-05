@@ -12,6 +12,7 @@ const kitchen = defineStyle({
 
 export default defineConfig({
   name: "kitchen-sink",
+  license: "MIT",
   // What anyone may see about the kitchen, even before signing in. The logo is the whisk the app
   // already draws; the favicon and Open Graph image are found by their conventional names.
   meta: {

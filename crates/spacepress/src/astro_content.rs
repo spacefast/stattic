@@ -131,7 +131,7 @@ const RESERVED: &[(&str, &str)] = &[
 
 /// Collection names SpacePress serves a route of its own under (extract.rs `RESERVED_COLLECTIONS`).
 const RESERVED_KINDS: &[&str] = &[
-    "media", "files", "globals", "actions", "me", "_schema", "auth", "services", "search",
+    "media", "files", "globals", "actions", "me", "_schema", "auth", "services", "search", "cache",
 ];
 /// WordPress post types are at most 20 characters, and SpacePress's are `sp_<name>`.
 const MAX_NAME: usize = 20 - "sp_".len();

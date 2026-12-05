@@ -319,6 +319,10 @@ impl Compiler<'_, '_> {
                         Ty::Iter(Box::new(self.resolve_ann(t, module, generics)?))
                     }
                     ("Date", []) => Ty::Date,
+                    ("Intl.DateTimeFormat", []) => Ty::Intl(crate::types::IntlKind::DateTimeFormat),
+                    ("Intl.NumberFormat", []) => Ty::Intl(crate::types::IntlKind::NumberFormat),
+                    ("Intl.Collator", []) => Ty::Intl(crate::types::IntlKind::Collator),
+                    ("Intl.PluralRules", []) => Ty::Intl(crate::types::IntlKind::PluralRules),
                     ("RegExp", []) => Ty::Regex,
                     ("AbortController", []) => Ty::AbortController,
                     ("AbortSignal", []) => Ty::AbortSignal,

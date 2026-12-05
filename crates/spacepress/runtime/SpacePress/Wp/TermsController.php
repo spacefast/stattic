@@ -51,21 +51,81 @@ final class TermsController extends \WP_REST_Terms_Controller {
 
 	public function get_items( $request ) {
 		$viewer = CoreAccess::viewer() ?? throw new \LogicException( 'checked' );
+		if ( ! \SpacePress\Extensions::constraintReadsSafe() ) {
+			return $this->get_items_filtered( $request, $viewer );
+		}
+		$conn = Plugin::instance()?->connection() ?? throw new \LogicException( 'No SpacePress app' );
 		try {
-			$keys = SpacePressQuery::keys( $this->collection, $request, $viewer, false );
+			$sp_query = SpacePressQuery::clauses( $this->collection, $request, $viewer, 'tt', false );
 		} catch ( HttpError $e ) {
 			return CoreAccess::error( $e );
 		}
-		if ( null === $keys ) {
+		$access_clauses = null;
+		if ( null === $sp_query ) {
+			$access_clauses = CoreAccess::termClauses( $this->collection, 'read', $viewer );
+			if ( false === $access_clauses ) {
+				return CoreAccess::error( \SpacePress\Access::deny( $viewer->user, "read {$this->collection}" ) );
+			}
+		}
+		if ( null === $sp_query && null === $access_clauses ) {
 			return SpacePressQuery::attach( $this->collection, $request, $viewer, parent::get_items( $request ) );
 		}
-		$ordered = null !== $request['orderBy'];
-		$limit   = static function ( array $args ) use ( $keys, $ordered ): array {
+		$taxonomy   = $this->taxonomy;
+		$token      = SpacePressQuery::token();
+		$query_fn   = static function ( array $args, mixed $req = null ) use ( $request, $token ): array {
+			if ( $req !== $request ) {
+				return $args;
+			}
+			$args['sp_clause_token'] = $token;
+
+			return $args;
+		};
+		$clauses_fn = static function ( array $clauses, array $taxonomies, array $args ) use ( $taxonomy, $token, $sp_query, $access_clauses, $conn ): array {
+			if ( ( $args['sp_clause_token'] ?? null ) !== $token || ! in_array( $taxonomy, $taxonomies, true ) ) {
+				return $clauses;
+			}
+			if ( null !== $sp_query ) {
+				$clauses = SpacePressQuery::applyTermClauses( $clauses, $sp_query, $conn );
+			}
+			if ( null !== $access_clauses ) {
+				$clauses = SpacePressQuery::applyTermClauses( $clauses, $access_clauses, $conn );
+			}
+
+			return $clauses;
+		};
+		add_filter( "rest_{$this->taxonomy}_query", $query_fn, PHP_INT_MAX, 2 );
+		add_filter( 'terms_clauses', $clauses_fn, PHP_INT_MAX, 3 );
+		try {
+			return SpacePressQuery::attach( $this->collection, $request, $viewer, parent::get_items( $request ) );
+		} finally {
+			remove_filter( "rest_{$this->taxonomy}_query", $query_fn, PHP_INT_MAX );
+			remove_filter( 'terms_clauses', $clauses_fn, PHP_INT_MAX );
+		}
+	}
+
+	/** Fallback when custom `onRead` extensions may exclude terms in PHP: evaluate membership before pagination/counting. */
+	private function get_items_filtered( \WP_REST_Request $request, \SpacePress\Viewer $viewer ) {
+		try {
+			$query = SpacePressQuery::keys( $this->collection, $request, $viewer, false, has_sp_params: $has_sp_params, force: true );
+		} catch ( HttpError $e ) {
+			return CoreAccess::error( $e );
+		}
+		$keys = CoreAccess::keys( $this->collection, 'read', $viewer );
+		if ( false === $keys ) {
+			return CoreAccess::error( \SpacePress\Access::deny( $viewer->user, "read {$this->collection}" ) );
+		}
+		$keys    = null === $keys ? null : array_map( 'intval', $keys );
+		$keys    = null === $keys ? ( $query ?? array() ) : array_values( array_intersect( $query ?? array(), $keys ) );
+		$ordered = $has_sp_params && null !== $request['orderBy'];
+		$limit   = static function ( array $args, mixed $req = null ) use ( $request, $keys, $ordered ): array {
+			if ( $req !== $request ) {
+				return $args;
+			}
 			$in = ! empty( $args['include'] ) ? array_values( array_intersect( $keys, array_map( 'intval', (array) $args['include'] ) ) ) : $keys;
 
 			return array( 'include' => array() === $in ? array( 0 ) : $in ) + ( $ordered ? array( 'orderby' => 'include' ) : array() ) + $args;
 		};
-		add_filter( "rest_{$this->taxonomy}_query", $limit, PHP_INT_MAX );
+		add_filter( "rest_{$this->taxonomy}_query", $limit, PHP_INT_MAX, 2 );
 		try {
 			return SpacePressQuery::attach( $this->collection, $request, $viewer, parent::get_items( $request ) );
 		} finally {

@@ -6,7 +6,7 @@ declare(strict_types=1);
 
 return [
     'version' => 5,
-    'runtime' => '0.3',
+    'runtime' => '1.0',
     'name' => 'rtschema',
     'admin' => true,
     'reserved' => ['wp-admin', 'wp-json', 'wp-content', 'wp-includes', 'wp-login.php', 'wp-signup.php', 'wp-cron.php', 'wp-sitemap.xml', 'xmlrpc.php', 'feed', '__sp', '__spacefast', 'llms.txt', 'robots.txt', 'favicon.ico', 'sitemap.xml', 'author', 'category', 'tag', 'search', 'page', 'comments', 'embed', 'type', 'attachment', 'trackback', 'wp-activate.php', 'wp-trackback.php', 'wp-comments-post.php', 'wp-mail.php', '.well-known', 'identity', 'index.php', 'wp-config.php', 'auth'],
@@ -75,6 +75,8 @@ return [
             ],
             'api' => ['list' => true, 'get' => true, 'create' => true, 'update' => true, 'delete' => true],
             'wp' => ['postType' => 'sp_articles', 'groupKey' => 'group_sp_articles', 'metaPrefix' => 'sp_', 'fieldKeyPrefix' => 'field_sp_articles_'],
+            'metaTable' => 'sp__meta_articles',
+            'metaColumns' => ['body', 'rating', 'seo', 'links', 'page'],
             'table' => null,
         ],
         'events' => [

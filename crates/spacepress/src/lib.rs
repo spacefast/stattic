@@ -3,7 +3,8 @@
 //! The core (parse, lower, evaluate, extract, compile, migrate, client, schema.php) does no I/O of
 //! its own: sources arrive through [`loader::Fs`] and the previous snapshot is a value
 //! ([`pipeline`]). The `cli` feature adds the commands, which read and write the project, download
-//! plugin dependencies and carry the embedded PHP runtime. [`wasm`] exports the core to a browser.
+//! plugin dependencies and fetch the separately distributed PHP runtime archive on demand. [`wasm`]
+//! exports the core to a browser.
 
 pub mod admin_dashboard;
 pub mod admin_screen;
@@ -49,6 +50,8 @@ pub mod schema_php;
 pub mod sort;
 pub mod storage;
 pub mod style;
+#[cfg(feature = "typecheck")]
+pub mod typecheck;
 pub mod types;
 pub mod uri;
 pub mod value;
@@ -69,16 +72,14 @@ mod frontend;
 pub mod host;
 pub mod host_contract;
 #[cfg(feature = "host")]
+pub mod runtime_assets;
+#[cfg(feature = "host")]
 pub mod store;
 // The front matter reader is part of the core: `page.md` routes parse with it in every build.
 pub mod sync;
 pub mod theme;
 #[cfg(target_arch = "wasm32")]
 mod wasm_host_fs;
-#[cfg(feature = "host")]
-mod runtime_files {
-    include!(concat!(env!("OUT_DIR"), "/runtime_files.rs"));
-}
 
 #[cfg(feature = "cli")]
 mod docs_files {

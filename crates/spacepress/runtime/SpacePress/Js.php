@@ -39,7 +39,8 @@ final class Js {
 			$v instanceof JsUrl, $v instanceof JsUrlSearchParams => $v->toString(),
 			$v instanceof JsTypedArray => $v->node_buffer ? Node\Buffer::encode( $v->bytes(), 'utf8' ) : $v->call( 'join', array() ),
 			JsBinary::is( $v ) => self::dynamicObjectTag( $v ),
-			$v instanceof JsDate => throw new JsError( 'Date string coercion is not supported', 'TypeError' ),
+			$v instanceof JsDate => $v->toString(),
+			$v instanceof JsIntl => '[object Intl.' . $v->kind . ']',
 			$v instanceof JsError => $v->jsName . ( null === $v->node_code ? '' : ' [' . $v->node_code . ']' ) . ( $v->getMessage() === '' ? '' : ': ' . $v->getMessage() ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$v instanceof RegExp => (string) $v,
 			$v instanceof \Closure, $v instanceof Node\Ctor => throw new JsError( 'Function string coercion is not supported', 'TypeError' ),
@@ -373,29 +374,227 @@ final class Js {
 
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function mathTranscendental( string $method, int|float $x ): int|float {
+		$x = (float) self::n( $x );
 		if ( is_nan( $x ) ) {
-			return NAN; }
-		if ( 'log' === $method ) {
-			if ( $x < 0 ) {
-				return NAN; }
-			if ( 0.0 === (float) $x ) {
-				return -INF; }
-			if ( 1.0 === (float) $x ) {
-				return 0; }
-			if ( INF === $x ) {
-				return INF; }
-		} elseif ( 'exp' === $method ) {
-			if ( 0.0 === (float) $x ) {
-				return 1; }
-			if ( $x === -INF ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				return 0; }
-			if ( INF === $x ) {
-				return INF; }
+			return NAN;
 		}
-		throw new JsError( 'Math.' . $method . ' requires an IEEE special value or an exact identity; engine-dependent rounding is not supported', 'RangeError' );
+		switch ( $method ) {
+			case 'log':
+				if ( $x < 0.0 ) {
+					return NAN;
+				}
+				if ( 0.0 === $x ) {
+					return -INF;
+				}
+				if ( 1.0 === $x ) {
+					return 0;
+				}
+				return INF === $x ? INF : log( $x );
+			case 'exp':
+				if ( 0.0 === $x ) {
+					return 1;
+				}
+				if ( -INF === $x ) {
+					return 0;
+				}
+				return INF === $x ? INF : exp( $x );
+			case 'log2':
+				if ( $x < 0.0 ) {
+					return NAN;
+				}
+				if ( 0.0 === $x ) {
+					return -INF;
+				}
+				if ( 1.0 === $x ) {
+					return 0;
+				}
+				return INF === $x ? INF : log( $x, 2.0 );
+			case 'log10':
+				if ( $x < 0.0 ) {
+					return NAN;
+				}
+				if ( 0.0 === $x ) {
+					return -INF;
+				}
+				if ( 1.0 === $x ) {
+					return 0;
+				}
+				return INF === $x ? INF : log10( $x );
+			case 'log1p':
+				if ( $x < -1.0 ) {
+					return NAN;
+				}
+				if ( -1.0 === $x ) {
+					return -INF;
+				}
+				if ( 0.0 === $x ) {
+					return $x;
+				}
+				return INF === $x ? INF : log1p( $x );
+			case 'expm1':
+				if ( 0.0 === $x ) {
+					return $x;
+				}
+				if ( -INF === $x ) {
+					return -1;
+				}
+				return INF === $x ? INF : expm1( $x );
+			case 'sin':
+				if ( is_infinite( $x ) ) {
+					return NAN;
+				}
+				return 0.0 === $x ? $x : sin( $x );
+			case 'cos':
+				if ( is_infinite( $x ) ) {
+					return NAN;
+				}
+				return 0.0 === $x ? 1 : cos( $x );
+			case 'tan':
+				if ( is_infinite( $x ) ) {
+					return NAN;
+				}
+				return 0.0 === $x ? $x : tan( $x );
+			case 'asin':
+				if ( $x < -1.0 || $x > 1.0 ) {
+					return NAN;
+				}
+				return 0.0 === $x ? $x : asin( $x );
+			case 'acos':
+				if ( $x < -1.0 || $x > 1.0 ) {
+					return NAN;
+				}
+				return 1.0 === $x ? 0 : acos( $x );
+			case 'atan':
+				if ( 0.0 === $x ) {
+					return $x;
+				}
+				if ( INF === $x ) {
+					return M_PI_2;
+				}
+				return -INF === $x ? -M_PI_2 : atan( $x );
+			case 'sinh':
+				if ( 0.0 === $x || is_infinite( $x ) ) {
+					return $x;
+				}
+				return sinh( $x );
+			case 'cosh':
+				if ( 0.0 === $x ) {
+					return 1;
+				}
+				return is_infinite( $x ) ? INF : cosh( $x );
+			case 'tanh':
+				if ( 0.0 === $x ) {
+					return $x;
+				}
+				if ( INF === $x ) {
+					return 1;
+				}
+				return -INF === $x ? -1 : tanh( $x );
+			case 'asinh':
+				if ( 0.0 === $x || is_infinite( $x ) ) {
+					return $x;
+				}
+				return asinh( $x );
+			case 'acosh':
+				if ( $x < 1.0 ) {
+					return NAN;
+				}
+				if ( 1.0 === $x ) {
+					return 0;
+				}
+				return INF === $x ? INF : acosh( $x );
+			case 'atanh':
+				if ( $x < -1.0 || $x > 1.0 ) {
+					return NAN;
+				}
+				if ( -1.0 === $x ) {
+					return -INF;
+				}
+				if ( 1.0 === $x ) {
+					return INF;
+				}
+				return 0.0 === $x ? $x : atanh( $x );
+			case 'cbrt':
+				if ( 0.0 === $x || is_infinite( $x ) ) {
+					return $x;
+				}
+				$ax = abs( $x );
+				$y  = pow( $ax, 1.0 / 3.0 );
+				$y2 = $y * $y;
+				if ( is_finite( $y2 ) && $y2 > 0.0 ) {
+					$y = ( 2.0 * $y + $ax / $y2 ) / 3.0;
+				}
+				return $x < 0.0 ? -$y : $y;
+		}
+		throw new JsError( 'Unsupported Math method ' . $method, 'TypeError' );
 	}
 
-	/** Exact powers, square roots and IEEE special values; refuse engine-dependent rounding. */
+	/** Math.atan2(y, x) with ECMA-262 NaN/±0/±Infinity guards. */
+	public static function atan2( int|float $y, int|float $x ): int|float {
+		$y = (float) self::n( $y );
+		$x = (float) self::n( $x );
+		if ( is_nan( $y ) || is_nan( $x ) ) {
+			return NAN;
+		}
+		return atan2( $y, $x );
+	}
+
+	/** Math.hypot(...values): ±Infinity dominates NaN per ECMA-262 21.3.2.18. */
+	public static function hypot( int|float ...$values ): int|float {
+		if ( array() === $values ) {
+			return 0;
+		}
+		$max     = 0.0;
+		$has_nan = false;
+		$floats  = array();
+		foreach ( $values as $v ) {
+			$f = (float) self::n( $v );
+			if ( is_infinite( $f ) ) {
+				return INF;
+			}
+			if ( is_nan( $f ) ) {
+				$has_nan = true;
+			} else {
+				$abs = abs( $f );
+				if ( $abs > $max ) {
+					$max = $abs;
+				}
+				$floats[] = $abs;
+			}
+		}
+		if ( $has_nan ) {
+			return NAN;
+		}
+		if ( 0.0 === $max ) {
+			return 0;
+		}
+		$sum = 0.0;
+		foreach ( $floats as $abs ) {
+			$ratio = $abs / $max;
+			$sum  += $ratio * $ratio;
+		}
+		return $max * sqrt( $sum );
+	}
+
+	/** Math.imul(a, b): 32-bit signed integer multiplication per ECMA-262 21.3.2.19. */
+	public static function imul( int|float $a, int|float $b ): int {
+		$ua   = self::toUint32( self::n( $a ) );
+		$ub   = self::toUint32( self::n( $b ) );
+		$ah   = ( $ua >> 16 ) & 0xFFFF;
+		$al   = $ua & 0xFFFF;
+		$bh   = ( $ub >> 16 ) & 0xFFFF;
+		$bl   = $ub & 0xFFFF;
+		$prod = ( $al * $bl + ( ( ( $ah * $bl + $al * $bh ) & 0xFFFF ) << 16 ) ) & 0xFFFFFFFF;
+		return $prod >= 0x80000000 ? $prod - 0x100000000 : $prod;
+	}
+
+	/** Math.clz32(x): count leading zero bits in 32-bit unsigned integer per ECMA-262 21.3.2.11. */
+	public static function clz32( int|float $x ): int {
+		$n = self::toUint32( self::n( $x ) );
+		return 0 === $n ? 32 : 32 - strlen( decbin( $n ) );
+	}
+
+	/** Math.pow(a, b) and `a ** b` with ECMA-262 NaN/±0/±Infinity guards, delegating to PHP libm. */
 	public static function pow( int|float|JsBigInt $a, int|float|JsBigInt $b ): int|float|JsBigInt {
 		if ( $a instanceof JsBigInt || $b instanceof JsBigInt ) {
 			return self::dynamicBinary( '**', $a, $b ); }
@@ -423,22 +622,7 @@ final class Js {
 			return self::num( $a * $a ); }
 		if ( 0.5 === $b ) {
 			return self::num( sqrt( $a ) ); }
-		$binary      = unpack( 'Nhi/Nlo', pack( 'E', abs( $a ) ) );
-		$exponent    = ( $binary['hi'] >> 20 ) & 2047;
-		$fraction    = ( ( $binary['hi'] & 0xfffff ) << 32 ) | $binary['lo'];
-		$binary_base = 0 === $exponent ? $fraction > 0 && ( $fraction & ( $fraction - 1 ) ) === 0 : 0 === $fraction;
-		if ( $binary_base && floor( $b ) === $b ) {
-			return self::num( $a ** $b ); }
-		if ( floor( $a ) === $a && floor( $b ) === $b && $b >= 0 && $b <= 53 ) {
-			$result = 1.0;
-			for ( $i = 0; $i < $b; $i++ ) {
-				$result *= $a;
-				if ( abs( $result ) > 9007199254740991 ) {
-					throw new JsError( 'Power requires an exact supported result; engine-dependent rounding is not supported', 'RangeError' ); }
-			}
-			return self::num( $result );
-		}
-		throw new JsError( 'Power requires an exact supported result; engine-dependent rounding is not supported', 'RangeError' );
+		return self::num( pow( $a, $b ) );
 	}
 
 	private static function jsNumbers( mixed $v ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -2568,66 +2752,44 @@ final class Js {
 			return $v->milliseconds; }
 		$v = self::dynamicPrimitive( $v );
 		if ( is_int( $v ) || is_float( $v ) ) {
-			return self::timeClip( (float) $v );
+			return JsDate::time_clip( (float) $v );
 		}
 		if ( null === $v || is_bool( $v ) ) {
 			return (int) $v;
 		}
-		return is_string( $v ) ? self::parseDate( $v ) : NAN;
+		return is_string( $v ) ? JsDate::parse( $v ) : NAN;
+	}
+
+	/** Date.UTC(...) */
+	public static function dateUTC( mixed ...$args ): int|float { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
+		return JsDate::utc( ...$args );
+	}
+
+	/** Date.parse(s) */
+	public static function dateParse( mixed $v ): int|float { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
+		return JsDate::parse( self::str( $v ) );
+	}
+
+	/** Number/BigInt/Array/Date.prototype.toLocaleString */
+	public static function toLocaleString( mixed $v, mixed $locales = JsUndefined::Value, mixed $options = JsUndefined::Value ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
+		if ( is_int( $v ) || is_float( $v ) || $v instanceof JsBigInt ) {
+			return JsIntl::format_number_locale( $v, $locales, $options );
+		}
+		if ( $v instanceof JsDate ) {
+			return $v->toLocaleString( $locales, $options );
+		}
+		if ( $v instanceof JsArray ) {
+			$parts = array();
+			foreach ( $v->a as $item ) {
+				$parts[] = self::isNullish( $item ) ? '' : self::toLocaleString( $item, $locales, $options );
+			}
+			return implode( ',', $parts );
+		}
+		return self::str( $v );
 	}
 
 	private static function timeClip( float $t ): int|float { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( ! is_finite( $t ) || abs( $t ) > self::MAX_TIME ) {
-			return NAN;
-		}
-
-		return (int) self::trunc( $t );
-	}
-
-	/** ES date-time string format; no zone = UTC. */
-	private static function parseDate( string $s ): int|float { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$re = '/^([+-]\d{6}|\d{4})(?:-(\d{2})(?:-(\d{2}))?)?'
-			. '(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}:\d{2})?)?$/D';
-		if ( ! preg_match( $re, $s, $m ) || str_starts_with( $s, '-000000' )
-			|| ( ( $m[4] ?? '' ) !== '' && ( ( $m[2] ?? '' ) === '' || ( $m[3] ?? '' ) === '' ) ) ) {
-			throw new JsError( 'Date strings require the supported ISO format', 'RangeError' );
-		}
-		$y   = (int) $m[1];
-		$mo  = ( $m[2] ?? '' ) === '' ? 1 : (int) $m[2];
-		$d   = ( $m[3] ?? '' ) === '' ? 1 : (int) $m[3];
-		$h   = (int) ( $m[4] ?? 0 );
-		$mi  = (int) ( $m[5] ?? 0 );
-		$sec = (int) ( $m[6] ?? 0 );
-		$ms  = ( $m[7] ?? '' ) === '' ? 0 : (int) substr( $m[7] . '00', 0, 3 );
-		// Hour 24 is only midnight: every digit of the fraction counts, not the 3 kept for ms.
-		$fraction = $m[7] ?? '';
-		if ( $mo < 1 || $mo > 12 || $d < 1 || $d > 31 || $mi > 59 || $sec > 59
-			|| $h > 24 || ( 24 === $h && ( $mi + $sec > 0 || trim( $fraction, '0' ) !== '' ) ) ) {
-			return NAN;
-		}
-		$offset = 0;
-		$zone   = $m[8] ?? '';
-		if ( '' !== $zone && 'Z' !== $zone ) {
-			$zh = (int) substr( $zone, 1, 2 );
-			$zm = (int) substr( $zone, -2 );
-			if ( $zh > 23 || $zm > 59 ) {
-				return NAN;
-			}
-			$offset = ( '-' === $zone[0] ? -1 : 1 ) * ( $zh * 60 + $zm ) * 60000;
-		}
-		$days = self::daysFromCivil( $y, $mo, 1 ) + $d - 1;
-
-		return self::timeClip( (float) ( $days * 86400000 + ( ( $h * 60 + $mi ) * 60 + $sec ) * 1000 + $ms - $offset ) );
-	}
-
-	private static function daysFromCivil( int $y, int $m, int $d ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$y  -= $m <= 2 ? 1 : 0;
-		$era = intdiv( $y >= 0 ? $y : $y - 399, 400 );
-		$yoe = $y - $era * 400;
-		$doy = intdiv( 153 * ( $m + ( $m > 2 ? -3 : 9 ) ) + 2, 5 ) + $d - 1;
-		$doe = $yoe * 365 + intdiv( $yoe, 4 ) - intdiv( $yoe, 100 ) + $doy;
-
-		return $era * 146097 + $doe - 719468;
+		return JsDate::time_clip( $t );
 	}
 
 	/** @return array{int, int, int} */

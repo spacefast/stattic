@@ -10,8 +10,9 @@
 //! baseline state and catches incompatible parallel edits at build time.
 //!
 //! Core migrations are strictly forward-only:
-//! - Only `table()` definitions get a table, `{prefix}sp_<table>`, plus `{prefix}sp__join_<join>`
-//!   for `ref().many()` join tables and `{prefix}sp__revisions` for revisions.
+//! - `table()` definitions get `{prefix}sp_<table>`, post-backed `collection()` definitions with
+//!   custom meta fields get a 1:1 shadow index table `{prefix}sp__meta_<kind>`, `ref().many()`
+//!   fields get `{prefix}sp__join_<join>`, and `{prefix}sp__revisions` stores revisions.
 //! - Removing a column or table retires it (relaxing NOT NULL / dropping FKs & indexes) instead of
 //!   emitting `DROP COLUMN` or `DROP TABLE`.
 //! - Lossy type narrowing and adding/tightening required columns without a literal default are
@@ -68,12 +69,23 @@ fn q(ident: &str) -> String {
     format!("`{}`", ident.replace('`', "``"))
 }
 
+/// Snapshot key of a post-backed collection's 1:1 shadow meta index table.
+pub fn meta_table_key(collection: &str) -> String {
+    format!("sp__meta_{collection}")
+}
+
+fn is_shadow(def: &Json) -> bool {
+    def["shadow"].is_object()
+}
+
 fn table(t: &str, tables: &Map) -> String {
     if let Some(name) = tables.get(t).and_then(|d| d["existingTable"].as_str()) {
         return q(name);
     }
     if t == REVISIONS {
         format!("`{{prefix}}{t}`")
+    } else if let Some(kind) = tables.get(t).and_then(|d| d["shadow"]["collection"].as_str()) {
+        format!("`{{prefix}}sp__meta_{kind}`")
     } else if tables.get(t).is_some_and(|d| d["join"].is_object()) {
         format!("`{{prefix}}sp__join_{t}`")
     } else {
@@ -250,7 +262,14 @@ pub fn next_id(existing_ids: &[String], ops: &[Json], slug: &str) -> String {
     format!("{ts}_{h}_{slug}")
 }
 
+/// True when a planned migration op targets an internal `sp__meta_<kind>` postmeta shadow table.
+fn is_shadow_op(op: &Json) -> bool {
+    op["table"].as_str().is_some_and(|t| t.starts_with("sp__meta_")) || op["def"]["shadow"].is_object()
+}
+
 /// Derives a concise, human-readable slug from the planned ops.
+/// Internal `sp__meta_*` shadow table ops are ignored when user-visible schema ops exist so adding
+/// a post-backed kind alongside a table change keeps the user-visible migration name.
 fn derive_slug(ops: &[Json], first: bool) -> String {
     if first {
         return "init".to_string();
@@ -259,8 +278,10 @@ fn derive_slug(ops: &[Json], first: bool) -> String {
         .iter()
         .filter(|op| op["op"].as_str() != Some("updateTableMeta"))
         .collect();
-    if significant.len() == 1 {
-        let op = significant[0];
+    let user_ops: Vec<&Json> = significant.iter().copied().filter(|op| !is_shadow_op(op)).collect();
+    let chosen = if user_ops.is_empty() { &significant } else { &user_ops };
+    if chosen.len() == 1 {
+        let op = chosen[0];
         let tbl = op["table"].as_str().unwrap_or("");
         let col = op["column"].as_str().unwrap_or("");
         return match op["op"].as_str().unwrap_or("") {
@@ -275,12 +296,12 @@ fn derive_slug(ops: &[Json], first: bool) -> String {
             _ => "update".to_string(),
         };
     }
-    if !significant.is_empty()
-        && significant
+    if !chosen.is_empty()
+        && chosen
             .iter()
             .all(|op| matches!(op["op"].as_str(), Some("addIndex" | "dropIndex")))
-        && let Some(tbl) = significant[0]["table"].as_str()
-        && significant.iter().all(|op| op["table"].as_str() == Some(tbl))
+        && let Some(tbl) = chosen[0]["table"].as_str()
+        && chosen.iter().all(|op| op["table"].as_str() == Some(tbl))
     {
         return sanitize_slug(&format!("index_{tbl}"));
     }
@@ -331,6 +352,9 @@ pub fn snapshot_with(schema: &Schema, queried: &std::collections::BTreeSet<(Stri
                 .collect();
         }
         tables.insert(c.table.clone(), t);
+        if !c.shadow_meta_columns().is_empty() {
+            tables.insert(meta_table_key(&c.table), shadow_snapshot(c, schema, queried));
+        }
     }
     for c in schema.collections.values().filter(|c| c.taxonomy.is_none()) {
         for col in c.columns.values() {
@@ -356,6 +380,106 @@ fn indexable(c: &Json) -> bool {
         }
         _ => false,
     }
+}
+
+/// A post-backed `collection()`'s 1:1 shadow index table: `{prefix}sp__meta_<kind>`.
+///
+/// Keyed by `post_id BIGINT UNSIGNED NOT NULL PRIMARY KEY` plus `_live TINYINT(1) DEFAULT 1`
+/// (NULL for trashed/auto-draft/inherit posts so SQL `UNIQUE` indexes scope to live rows).
+/// All declared custom meta columns are nullable so partial postmeta writes and forward-only
+/// online additions (`ALGORITHM=INSTANT`) always succeed cleanly.
+fn shadow_snapshot(c: &Collection, schema: &Schema, queried: &std::collections::BTreeSet<(String, String)>) -> Json {
+    let mut cols = serde_json::Map::new();
+    cols.insert(
+        "post_id".into(),
+        json!({
+            "type": "integer",
+            "notNull": true,
+            "primaryKey": true,
+            "autoIncrement": false,
+            "unique": false,
+            "unsigned": true,
+            "max": null,
+            "default": null,
+            "references": null,
+        }),
+    );
+    cols.insert(
+        "_live".into(),
+        json!({
+            "type": "boolean",
+            "notNull": false,
+            "primaryKey": false,
+            "autoIncrement": false,
+            "unique": false,
+            "max": null,
+            "default": true,
+            "references": null,
+        }),
+    );
+    for col in c.shadow_meta_columns() {
+        let phys = col.physical_name();
+        if phys.eq_ignore_ascii_case("post_id") || phys.eq_ignore_ascii_case("_live") {
+            continue;
+        }
+        let mut snap = column_snapshot(col, schema);
+        snap["notNull"] = json!(false);
+        snap["primaryKey"] = json!(false);
+        snap["autoIncrement"] = json!(false);
+        snap["default"] = Json::Null;
+        cols.insert(phys.to_string(), snap);
+    }
+    let mut table = json!({
+        "editor": false,
+        "drafts": false,
+        "softDelete": true,
+        "shadow": { "collection": c.table },
+        "columns": cols,
+    });
+    let mut q_cols: Vec<String> = queried
+        .iter()
+        .filter(|(table_name, col)| table_name == &c.table && c.columns.contains_key(col))
+        .map(|(_, col)| c.columns[col].physical_name().to_string())
+        .filter(|phys| {
+            !phys.eq_ignore_ascii_case("post_id")
+                && !phys.eq_ignore_ascii_case("_live")
+                && table["columns"].get(phys).is_some()
+        })
+        .collect();
+    q_cols.sort();
+    q_cols.dedup();
+    if !q_cols.is_empty() {
+        table["queried"] = json!(q_cols);
+    }
+    let shadow_indexes: Vec<Json> = c
+        .indexes
+        .iter()
+        .filter_map(|(fields, unique)| {
+            let physical_fields: Vec<String> = fields
+                .iter()
+                .map(|f| {
+                    c.columns
+                        .get(f)
+                        .map_or_else(|| f.clone(), |col| col.physical_name().to_string())
+                })
+                .collect();
+            if !physical_fields.is_empty()
+                && physical_fields.iter().all(|f| {
+                    !f.eq_ignore_ascii_case("post_id")
+                        && !f.eq_ignore_ascii_case("_live")
+                        && table["columns"].get(f).is_some()
+                })
+            {
+                Some(json!({ "columns": physical_fields, "unique": unique }))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if !shadow_indexes.is_empty() {
+        table["indexes"] = Json::Array(shadow_indexes);
+    }
+    table
 }
 
 /// A `ref().many()` field's join table: `{prefix}sp__join_<owner>_<field>`.
@@ -514,7 +638,9 @@ fn folded_sql_tables(state: &FoldedState) -> Map {
 }
 
 fn unsigned_integer(c: &Json) -> bool {
-    (c["primaryKey"] == true && c["autoIncrement"] == true) || c["references"]["unsigned"] == true
+    (c["primaryKey"] == true && c["autoIncrement"] == true)
+        || c["unsigned"] == true
+        || c["references"]["unsigned"] == true
 }
 
 /// A custom table's column as DDL (foreign keys are rendered separately, as constraints).
@@ -559,6 +685,9 @@ pub fn column_sql(name: &str, c: &Json) -> String {
 
 /// Foreign key constraint for a column, when both sides are custom tables.
 fn fk_sql(t: &str, name: &str, c: &Json, tables: &Map) -> Option<String> {
+    if tables.get(t).is_some_and(is_shadow) {
+        return None;
+    }
     let r = c["references"].as_object()?;
     let target = r["table"].as_str()?;
     if !tables.contains_key(target) {
@@ -633,6 +762,12 @@ pub fn index_report(snapshot: &Json) -> Json {
                 "drafts: published rows are filtered by status and ordered by publishedAt".to_string()
             } else if name == "translationGroup_locale" {
                 "localized: one row per locale in a translation group".to_string()
+            } else if name.ends_with("_ref_idx") {
+                let target = cols
+                    .get(&ix_cols[0])
+                    .and_then(|c| c["references"]["table"].as_str())
+                    .unwrap_or_default();
+                format!("`{}` references {target}", ix_cols[0])
             } else if name.ends_with("_queried") {
                 format!("`{}` is in a compiled `where` or `orderBy`", ix_cols[0])
             } else {
@@ -720,11 +855,24 @@ fn indexes(t: &str, def: &Json) -> Vec<(String, bool, Vec<String>)> {
             }
         }
     }
+    let shadow = is_shadow(def);
+    if shadow {
+        for (name, c) in cols {
+            if c["references"].is_object()
+                && indexable(c)
+                && !out
+                    .iter()
+                    .any(|(_, _, ix)| ix.first().map(String::as_str) == Some(name.as_str()))
+            {
+                out.push((format!("{name}_ref_idx"), false, vec![name.clone()]));
+            }
+        }
+    }
     let pk = cols
         .iter()
         .find(|(_, c)| c["primaryKey"].as_bool() == Some(true))
         .map(|(n, _)| n.clone());
-    let referenced = |n: &str| cols.get(n).is_some_and(|c| c["references"].is_object());
+    let referenced = |n: &str| !shadow && cols.get(n).is_some_and(|c| c["references"].is_object());
     let queried = if adopted(def) { None } else { def["queried"].as_array() };
     for col in queried.into_iter().flatten().filter_map(Json::as_str) {
         let Some(c) = cols.get(col) else { continue };
@@ -738,20 +886,72 @@ fn indexes(t: &str, def: &Json) -> Vec<(String, bool, Vec<String>)> {
     out
 }
 
+const ONLINE_DDL: &str = ", ALGORITHM=INPLACE, LOCK=NONE";
+
+fn sql_type_token(c: &Json) -> String {
+    let rendered = column_sql("c", c);
+    let rest = rendered.strip_prefix("`c` ").unwrap_or(&rendered);
+    for marker in [" NOT NULL", " DEFAULT "] {
+        if let Some((ty, _)) = rest.split_once(marker) {
+            return ty.to_string();
+        }
+    }
+    rest.to_string()
+}
+
+/// True when MySQL 8 InnoDB supports `ALTER TABLE ... MODIFY COLUMN ..., ALGORITHM=INPLACE, LOCK=NONE`
+/// without requiring strict SQL mode or table copy (e.g., relaxing NOT NULL on retirement, changing a
+/// literal default, or widening VARCHAR without crossing the 255-byte length-prefix boundary, which is
+/// 63 characters in `utf8mb4`).
+fn can_modify_column_inplace(prev: &Json, next: &Json) -> bool {
+    if prev["primaryKey"] == true
+        || next["primaryKey"] == true
+        || prev["autoIncrement"] == true
+        || next["autoIncrement"] == true
+    {
+        return false;
+    }
+    if column_sql("c", prev).contains(" DEFAULT (") || column_sql("c", next).contains(" DEFAULT (") {
+        return false;
+    }
+    // Tightening NULL -> NOT NULL with ALGORITHM=INPLACE fails when WordPress strips STRICT_TRANS_TABLES.
+    if prev["notNull"] != true && next["notNull"] == true {
+        return false;
+    }
+    let pt = sql_type_token(prev);
+    let nt = sql_type_token(next);
+    if pt == nt {
+        return true;
+    }
+    if let (Some(a), Some(b)) = (
+        pt.strip_prefix("VARCHAR(")
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.parse::<u32>().ok()),
+        nt.strip_prefix("VARCHAR(")
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.parse::<u32>().ok()),
+    ) {
+        // In utf8mb4 (4 bytes/char), 0..=63 chars use a 1-byte length prefix (<= 255 bytes)
+        // and >= 64 chars use a 2-byte length prefix (>= 256 bytes). Crossing 63 -> 64 requires COPY.
+        return a <= b && ((a <= 63 && b <= 63) || a >= 64);
+    }
+    false
+}
+
 fn create_index(t: &str, (name, unique, cols): &(String, bool, Vec<String>), tables: &Map) -> String {
     let cols: Vec<String> = cols.iter().map(|c| q(c)).collect();
     format!(
-        "ALTER TABLE {} ADD {}{} {} ({});",
+        "ALTER TABLE {} ADD {}{} {} ({}){ONLINE_DDL};",
         table(t, tables),
         if *unique { "UNIQUE " } else { "" },
         if *unique { "KEY" } else { "INDEX" },
         q(name),
-        cols.join(", ")
+        cols.join(", "),
     )
 }
 
 fn drop_index(t: &str, name: &str, tables: &Map) -> String {
-    format!("ALTER TABLE {} DROP INDEX {};", table(t, tables), q(name))
+    format!("ALTER TABLE {} DROP INDEX {}{ONLINE_DDL};", table(t, tables), q(name))
 }
 
 fn create_table(t: &str, def: &Json, tables: &Map) -> String {
@@ -1383,7 +1583,7 @@ pub fn plan_forward_only(
             if before.is_some() && before != after {
                 let name = fk_name(t, k);
                 ops.push(json!({ "op": "dropForeignKey", "table": t, "column": k, "name": name }));
-                statements.push(format!("ALTER TABLE {tbl_sql} DROP FOREIGN KEY `{name}`;"));
+                statements.push(format!("ALTER TABLE {tbl_sql} DROP FOREIGN KEY `{name}`{ONLINE_DDL};"));
             }
         }
 
@@ -1437,7 +1637,12 @@ pub fn plan_forward_only(
                             ));
                         }
                         if column_sql(k, old_col) != sql {
-                            statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {sql};"));
+                            let suffix = if can_modify_column_inplace(old_col, c) {
+                                ONLINE_DDL
+                            } else {
+                                ""
+                            };
+                            statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {sql}{suffix};"));
                         }
                         ops.push(json!({ "op": "unretireColumn", "table": t, "column": k, "to": c }));
                         continue;
@@ -1455,6 +1660,8 @@ pub fn plan_forward_only(
                         .code(Code::Schema));
                     }
                     ops.push(json!({ "op": "addColumn", "table": t, "column": k, "def": c }));
+                    // Leave ADD COLUMN unsuffixed so MySQL 8.0.12+ uses ALGORITHM=INSTANT (metadata-only)
+                    // instead of forcing a full-table INPLACE rebuild.
                     statements.push(format!("ALTER TABLE {tbl_sql} ADD COLUMN {sql};"));
                 }
                 Some(prev_col) => {
@@ -1490,7 +1697,12 @@ pub fn plan_forward_only(
                                 q(k)
                             ));
                         }
-                        statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {sql};"));
+                        let suffix = if can_modify_column_inplace(prev_col, c) {
+                            ONLINE_DDL
+                        } else {
+                            ""
+                        };
+                        statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {sql}{suffix};"));
                         ops.push(json!({ "op": "modifyColumn", "table": t, "column": k, "from": prev_col, "to": c }));
                     } else if prev_col != c {
                         // Non-DDL column metadata changed (e.g., unique/references/enum): sync in ops.json.
@@ -1510,7 +1722,12 @@ pub fn plan_forward_only(
                     relaxed["notNull"] = json!(false);
                     relaxed["unique"] = json!(false);
                     let relaxed_sql = column_sql(k, &relaxed);
-                    statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {relaxed_sql};"));
+                    let suffix = if can_modify_column_inplace(prev_col, &relaxed) {
+                        ONLINE_DDL
+                    } else {
+                        ""
+                    };
+                    statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {relaxed_sql}{suffix};"));
                 }
                 ops.push(json!({ "op": "retireColumn", "table": t, "column": k }));
                 warnings.push(format!(
@@ -1644,6 +1861,9 @@ pub fn destructive(prev: &Json, next: &Json) -> Vec<String> {
     let next_t = next["tables"].as_object().unwrap_or(&empty);
     let mut out = Vec::new();
     for (t, def) in prev_t {
+        if is_shadow(def) {
+            continue;
+        }
         match next_t.get(t) {
             None => out.push(format!("retires table \"{t}\"")),
             Some(n) => {
@@ -1694,6 +1914,9 @@ pub fn preservation_problems(prev: &Json, next: &Json) -> Vec<String> {
     }
     let mut problems = destructive(prev, next);
     for (name, table) in prev["tables"].as_object().expect("validated snapshot") {
+        if is_shadow(table) {
+            continue;
+        }
         let candidate = &next["tables"][name];
         if candidate.is_null() {
             continue;
@@ -1800,7 +2023,7 @@ mod tests {
         // Rebuild with no changes produces nothing.
         assert!(apply_step(&mut history, &v1).unwrap().is_none());
 
-        // Adding a nullable column succeeds.
+        // Adding a nullable column succeeds and stays unsuffixed so MySQL 8 can use ALGORITHM=INSTANT.
         let mut v2 = v1.clone();
         v2["tables"]["items"]["columns"]["note"] = col("text");
         let (m2, _) = apply_step(&mut history, &v2).unwrap().unwrap();
@@ -2123,5 +2346,391 @@ mod tests {
         let alt_a = m1.sql.find("ALTER TABLE `{prefix}sp_a` ADD CONSTRAINT").unwrap();
         let alt_b = m1.sql.find("ALTER TABLE `{prefix}sp_b` ADD CONSTRAINT").unwrap();
         assert!(ca < alt_a && cb < alt_a && ca < alt_b && cb < alt_b, "{}", m1.sql);
+    }
+
+    fn post_collection(name: &str, extra_cols: Vec<crate::schema::Column>) -> crate::schema::Collection {
+        use crate::schema::{Api, ColType, Collection, Column};
+        use indexmap::IndexMap;
+        let mut columns = IndexMap::new();
+        let mut pk = Column::new("id", ColType::Integer);
+        pk.primary_key = true;
+        pk.auto_increment = true;
+        pk.not_null = true;
+        columns.insert("id".into(), pk);
+        let mut title = Column::new("title", ColType::Text);
+        title.not_null = true;
+        columns.insert("title".into(), title);
+        for c in extra_cols {
+            columns.insert(c.name.clone(), c);
+        }
+        Collection {
+            key: name.into(),
+            table: name.into(),
+            existing_table: None,
+            was: None,
+            label: name.into(),
+            editor: true,
+            drafts: true,
+            revisions: true,
+            soft_delete: true,
+            retention: None,
+            staged: true,
+            comments: false,
+            comment_policy: None,
+            title: Some("title".into()),
+            content: None,
+            slug: None,
+            excerpt: None,
+            native: false,
+            columns,
+            relations: IndexMap::new(),
+            hooks: IndexMap::new(),
+            before_create_fills: Vec::new(),
+            access: IndexMap::new(),
+            api: Api {
+                list: true,
+                get: true,
+                create: true,
+                update: true,
+                delete: true,
+            },
+            uid: false,
+            sync: None,
+            auth: false,
+            agents: true,
+            localized: false,
+            url: None,
+            hierarchical: false,
+            taxonomy: None,
+            commerce: None,
+            indexes: Vec::new(),
+            ui: None,
+            runtime_added: false,
+        }
+    }
+
+    #[test]
+    fn post_collection_emits_shadow_meta_table_with_unique_ref_indexes_and_online_ddl() {
+        use crate::schema::{ColType, Column, Reference, Schema};
+        use std::collections::BTreeSet;
+
+        let mut schema = Schema {
+            name: "testapp".into(),
+            ..Default::default()
+        };
+        schema
+            .collections
+            .insert("authors".into(), post_collection("authors", vec![]));
+
+        let mut sku = Column::new("sku", ColType::Text);
+        sku.unique = true;
+        sku.not_null = true;
+        let mut rating = Column::new("rating", ColType::Integer);
+        rating.not_null = true;
+        let mut score = Column::new("score", ColType::Real);
+        score.not_null = false;
+        let featured = Column::new("featured", ColType::Boolean);
+        let due = Column::new("due", ColType::Date);
+        let seen_at = Column::new("seenAt", ColType::Timestamp);
+        let mut author_ref = Column::new("authorRef", ColType::Integer);
+        author_ref.references = Some(Reference {
+            collection: "authors".into(),
+            column: "id".into(),
+            on_delete: None,
+            on_update: None,
+            join: None,
+        });
+        let tags = Column::new("tags", ColType::Select);
+
+        let mut articles = post_collection(
+            "articles",
+            vec![sku, rating, score, featured, due, seen_at, author_ref, tags],
+        );
+        articles.indexes.push((vec!["rating".into(), "featured".into()], false));
+        schema.collections.insert("articles".into(), articles);
+
+        let queried = BTreeSet::from([("articles".to_string(), "due".to_string())]);
+        let v1 = snapshot_with(&schema, &queried);
+        let mut history = Vec::new();
+        let (m1, _) = apply_step(&mut history, &v1).unwrap().unwrap();
+
+        // Authors has no custom meta fields -> no shadow table.
+        assert!(!m1.sql.contains("sp__meta_authors"), "{}", m1.sql);
+        // Articles gets 1:1 shadow index table `{prefix}sp__meta_articles`.
+        assert!(
+            m1.sql.contains("CREATE TABLE `{prefix}sp__meta_articles`"),
+            "{}",
+            m1.sql
+        );
+        assert!(m1.sql.contains("`post_id` BIGINT UNSIGNED NOT NULL"), "{}", m1.sql);
+        assert!(m1.sql.contains("PRIMARY KEY (`post_id`)"), "{}", m1.sql);
+        assert!(m1.sql.contains("`_live` TINYINT(1) DEFAULT 1"), "{}", m1.sql);
+        assert!(m1.sql.contains("`sku` VARCHAR(191)"), "{}", m1.sql);
+        assert!(m1.sql.contains("`rating` BIGINT"), "{}", m1.sql);
+        assert!(m1.sql.contains("`score` DOUBLE"), "{}", m1.sql);
+        assert!(m1.sql.contains("`due` CHAR(10)"), "{}", m1.sql);
+        assert!(m1.sql.contains("`seenAt` CHAR(24)"), "{}", m1.sql);
+        assert!(m1.sql.contains("`authorRef` BIGINT UNSIGNED"), "{}", m1.sql);
+        assert!(
+            m1.sql.contains("UNIQUE KEY `sku_unique` (`sku`, `_live`)"),
+            "{}",
+            m1.sql
+        );
+        assert!(m1.sql.contains("KEY `authorRef_ref_idx` (`authorRef`)"), "{}", m1.sql);
+        assert!(
+            m1.sql.contains("KEY `idx_rating_featured` (`rating`, `featured`)"),
+            "{}",
+            m1.sql
+        );
+        assert!(m1.sql.contains("KEY `due_queried` (`due`)"), "{}", m1.sql);
+        assert!(!m1.sql.contains("FOREIGN KEY"), "{}", m1.sql);
+
+        // schema.php emits `metaTable` and `metaColumns`.
+        let php = crate::schema_php::render(&schema);
+        assert!(php.contains("'metaTable' => 'sp__meta_articles'"), "{php}");
+        assert!(
+            php.contains(
+                "'metaColumns' => ['sku', 'rating', 'score', 'featured', 'due', 'seenAt', 'authorRef', 'tags']"
+            ),
+            "{php}"
+        );
+
+        // Unchanged rebuild is a no-op.
+        assert!(apply_step(&mut history, &v1).unwrap().is_none());
+
+        // Adding a required field stays unsuffixed (ALGORITHM=INSTANT on MySQL 8), while unique
+        // index creation emits online DDL (`ALGORITHM=INPLACE, LOCK=NONE`).
+        let mut code = Column::new("code", ColType::Text);
+        code.not_null = true;
+        code.unique = true;
+        schema
+            .collections
+            .get_mut("articles")
+            .unwrap()
+            .columns
+            .insert("code".into(), code);
+        let v2 = snapshot_with(&schema, &queried);
+        let (m2, _) = apply_step(&mut history, &v2).unwrap().unwrap();
+        assert!(
+            m2.sql
+                .contains("ALTER TABLE `{prefix}sp__meta_articles` ADD COLUMN `code` VARCHAR(191);"),
+            "{}",
+            m2.sql
+        );
+        assert!(
+            m2.sql.contains(
+                "ALTER TABLE `{prefix}sp__meta_articles` ADD UNIQUE KEY `code_unique` (`code`, `_live`), ALGORITHM=INPLACE, LOCK=NONE;"
+            ),
+            "{}",
+            m2.sql
+        );
+
+        // Dropping a declared index emits online `DROP INDEX ... ALGORITHM=INPLACE, LOCK=NONE`.
+        schema.collections.get_mut("articles").unwrap().indexes.clear();
+        let v3 = snapshot_with(&schema, &queried);
+        let (m3, _) = apply_step(&mut history, &v3).unwrap().unwrap();
+        assert!(
+            m3.sql.contains(
+                "ALTER TABLE `{prefix}sp__meta_articles` DROP INDEX `idx_rating_featured`, ALGORITHM=INPLACE, LOCK=NONE;"
+            ),
+            "{}",
+            m3.sql
+        );
+    }
+
+    #[test]
+    fn wide_collection_with_68_typed_fields_emits_single_shadow_table() {
+        use crate::schema::{ColType, Column, Schema};
+
+        let mut cols = Vec::new();
+        for i in 1..=68 {
+            let ty = match i % 6 {
+                0 => ColType::Integer,
+                1 => ColType::Real,
+                2 => ColType::Boolean,
+                3 => ColType::Date,
+                4 => ColType::Timestamp,
+                _ => ColType::Text,
+            };
+            let mut c = Column::new(&format!("f{i:02}"), ty);
+            if ty == ColType::Text {
+                c.rules.max = Some(64.0);
+            }
+            cols.push(c);
+        }
+        let mut schema = Schema {
+            name: "wideapp".into(),
+            ..Default::default()
+        };
+        schema
+            .collections
+            .insert("wide_items".into(), post_collection("wide_items", cols));
+
+        let v1 = snapshot(&schema);
+        let mut history = Vec::new();
+        let (m1, _) = apply_step(&mut history, &v1).unwrap().unwrap();
+        assert_eq!(
+            m1.sql.matches("CREATE TABLE `{prefix}sp__meta_wide_items`").count(),
+            1,
+            "{}",
+            m1.sql
+        );
+        for i in 1..=68 {
+            assert!(m1.sql.contains(&format!("`f{i:02}` ")), "missing f{i:02} in {}", m1.sql);
+        }
+        assert!(apply_step(&mut history, &v1).unwrap().is_none());
+    }
+
+    #[test]
+    fn shadow_table_preserves_internal_columns_against_reserved_field_names() {
+        use crate::schema::{ColType, Column, Schema};
+
+        let mut schema = Schema {
+            name: "reservedapp".into(),
+            ..Default::default()
+        };
+        let post_id_exact = Column::new("post_id", ColType::Integer);
+        let post_id_mixed = Column::new("Post_id", ColType::Integer);
+        let live_exact = Column::new("_live", ColType::Text);
+        let live_mixed = Column::new("_Live", ColType::Text);
+        let mut aliased = Column::new("externalPost", ColType::Integer);
+        aliased.storage_name = Some("POST_ID".into());
+        let valid = Column::new("sku", ColType::Text);
+        let mut runtime_only = Column::new("rtField", ColType::Text);
+        runtime_only.runtime_added = true;
+
+        schema.collections.insert(
+            "items".into(),
+            post_collection(
+                "items",
+                vec![
+                    post_id_exact,
+                    post_id_mixed,
+                    live_exact,
+                    live_mixed,
+                    aliased,
+                    valid,
+                    runtime_only,
+                ],
+            ),
+        );
+        // Collection with ONLY a runtime-added field emits no shadow table and no `metaTable`.
+        let mut rt_only_col = Column::new("dynamicNote", ColType::Text);
+        rt_only_col.runtime_added = true;
+        schema
+            .collections
+            .insert("notes".into(), post_collection("notes", vec![rt_only_col]));
+
+        let v1 = snapshot(&schema);
+        let mut history = Vec::new();
+        let (m1, _) = apply_step(&mut history, &v1).unwrap().unwrap();
+        assert!(m1.sql.contains("CREATE TABLE `{prefix}sp__meta_items`"), "{}", m1.sql);
+        assert!(m1.sql.contains("`post_id` BIGINT UNSIGNED NOT NULL"), "{}", m1.sql);
+        assert!(m1.sql.contains("PRIMARY KEY (`post_id`)"), "{}", m1.sql);
+        assert!(m1.sql.contains("`_live` TINYINT(1) DEFAULT 1"), "{}", m1.sql);
+        assert!(!m1.sql.contains("`Post_id`"), "{}", m1.sql);
+        assert!(!m1.sql.contains("`_Live`"), "{}", m1.sql);
+        assert!(!m1.sql.contains("`POST_ID`"), "{}", m1.sql);
+        assert!(!m1.sql.contains("`rtField`"), "{}", m1.sql);
+        assert!(m1.sql.contains("`sku` LONGTEXT"), "{}", m1.sql);
+        assert!(!m1.sql.contains("sp__meta_notes"), "{}", m1.sql);
+
+        let php = crate::schema_php::render(&schema);
+        assert!(php.contains("'metaColumns' => ['sku']"), "{php}");
+        assert!(!php.contains("sp__meta_notes"), "{php}");
+    }
+
+    #[test]
+    fn derive_slug_ignores_shadow_table_ops_when_user_table_ops_exist() {
+        let ops = vec![
+            json!({
+                "op": "addColumn",
+                "table": "entries",
+                "column": "state",
+                "def": col("text"),
+            }),
+            json!({
+                "op": "createTable",
+                "table": "sp__meta_tasks",
+                "def": { "shadow": { "collection": "tasks" }, "columns": {} },
+            }),
+        ];
+        assert_eq!(derive_slug(&ops, false), "add_entries_state");
+        // Shadow-only migrations still derive a slug from the shadow ops.
+        assert_eq!(derive_slug(&ops[1..], false), "create_sp_meta_tasks");
+    }
+
+    #[test]
+    fn emits_online_ddl_only_where_mysql_8_supports_inplace() {
+        let mut history = Vec::new();
+        let mut v1 = snap(json!({
+            "items": {
+                "editor": false,
+                "drafts": false,
+                "columns": {
+                    "id": id(),
+                    "slug": { "type": "text", "notNull": true, "primaryKey": false, "autoIncrement": false, "unique": false, "max": 64, "default": null, "references": null },
+                    "legacy": { "type": "text", "notNull": true, "primaryKey": false, "autoIncrement": false, "unique": false, "max": 100, "default": null, "references": null }
+                },
+                "indexes": [{ "columns": ["slug"], "unique": false }]
+            }
+        }));
+        apply_step(&mut history, &v1).unwrap().unwrap();
+
+        // 1. Add column stays unsuffixed (preserving MySQL 8 ALGORITHM=INSTANT); widen VARCHAR(64) -> VARCHAR(128)
+        //    (both >= 256 bytes in utf8mb4), retire column (relax NOT NULL), drop index, add index all emit online DDL.
+        let mut v2 = v1.clone();
+        v2["tables"]["items"]["columns"]["tag"] = json!({ "type": "text", "notNull": false, "primaryKey": false, "autoIncrement": false, "unique": false, "max": 50, "default": null, "references": null });
+        v2["tables"]["items"]["columns"]["slug"]["max"] = json!(128);
+        v2["tables"]["items"]["columns"]
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("legacy");
+        v2["tables"]["items"]["indexes"] = json!([{ "columns": ["tag"], "unique": false }]);
+        let (m2, _) = apply_step(&mut history, &v2).unwrap().unwrap();
+        assert!(
+            m2.sql.contains("DROP INDEX `idx_slug`, ALGORITHM=INPLACE, LOCK=NONE;"),
+            "{}",
+            m2.sql
+        );
+        assert!(m2.sql.contains("ADD COLUMN `tag` VARCHAR(50);"), "{}", m2.sql);
+        assert!(
+            m2.sql
+                .contains("MODIFY COLUMN `slug` VARCHAR(128) NOT NULL, ALGORITHM=INPLACE, LOCK=NONE;"),
+            "{}",
+            m2.sql
+        );
+        assert!(
+            m2.sql
+                .contains("MODIFY COLUMN `legacy` VARCHAR(100), ALGORITHM=INPLACE, LOCK=NONE;"),
+            "{}",
+            m2.sql
+        );
+        assert!(
+            m2.sql
+                .contains("ADD INDEX `idx_tag` (`tag`), ALGORITHM=INPLACE, LOCK=NONE;"),
+            "{}",
+            m2.sql
+        );
+
+        // 2. Crossing the utf8mb4 255-byte VARCHAR boundary (50 -> 100), type change VARCHAR -> LONGTEXT,
+        //    and tightening NULL -> NOT NULL must NOT emit ALGORITHM=INPLACE.
+        v1 = v2.clone();
+        v1["tables"]["items"]["columns"]["slug"]["max"] = json!(null);
+        v1["tables"]["items"]["columns"]["tag"]["max"] = json!(100);
+        let (m3, _) = apply_step(&mut history, &v1).unwrap().unwrap();
+        assert!(m3.sql.contains("MODIFY COLUMN `slug` LONGTEXT NOT NULL;"), "{}", m3.sql);
+        assert!(m3.sql.contains("MODIFY COLUMN `tag` VARCHAR(100);"), "{}", m3.sql);
+
+        let mut v4 = v1.clone();
+        v4["tables"]["items"]["columns"]["tag"]["notNull"] = json!(true);
+        v4["tables"]["items"]["columns"]["tag"]["default"] = json!("general");
+        let (m4, _) = apply_step(&mut history, &v4).unwrap().unwrap();
+        assert!(
+            m4.sql
+                .contains("MODIFY COLUMN `tag` VARCHAR(100) DEFAULT 'general' NOT NULL;"),
+            "{}",
+            m4.sql
+        );
     }
 }

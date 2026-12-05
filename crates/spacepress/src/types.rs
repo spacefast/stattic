@@ -54,6 +54,9 @@ pub enum Ty {
     ArrayLiteral(Vec<Ty>),
     /// Object with known fields: (type, optional).
     Obj(IndexMap<String, (Ty, bool)>),
+    /// A fresh object literal: excess properties are checked against a target object type,
+    /// matching TypeScript's fresh-object-literal rule. Widens to `Ty::Obj` at bindings/returns.
+    ObjLiteral(IndexMap<String, (Ty, bool)>),
     /// `Record<string, T>`
     Map(Box<Ty>),
     /// A JavaScript `Map<K, V>` (`SpacePress\JsMap`): SameValueZero keys, insertion order, object keys by identity.
@@ -79,6 +82,8 @@ pub enum Ty {
     Promise(Box<Ty>),
     /// Epoch milliseconds (a PHP number) that remembers it came from `Date`.
     Date,
+    /// An ECMAScript `Intl.*` formatter (`SpacePress\JsIntl`).
+    Intl(IntlKind),
     Regex,
     /// A standard host object the compiler lowers itself (compile/host.rs).
     Host(HostTy),
@@ -163,6 +168,25 @@ impl DbCap {
 pub enum HostTy {
     Response,
     Headers,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntlKind {
+    DateTimeFormat,
+    NumberFormat,
+    Collator,
+    PluralRules,
+}
+
+impl IntlKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            IntlKind::DateTimeFormat => "DateTimeFormat",
+            IntlKind::NumberFormat => "NumberFormat",
+            IntlKind::Collator => "Collator",
+            IntlKind::PluralRules => "PluralRules",
+        }
+    }
 }
 
 impl HostTy {
@@ -354,7 +378,7 @@ impl Ty {
             Ty::Tuple(ts) | Ty::ArrayLiteral(ts) => {
                 format!("[{}]", ts.iter().map(Ty::describe).collect::<Vec<_>>().join(", "))
             }
-            Ty::Obj(fields) => {
+            Ty::Obj(fields) | Ty::ObjLiteral(fields) => {
                 let f: Vec<String> = fields
                     .iter()
                     .filter(|(k, _)| !k.starts_with('\u{0}'))
@@ -377,6 +401,7 @@ impl Ty {
             Ty::Predicate(_, target) => format!("a type predicate for {}", target.describe()),
             Ty::Promise(t) => format!("Promise<{}>", t.describe()),
             Ty::Date => "Date".into(),
+            Ty::Intl(k) => format!("Intl.{}", k.name()),
             Ty::BigInt => "bigint".into(),
             Ty::Regex => "RegExp".into(),
             Ty::Host(h) => h.name().into(),
@@ -404,10 +429,10 @@ impl Ty {
     pub fn field(&self, name: &str) -> Option<(Ty, bool)> {
         match self {
             Ty::Instance(_, fields) => fields.field(name),
-            Ty::Obj(fields) => fields.get(name).cloned(),
+            Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.get(name).cloned(),
             Ty::Map(t) => Some(((**t).clone(), false)),
             // A union of objects (blocks items): fields every member has.
-            Ty::Union(items) if items.iter().all(|t| matches!(t, Ty::Obj(_))) => {
+            Ty::Union(items) if items.iter().all(|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_))) => {
                 let mut tys = Vec::new();
                 let mut optional = false;
                 let mut found = false;
@@ -1067,7 +1092,7 @@ pub fn json_wire_type(t: &Ty) -> Ty {
         Ty::NonEmptyArray(t) => Ty::NonEmptyArray(Box::new(json_wire_type(t))),
         Ty::Tuple(items) => Ty::Tuple(items.iter().map(json_wire_type).collect()),
         Ty::ArrayLiteral(items) => Ty::ArrayLiteral(items.iter().map(json_wire_type).collect()),
-        Ty::Obj(fields) => Ty::Obj(
+        Ty::Obj(fields) | Ty::ObjLiteral(fields) => Ty::Obj(
             fields
                 .iter()
                 .map(|(key, (ty, optional))| {

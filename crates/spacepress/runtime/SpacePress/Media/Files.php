@@ -40,6 +40,12 @@ final class Files {
 				'CREATE TABLE IF NOT EXISTS `{prefix}sp__files` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `app` VARCHAR(191) NOT NULL DEFAULT \'\', `bucket` TEXT NOT NULL, `filename` TEXT NOT NULL, `mime` TEXT NOT NULL, `size` BIGINT NOT NULL, `path` TEXT NOT NULL, `ownerId` BIGINT UNSIGNED NULL, `createdAt` CHAR(24) NOT NULL, PRIMARY KEY (`id`), KEY `app` (`app`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
 			)
 		);
+		\SpacePress\SystemTables::register(
+			'__sp_file_state',
+			array(
+				'CREATE TABLE IF NOT EXISTS `{prefix}sp__file_state` (`id` BIGINT UNSIGNED NOT NULL, `sha256` CHAR(64) NULL, `retired` TINYINT NOT NULL DEFAULT 0, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
+			)
+		);
 		// `file({ bucket })` columns: existence + bucket on write, populate with `with`, null on delete.
 		// After before-hooks and persistence, still inside the transaction: hooks can't slip an unchecked id in.
 		Extensions::onWritten( self::check_columns( ... ) );
@@ -125,6 +131,10 @@ final class Files {
 		if ( ! self::accepts( $bucket['accept'], $mime ) ) {
 			throw HttpError::invalidInput( "$name accepts " . implode( ', ', $bucket['accept'] ) . "; this file is $mime", '/file' );
 		}
+		$digest = hash_file( 'sha256', $tmpPath ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Existing parameter.
+		if ( false === $digest ) {
+			throw new HttpError( 422, 'file_unreadable', 'Cannot read the uploaded file', '/file' );
+		}
 		$rel = $name . '/' . wp_generate_uuid4();
 		$storage->store( $tmpPath, $rel ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$row = array(
@@ -133,6 +143,7 @@ final class Files {
 			'mime'      => $mime,
 			'size'      => $size,
 			'path'      => $rel,
+			'sha256'    => $digest,
 			'ownerId'   => isset( db()->actor()['id'] ) ? (int) db()->actor()['id'] : null,
 			'createdAt' => Js::iso( Js::now() ),
 		);
@@ -204,7 +215,7 @@ final class Files {
 		return base64_encode( self::readBytes( $name, $id ) );
 	}
 
-	/** Delete a file: null every `file` column holding it (hooks + revisions apply), then the row. */
+	/** Delete a file: null every `file` column holding it (hooks + revisions apply), then retire it from live reads. */
 	public static function delete( string $name, int $id, ?Viewer $viewer ): array {
 		$bucket = self::bucket( $name );
 		$row    = self::find( $name, $id );
@@ -226,9 +237,44 @@ final class Files {
 			}
 		}
 		self::refuse_nested( $name, $id );
-		self::storage()->delete( $row );
+		self::storage()->set_retired( $id, true );
 
 		return self::present( $row );
+	}
+
+	/** Verify every file in the stored revision before making any retired file visible again. */
+	public static function restore_references( array $columns, array $row, ?Viewer $viewer ): void {
+		$refs = array();
+		foreach ( $columns as $name => $column ) {
+			array_push( $refs, ...self::refs( $column, $row[ $name ] ?? null, HttpError::seg( $name ) ) );
+		}
+		if ( array() === $refs ) {
+			return;
+		}
+		$storage = self::storage();
+		$files   = $storage->getMany( array_column( $refs, 0 ), true );
+		$retired = array();
+		$checked = array();
+		foreach ( $refs as [$id, $bucket, $pointer] ) {
+			$file = $files[ $id ] ?? null;
+			if ( null === $file || $file['bucket'] !== $bucket ) {
+				throw new HttpError( 409, 'revision_file_missing', 'A file needed by this revision is missing', $pointer );
+			}
+			if ( isset( $checked[ $id ] ) ) {
+				continue;
+			}
+			if ( $file['retired'] ) {
+				self::require( self::bucket( $bucket ), $bucket, 'delete', $viewer, $file );
+				$retired[] = $id;
+			}
+			if ( ! $storage->intact( $file ) ) {
+				throw new HttpError( 409, 'revision_file_missing', 'A file needed by this revision is missing or damaged', $pointer );
+			}
+			$checked[ $id ] = true;
+		}
+		foreach ( $retired as $id ) {
+			$storage->set_retired( $id, false );
+		}
 	}
 
 	private static function find( string $name, int $id ): array {
@@ -257,6 +303,7 @@ final class Files {
 			'filename'  => $row['filename'],
 			'mime'      => $row['mime'],
 			'size'      => $row['size'],
+			'sha256'    => $row['sha256'],
 			'ownerId'   => $row['ownerId'],
 			'createdAt' => $row['createdAt'],
 			'url'       => self::storage()->apiUrl( $route ) . ( str_contains( self::storage()->apiUrl( $route ), '?' ) ? '&' : '?' ) . $query,
@@ -327,6 +374,7 @@ final class Files {
 			'mime'      => (string) $r['mime'],
 			'size'      => (int) $r['size'],
 			'path'      => (string) $r['path'],
+			'sha256'    => $r['sha256'] ?? null,
 			'ownerId'   => null === $r['ownerId'] ? null : (int) $r['ownerId'],
 			'createdAt' => (string) $r['createdAt'],
 		);

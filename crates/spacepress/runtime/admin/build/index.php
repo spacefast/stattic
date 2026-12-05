@@ -19,50 +19,99 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Register admin WP modules (packages marked with wpModule: true, excluding frontendOnly).
  */
 function wp_plugin_build_apps_register_wp_modules() {
-	// Compute plugin paths - assumes this file is in plugin_root/build/index.php.
-	$wp_plugin_build_path = plugin_dir_path( __FILE__ );
-	$wp_plugin_build_url  = plugin_dir_url( __FILE__ );
-	$modules_dir          = $wp_plugin_build_path . 'packages';
+	$wp_plugin_build_url = plugin_dir_url( __FILE__ );
+	$modules             = array(
+		array(
+			'name' => 'admin-toolkit',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'ai-agent',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'attachment-importer',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'boot',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'core-data-next',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'dashboard',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'dataviews',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'fields-next',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'global-styles-engine',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'image-cropper',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'lazy-editor',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'load-assets',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'post-importer',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'private-apis',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'schema',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'screens',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'user-data',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'views',
+			'init_module' => false,
+		),
+		array(
+			'name' => 'widgets',
+			'init_module' => false,
+		),
+	);
 
-	if ( ! is_dir( $modules_dir ) ) {
-		return;
-	}
-
-	$module_dirs = glob( $modules_dir . '/*', GLOB_ONLYDIR );
-
-	foreach ( $module_dirs as $module_dir ) {
-		$module_name       = basename( $module_dir );
-		$module_js         = $module_dir . '/index.js';
-		$module_asset_file = $module_dir . '/index.asset.php';
-		$package_file      = $module_dir . '/package.json';
-
-		if ( ! file_exists( $module_js ) || ! file_exists( $module_asset_file ) || ! file_exists( $package_file ) ) {
-			continue;
-		}
-
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-		$package = json_decode( file_get_contents( $package_file ), true );
-
-		// Skip frontendOnly modules - they're registered separately.
-		if ( is_array( $package ) && ! empty( $package['frontendOnly'] ) ) {
-			continue;
-		}
-
-		$asset        = require $module_asset_file;
-		$dependencies = $asset['moduleDependencies'] ?? array();
+	foreach ( $modules as $module ) {
+		$module_name = $module['name'];
+		$asset       = require __DIR__ . '/packages/' . $module_name . '/index.asset.php';
 
 		wp_register_script_module(
 			$asset['name'],
 			$wp_plugin_build_url . 'packages/' . $module_name . '/index.js',
-			$dependencies,
+			$asset['moduleDependencies'] ?? array(),
 			$asset['version'] ?? '1.0.0'
 		);
 
-		if ( is_array( $package ) && ! empty( $package['initModule'] ) ) {
-			// Register with the admin.
-			if ( function_exists( 'sp_admin_register_init_module' ) ) {
-				sp_admin_register_init_module( $asset['name'] );
-			}
+		if ( ! empty( $module['init_module'] ) && function_exists( 'sp_admin_register_init_module' ) ) {
+			sp_admin_register_init_module( $asset['name'] );
 		}
 	}
 }
@@ -84,7 +133,7 @@ function wp_plugin_build_apps_register_frontend_wp_modules() {
 }
 
 /**
- * Discover and return route configuration
+ * Return pre-discovered route configuration.
  */
 function wp_plugin_build_apps_discover_routes() {
 	static $routes_cache = null;
@@ -93,76 +142,482 @@ function wp_plugin_build_apps_discover_routes() {
 		return $routes_cache;
 	}
 
-	$routes_cache         = array();
-	$wp_plugin_build_path = plugin_dir_path( __FILE__ );
-	$routes_dir           = $wp_plugin_build_path . 'routes';
-
-	if ( ! is_dir( $routes_dir ) ) {
-		return $routes_cache;
+	$routes_cache = array(
+		array(
+			'path' => '/types/attachment/edit/$id',
+			'content_module' => null,
+			'route_module' => 'spacepress-admin-attachment-route',
+			'before_load' => true,
+			'name' => 'attachment',
+			'has_content_asset' => false,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'attachment_details',
+				),
+			),
+		),
+		array(
+			'path' => '/classic/$slug',
+			'content_module' => 'spacepress-admin-classic-admin',
+			'route_module' => 'spacepress-admin-classic-admin-route',
+			'before_load' => false,
+			'name' => 'classic-admin',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+		),
+		array(
+			'path' => '/collections/$collection/$slug',
+			'content_module' => 'spacepress-admin-collection-edit',
+			'route_module' => 'spacepress-admin-collection-edit-route',
+			'before_load' => false,
+			'name' => 'collection-edit',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+		),
+		array(
+			'path' => '/collections/$collection',
+			'content_module' => 'spacepress-admin-collection-list',
+			'route_module' => null,
+			'before_load' => false,
+			'name' => 'collection-list',
+			'has_content_asset' => true,
+			'has_route_asset' => false,
+		),
+		array(
+			'path' => '/collections/$collection/-/new',
+			'content_module' => 'spacepress-admin-collection-new',
+			'route_module' => null,
+			'before_load' => false,
+			'name' => 'collection-new',
+			'has_content_asset' => true,
+			'has_route_asset' => false,
+		),
+		array(
+			'path' => '/collections',
+			'content_module' => 'spacepress-admin-collections',
+			'route_module' => null,
+			'before_load' => false,
+			'name' => 'collections',
+			'has_content_asset' => true,
+			'has_route_asset' => false,
+		),
+		array(
+			'path' => '/dashboards/$id',
+			'content_module' => 'spacepress-admin-custom-dashboard',
+			'route_module' => null,
+			'before_load' => false,
+			'name' => 'custom-dashboard',
+			'has_content_asset' => true,
+			'has_route_asset' => false,
+		),
+		array(
+			'path' => '/',
+			'content_module' => 'spacepress-admin-dashboard',
+			'route_module' => 'spacepress-admin-dashboard-route',
+			'before_load' => true,
+			'name' => 'dashboard',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'post_launch_dash',
+					'customPageView' => true,
+				),
+			),
+		),
+		array(
+			'path' => '/dashboard',
+			'content_module' => null,
+			'route_module' => 'spacepress-admin-dashboard-redirect-route',
+			'before_load' => true,
+			'name' => 'dashboard-redirect',
+			'has_content_asset' => false,
+			'has_route_asset' => true,
+		),
+		array(
+			'path' => '/design/navigation',
+			'content_module' => null,
+			'route_module' => 'spacepress-admin-design-navigation-route',
+			'before_load' => true,
+			'name' => 'design-navigation',
+			'has_content_asset' => false,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'navigation',
+				),
+			),
+		),
+		array(
+			'path' => '/design/navigation/edit/$id',
+			'content_module' => 'spacepress-admin-design-navigation-edit',
+			'route_module' => 'spacepress-admin-design-navigation-edit-route',
+			'before_load' => false,
+			'name' => 'design-navigation-edit',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'navigation_details',
+				),
+			),
+		),
+		array(
+			'path' => '/design/navigation/list',
+			'content_module' => 'spacepress-admin-design-navigation-list',
+			'route_module' => 'spacepress-admin-design-navigation-list-route',
+			'before_load' => false,
+			'name' => 'design-navigation-list',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'navigation_list',
+					'customPageView' => true,
+				),
+			),
+		),
+		array(
+			'path' => '/design/styles',
+			'content_module' => 'spacepress-admin-design-styles',
+			'route_module' => 'spacepress-admin-design-styles-route',
+			'before_load' => false,
+			'name' => 'design-styles',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'design_styles',
+				),
+			),
+		),
+		array(
+			'path' => '/globals/$name',
+			'content_module' => 'spacepress-admin-global-edit',
+			'route_module' => null,
+			'before_load' => false,
+			'name' => 'global-edit',
+			'has_content_asset' => true,
+			'has_route_asset' => false,
+		),
+		array(
+			'path' => '/globals',
+			'content_module' => 'spacepress-admin-globals',
+			'route_module' => null,
+			'before_load' => false,
+			'name' => 'globals',
+			'has_content_asset' => true,
+			'has_route_asset' => false,
+		),
+		array(
+			'path' => '/identity',
+			'content_module' => 'spacepress-admin-identity',
+			'route_module' => null,
+			'before_load' => false,
+			'name' => 'identity',
+			'has_content_asset' => true,
+			'has_route_asset' => false,
+		),
+		array(
+			'path' => '/media',
+			'content_module' => 'spacepress-admin-media',
+			'route_module' => 'spacepress-admin-media-route',
+			'before_load' => false,
+			'name' => 'media',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+		),
+		array(
+			'path' => '/media/$id',
+			'content_module' => 'spacepress-admin-media-document',
+			'route_module' => null,
+			'before_load' => false,
+			'name' => 'media-document',
+			'has_content_asset' => true,
+			'has_route_asset' => false,
+		),
+		array(
+			'path' => '/plugins',
+			'content_module' => null,
+			'route_module' => 'spacepress-admin-plugin-route',
+			'before_load' => true,
+			'name' => 'plugin',
+			'has_content_asset' => false,
+			'has_route_asset' => true,
+		),
+		array(
+			'path' => '/plugins/list/$slug',
+			'content_module' => 'spacepress-admin-plugin-list',
+			'route_module' => 'spacepress-admin-plugin-list-route',
+			'before_load' => false,
+			'name' => 'plugin-list',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'plugin_list',
+					'customPageView' => true,
+				),
+			),
+		),
+		array(
+			'path' => '/types/$type',
+			'content_module' => null,
+			'route_module' => 'spacepress-admin-post-route',
+			'before_load' => true,
+			'name' => 'post',
+			'has_content_asset' => false,
+			'has_route_asset' => true,
+		),
+		array(
+			'path' => '/types/$type/edit/$id',
+			'content_module' => null,
+			'route_module' => 'spacepress-admin-post-edit-route',
+			'before_load' => false,
+			'name' => 'post-edit',
+			'has_content_asset' => false,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'post_details',
+				),
+			),
+		),
+		array(
+			'path' => '/types/$type/list/$slug',
+			'content_module' => 'spacepress-admin-post-list',
+			'route_module' => 'spacepress-admin-post-list-route',
+			'before_load' => true,
+			'name' => 'post-list',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'post_list',
+					'customPageView' => true,
+				),
+			),
+		),
+		array(
+			'path' => '/types/$type/list',
+			'content_module' => null,
+			'route_module' => 'spacepress-admin-post-list-redirect-route',
+			'before_load' => true,
+			'name' => 'post-list-redirect',
+			'has_content_asset' => false,
+			'has_route_asset' => true,
+		),
+		array(
+			'path' => '/types/$type/new',
+			'content_module' => null,
+			'route_module' => 'spacepress-admin-post-new-route',
+			'before_load' => false,
+			'name' => 'post-new',
+			'has_content_asset' => false,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'post_new',
+				),
+			),
+			'gc_time' => 0,
+		),
+		array(
+			'path' => '/profile',
+			'content_module' => 'spacepress-admin-profile',
+			'route_module' => 'spacepress-admin-profile-route',
+			'before_load' => false,
+			'name' => 'profile',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'profile',
+				),
+			),
+		),
+		array(
+			'path' => '/screens/$id',
+			'content_module' => 'spacepress-admin-screen',
+			'route_module' => null,
+			'before_load' => false,
+			'name' => 'screen',
+			'has_content_asset' => true,
+			'has_route_asset' => false,
+		),
+		array(
+			'path' => '/settings',
+			'content_module' => null,
+			'route_module' => 'spacepress-admin-settings-route',
+			'before_load' => true,
+			'name' => 'settings',
+			'has_content_asset' => false,
+			'has_route_asset' => true,
+		),
+		array(
+			'path' => '/settings/experiments',
+			'content_module' => 'spacepress-admin-settings-experiments',
+			'route_module' => 'spacepress-admin-settings-experiments-route',
+			'before_load' => false,
+			'name' => 'settings-experiments',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'settings_experiments',
+				),
+			),
+		),
+		array(
+			'path' => '/settings/general',
+			'content_module' => 'spacepress-admin-settings-general',
+			'route_module' => 'spacepress-admin-settings-general-route',
+			'before_load' => false,
+			'name' => 'settings-general',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'settings_general',
+				),
+			),
+		),
+		array(
+			'path' => '/settings/reading',
+			'content_module' => 'spacepress-admin-settings-reading',
+			'route_module' => 'spacepress-admin-settings-reading-route',
+			'before_load' => false,
+			'name' => 'settings-reading',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'settings_reading',
+				),
+			),
+		),
+		array(
+			'path' => '/types/$type/taxonomies/$taxonomy/add',
+			'content_module' => 'spacepress-admin-term-add',
+			'route_module' => 'spacepress-admin-term-add-route',
+			'before_load' => true,
+			'name' => 'term-add',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'term_add',
+				),
+			),
+		),
+		array(
+			'path' => '/types/$type/taxonomies/$taxonomy/edit/$termId',
+			'content_module' => 'spacepress-admin-term-edit',
+			'route_module' => 'spacepress-admin-term-edit-route',
+			'before_load' => true,
+			'name' => 'term-edit',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'term_details',
+				),
+			),
+		),
+		array(
+			'path' => '/types/$type/taxonomies/$taxonomy',
+			'content_module' => 'spacepress-admin-term-list',
+			'route_module' => 'spacepress-admin-term-list-route',
+			'before_load' => true,
+			'name' => 'term-list',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'term_list',
+					'customPageView' => true,
+				),
+			),
+		),
+		array(
+			'path' => '/design/themes',
+			'content_module' => 'spacepress-admin-theme-list',
+			'route_module' => 'spacepress-admin-theme-list-route',
+			'before_load' => false,
+			'name' => 'theme-list',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'theme_list',
+					'customPageView' => true,
+				),
+			),
+		),
+		array(
+			'path' => '/users',
+			'content_module' => null,
+			'route_module' => 'spacepress-admin-user-route',
+			'before_load' => true,
+			'name' => 'user',
+			'has_content_asset' => false,
+			'has_route_asset' => true,
+		),
+		array(
+			'path' => '/users/add',
+			'content_module' => 'spacepress-admin-user-add',
+			'route_module' => 'spacepress-admin-user-add-route',
+			'before_load' => false,
+			'name' => 'user-add',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'user_add',
+				),
+			),
+		),
+		array(
+			'path' => '/users/list/$slug',
+			'content_module' => 'spacepress-admin-user-list',
+			'route_module' => 'spacepress-admin-user-list-route',
+			'before_load' => false,
+			'name' => 'user-list',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'user_list',
+					'customPageView' => true,
+				),
+			),
+		),
+		array(
+			'path' => '/users/profile/$userId',
+			'content_module' => 'spacepress-admin-user-profile',
+			'route_module' => 'spacepress-admin-user-profile-route',
+			'before_load' => false,
+			'name' => 'user-profile',
+			'has_content_asset' => true,
+			'has_route_asset' => true,
+			'static_data' => array(
+				'telemetry' => array(
+					'surfaceArea' => 'user_details',
+				),
+			),
+		),
+	);
+	foreach ( $routes_cache as &$route ) {
+		$route['dir'] = __DIR__ . '/routes/' . $route['name'];
 	}
-
-	$route_dirs = glob( $routes_dir . '/*', GLOB_ONLYDIR );
-
-	foreach ( $route_dirs as $route_dir ) {
-		$route_name   = basename( $route_dir );
-		$package_file = $route_dir . '/package.json';
-
-		if ( ! file_exists( $package_file ) ) {
-			continue;
-		}
-
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-		$package = json_decode( file_get_contents( $package_file ), true );
-		if ( ! is_array( $package ) || ! isset( $package['route']['path'] ) ) {
-			continue;
-		}
-
-		$route_path      = $package['route']['path'];
-		$module_id       = null;
-		$route_script_id = null;
-
-		// Use the package identity so module IDs survive installation directory changes.
-		// $wp_plugin_build_path points to plugin_root/build/, so dirname() gives us plugin_root.
-		$plugin_dir    = basename( dirname( $wp_plugin_build_path ) );
-		$plugin_prefix = 'spacepress-admin';
-
-		if ( file_exists( $route_dir . '/content.js' ) ) {
-			$module_id = $plugin_prefix . '-' . $route_name;
-		}
-
-		if ( file_exists( $route_dir . '/route.js' ) ) {
-			$route_script_id = $plugin_prefix . '-' . $route_name . '-route';
-		}
-
-		if ( $module_id || $route_script_id ) {
-			$route_entry = array(
-				'path'           => $route_path,
-				'content_module' => $module_id,
-				'route_module'   => $route_script_id,
-				'before_load'    => ! empty( $package['route']['beforeLoad'] ),
-				'name'           => $route_name,
-				'dir'            => $route_dir,
-			);
-
-			if ( ! empty( $package['route']['staticData'] ) ) {
-				$route_entry['static_data'] = $package['route']['staticData'];
-			}
-
-			// SpacePress Admin-only: gcTime is not present in Gutenberg's routing framework.
-			// Remove when migrating to Gutenberg. Do not rely on this for new routes.
-			if ( isset( $package['route']['gcTime'] ) ) {
-				$route_entry['gc_time'] = $package['route']['gcTime'];
-			}
-
-			$routes_cache[] = $route_entry;
-		}
-	}
+	unset( $route );
 
 	return $routes_cache;
 }
 
 /**
- * Register routes and their script modules
+ * Register routes and their script modules.
  */
 function wp_plugin_build_apps_register_routes() {
 	$wp_plugin_build_url = plugin_dir_url( __FILE__ );
@@ -173,8 +628,9 @@ function wp_plugin_build_apps_register_routes() {
 
 		// Register content module if it exists.
 		if ( $route['content_module'] ) {
-			$content_asset_file = $route_dir . '/content.asset.php';
-			$content_asset      = file_exists( $content_asset_file ) ? require $content_asset_file : array();
+			$content_asset = ! empty( $route['has_content_asset'] )
+				? require $route_dir . '/content.asset.php'
+				: array();
 
 			wp_register_script_module(
 				$route['content_module'],
@@ -186,8 +642,9 @@ function wp_plugin_build_apps_register_routes() {
 
 		// Register route script if it exists.
 		if ( $route['route_module'] ) {
-			$route_asset_file = $route_dir . '/route.asset.php';
-			$route_asset      = file_exists( $route_asset_file ) ? require $route_asset_file : array();
+			$route_asset = ! empty( $route['has_route_asset'] )
+				? require $route_dir . '/route.asset.php'
+				: array();
 
 			wp_register_script_module(
 				$route['route_module'],
@@ -199,13 +656,20 @@ function wp_plugin_build_apps_register_routes() {
 
 		// Register with the admin.
 		if ( function_exists( 'sp_admin_register_admin_route' ) ) {
-			sp_admin_register_admin_route( $route['path'], $route['content_module'], $route['route_module'], $route['before_load'], $route['static_data'] ?? null, $route['gc_time'] ?? null );
+			sp_admin_register_admin_route(
+				$route['path'],
+				$route['content_module'],
+				$route['route_module'],
+				$route['before_load'],
+				$route['static_data'] ?? null,
+				$route['gc_time'] ?? null
+			);
 		}
 	}
 }
 
 /**
- * Discover and return dashboard widget configuration
+ * Return pre-discovered dashboard widget configuration.
  */
 function wp_plugin_build_apps_discover_dashboard_widgets() {
 	static $dashboard_widgets_cache = null;
@@ -215,87 +679,54 @@ function wp_plugin_build_apps_discover_dashboard_widgets() {
 	}
 
 	$dashboard_widgets_cache = array();
-	$wp_plugin_build_path    = plugin_dir_path( __FILE__ );
-	$dashboard_widgets_dir   = $wp_plugin_build_path . 'dashboard-widgets';
+	$widget_names            = array(
+		'core-quick-stats',
+		'core-recent-posts',
+		'core-weather',
+	);
+	$plugin_prefix           = sanitize_key( basename( dirname( __DIR__ ) ) );
 
-	if ( ! is_dir( $dashboard_widgets_dir ) ) {
-		return $dashboard_widgets_cache;
-	}
-
-	$widget_dirs = glob( $dashboard_widgets_dir . '/*', GLOB_ONLYDIR );
-
-	// Generate plugin prefix.
-	$plugin_dir    = basename( dirname( $wp_plugin_build_path ) );
-	$plugin_prefix = sanitize_key( $plugin_dir );
-
-	foreach ( $widget_dirs as $widget_dir ) {
-		$widget_name       = basename( $widget_dir );
-		$render_js         = $widget_dir . '/render.js';
-		$render_asset_file = $widget_dir . '/render.asset.php';
-		$widget_js         = $widget_dir . '/widget.js';
-		$widget_asset_file = $widget_dir . '/widget.asset.php';
-
-		// Only include widgets that have both render and widget modules.
-		if ( file_exists( $render_js ) && file_exists( $render_asset_file ) &&
-			file_exists( $widget_js ) && file_exists( $widget_asset_file ) ) {
-
-			$dashboard_widgets_cache[] = array(
-				'name'          => $widget_name,
-				'render_module' => $plugin_prefix . '-widget-' . $widget_name . '-render',
-				'widget_module' => $plugin_prefix . '-widget-' . $widget_name . '-widget',
-			);
-		}
+	foreach ( $widget_names as $widget_name ) {
+		$dashboard_widgets_cache[] = array(
+			'name'          => $widget_name,
+			'render_module' => $plugin_prefix . '-widget-' . $widget_name . '-render',
+			'widget_module' => $plugin_prefix . '-widget-' . $widget_name . '-widget',
+		);
 	}
 
 	return $dashboard_widgets_cache;
 }
 
 /**
- * Register dashboard widget script modules
+ * Register dashboard widget script modules.
  */
 function wp_plugin_build_apps_register_dashboard_widgets() {
-	$dashboard_widgets    = wp_plugin_build_apps_discover_dashboard_widgets();
-	$wp_plugin_build_path = plugin_dir_path( __FILE__ );
-	$wp_plugin_build_url  = plugin_dir_url( __FILE__ );
+	$dashboard_widgets   = wp_plugin_build_apps_discover_dashboard_widgets();
+	$wp_plugin_build_url = plugin_dir_url( __FILE__ );
 
-	// Generate plugin prefix.
-	$plugin_dir    = basename( dirname( $wp_plugin_build_path ) );
-	$plugin_prefix = sanitize_key( $plugin_dir );
-
-	// Register script modules and dashboard widgets.
 	foreach ( $dashboard_widgets as $widget ) {
 		$widget_name = $widget['name'];
-		$widget_dir  = $wp_plugin_build_path . 'dashboard-widgets/' . $widget_name;
+		$widget_dir  = __DIR__ . '/dashboard-widgets/' . $widget_name;
 
 		// Register render module.
-		$render_js         = $widget_dir . '/render.js';
-		$render_asset_file = $widget_dir . '/render.asset.php';
-		if ( file_exists( $render_js ) && file_exists( $render_asset_file ) ) {
-			$asset = require $render_asset_file;
-
-			wp_register_script_module(
-				$plugin_prefix . '-widget-' . $widget_name . '-render',
-				$wp_plugin_build_url . 'dashboard-widgets/' . $widget_name . '/render.js',
-				$asset['moduleDependencies'] ?? array(),
-				$asset['version'] ?? '1.0.0'
-			);
-		}
+		$render_asset = require $widget_dir . '/render.asset.php';
+		wp_register_script_module(
+			$widget['render_module'],
+			$wp_plugin_build_url . 'dashboard-widgets/' . $widget_name . '/render.js',
+			$render_asset['moduleDependencies'] ?? array(),
+			$render_asset['version'] ?? '1.0.0'
+		);
 
 		// Register widget metadata module.
-		$widget_js         = $widget_dir . '/widget.js';
-		$widget_asset_file = $widget_dir . '/widget.asset.php';
-		if ( file_exists( $widget_js ) && file_exists( $widget_asset_file ) ) {
-			$asset = require $widget_asset_file;
+		$widget_asset = require $widget_dir . '/widget.asset.php';
+		wp_register_script_module(
+			$widget['widget_module'],
+			$wp_plugin_build_url . 'dashboard-widgets/' . $widget_name . '/widget.js',
+			$widget_asset['moduleDependencies'] ?? array(),
+			$widget_asset['version'] ?? '1.0.0'
+		);
 
-			wp_register_script_module(
-				$plugin_prefix . '-widget-' . $widget_name . '-widget',
-				$wp_plugin_build_url . 'dashboard-widgets/' . $widget_name . '/widget.js',
-				$asset['moduleDependencies'] ?? array(),
-				$asset['version'] ?? '1.0.0'
-			);
-		}
-
-		// Register with next admin.
+		// Register with admin.
 		if ( function_exists( 'sp_admin_register_dashboard_widget' ) ) {
 			sp_admin_register_dashboard_widget(
 				$widget['name'],
@@ -307,7 +738,7 @@ function wp_plugin_build_apps_register_dashboard_widgets() {
 }
 
 /**
- * Discover and return field collections configuration
+ * Return pre-discovered field collections configuration.
  */
 function wp_plugin_build_apps_discover_field_collections() {
 	static $collections_cache = null;
@@ -316,42 +747,134 @@ function wp_plugin_build_apps_discover_field_collections() {
 		return $collections_cache;
 	}
 
-	$collections_cache    = array();
-	$wp_plugin_build_path = plugin_dir_path( __FILE__ );
-	$fields_dir           = $wp_plugin_build_path . 'fields';
+	$collections_cache = array();
+	$specs             = array(
+		array(
+			'dir' => 'core-comments-fields',
+			'fields_module' => 'spacepress-admin-core-comments-fields-fields-module',
+			'has_asset' => true,
+			'fields' => array(
+				'comment_content',
+				'date',
+				'status',
+			),
+		),
+		array(
+			'dir' => 'core-media-fields',
+			'fields_module' => 'spacepress-admin-core-media-fields-fields-module',
+			'has_asset' => true,
+			'fields' => array(
+				'alt_text',
+				'attached_to',
+				'caption',
+				'description',
+				'filename',
+				'filesize',
+				'media_dimensions',
+				'media_thumbnail',
+				'mime_type',
+			),
+		),
+		array(
+			'dir' => 'core-plugin-fields',
+			'fields_module' => 'spacepress-admin-core-plugin-fields-fields-module',
+			'has_asset' => true,
+			'fields' => array(
+				'author',
+				'auto-update',
+				'description',
+				'home-url',
+				'name',
+				'recently-active',
+				'status',
+				'update-available',
+				'version',
+			),
+		),
+		array(
+			'dir' => 'core-post-fields',
+			'fields_module' => 'spacepress-admin-core-post-fields-fields-module',
+			'has_asset' => true,
+			'fields' => array(
+				'comment_count',
+				'content-preview',
+				'excerpt',
+				'featured_media',
+				'featured_mixed',
+				'year',
+			),
+		),
+		array(
+			'dir' => 'core-taxonomy-term-fields',
+			'fields_module' => 'spacepress-admin-core-taxonomy-term-fields-fields-module',
+			'has_asset' => true,
+			'fields' => array(
+				'count',
+				'description',
+				'name',
+				'slug',
+			),
+		),
+		array(
+			'dir' => 'core-theme-fields',
+			'fields_module' => 'spacepress-admin-core-theme-fields-fields-module',
+			'has_asset' => true,
+			'fields' => array(
+				'active',
+				'author',
+				'author_uri',
+				'description',
+				'name',
+				'screenshot',
+				'stylesheet',
+				'tags',
+				'template',
+				'version',
+			),
+		),
+		array(
+			'dir' => 'core-user-fields',
+			'fields_module' => 'spacepress-admin-core-user-fields-fields-module',
+			'has_asset' => true,
+			'fields' => array(
+				'account',
+				'avatar',
+				'bio',
+				'comment_shortcuts',
+				'confirm_password',
+				'display_name',
+				'email',
+				'first_name',
+				'last_name',
+				'locale',
+				'nickname',
+				'password',
+				'posts',
+				'registration_date',
+				'roles',
+				'show_admin_bar_front',
+				'sp_admin_developer_mode',
+				'syntax_highlighting',
+				'url',
+				'username',
+			),
+		),
+	);
 
-	if ( ! is_dir( $fields_dir ) ) {
-		return $collections_cache;
-	}
-
-	$collection_dirs = glob( $fields_dir . '/*', GLOB_ONLYDIR );
-
-	foreach ( $collection_dirs as $collection_dir ) {
-		$collection_name = basename( $collection_dir );
-		$index_php_file  = $collection_dir . '/index.php';
-
-		if ( ! file_exists( $index_php_file ) ) {
-			continue;
-		}
-
-		$collection_config = include $index_php_file;
+	foreach ( $specs as $spec ) {
+		$collection_dir    = __DIR__ . '/fields/' . $spec['dir'];
+		$collection_config = include $collection_dir . '/index.php';
 		if ( ! is_array( $collection_config ) || ! isset( $collection_config['id'] ) ) {
 			continue;
 		}
 
-		// Discover fields from build directory.
-		$fields = wp_plugin_build_apps_discover_fields_in_collection( $collection_dir );
-
-		// Use the package identity so module IDs survive installation directory changes.
-		// $wp_plugin_build_path points to plugin_root/build/, so dirname() gives us plugin_root.
-		$plugin_dir    = basename( dirname( $wp_plugin_build_path ) );
-		$plugin_prefix = 'spacepress-admin';
-
-		$module_id   = $plugin_prefix . '-' . $collection_name . '-fields-module';
-		$module_path = $collection_dir . '/index.js';
-
-		if ( ! file_exists( $module_path ) ) {
-			$module_id = null;
+		$fields = array();
+		foreach ( $spec['fields'] as $field_name ) {
+			$field_config = include $collection_dir . '/' . $field_name . '/field.php';
+			if ( is_array( $field_config ) ) {
+				$field_config['id'] = $field_name;
+				$fields[]           = $field_config;
+			}
 		}
 
 		$collections_cache[] = array(
@@ -359,7 +882,8 @@ function wp_plugin_build_apps_discover_field_collections() {
 			'kind'          => $collection_config['kind'],
 			'name'          => $collection_config['name'] ?? null,
 			'fields'        => $fields,
-			'fields_module' => $module_id,
+			'fields_module' => $spec['fields_module'],
+			'has_asset'     => $spec['has_asset'],
 			'build_dir'     => $collection_dir,
 		);
 	}
@@ -368,49 +892,10 @@ function wp_plugin_build_apps_discover_field_collections() {
 }
 
 /**
- * Discover fields within a collection directory
- *
- * @param string $collection_dir The directory of the collection.
- * @return array The fields within the collection.
- */
-function wp_plugin_build_apps_discover_fields_in_collection( $collection_dir ) {
-	$fields = array();
-
-	if ( ! is_dir( $collection_dir ) ) {
-		return $fields;
-	}
-
-	$entries = glob( $collection_dir . '/*', GLOB_ONLYDIR );
-
-	foreach ( $entries as $field_dir ) {
-		$field_name = basename( $field_dir );
-		$field_php  = $field_dir . '/field.php';
-
-		// Skip if not a valid field directory.
-		if ( ! file_exists( $field_php ) ) {
-			continue;
-		}
-
-		$field_config = include $field_php;
-		if ( is_array( $field_config ) ) {
-			$field_config['id'] = $field_name;
-			$fields[]           = $field_config;
-		}
-	}
-
-	return $fields;
-}
-
-/**
- * Register field collections and their script modules
+ * Register field collections.
  */
 function wp_plugin_build_apps_register_field_collections() {
-	$wp_plugin_build_url = plugin_dir_url( __FILE__ );
-
 	foreach ( wp_plugin_build_apps_discover_field_collections() as $collection ) {
-		$collection_name = basename( $collection['build_dir'] );
-
-		// Register field collection with SpacePress Admin.
 		sp_admin_register_field_collection(
 			$collection['id'],
 			$collection['kind'],
@@ -422,21 +907,20 @@ function wp_plugin_build_apps_register_field_collections() {
 }
 
 /**
- * Register field collection script modules
+ * Register field collection script modules.
  */
 function wp_plugin_build_apps_register_field_collection_modules() {
 	$wp_plugin_build_url = plugin_dir_url( __FILE__ );
 
 	foreach ( wp_plugin_build_apps_discover_field_collections() as $collection ) {
-		$collection_name = basename( $collection['build_dir'] );
-
 		if ( empty( $collection['fields_module'] ) ) {
 			continue;
 		}
 
-		// Register field collection script module.
-		$asset_file = $collection['build_dir'] . '/index.asset.php';
-		$asset      = file_exists( $asset_file ) ? require $asset_file : array();
+		$collection_name = basename( $collection['build_dir'] );
+		$asset           = ! empty( $collection['has_asset'] )
+			? require $collection['build_dir'] . '/index.asset.php'
+			: array();
 
 		wp_register_script_module(
 			$collection['fields_module'],

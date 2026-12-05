@@ -306,6 +306,129 @@
 		};
 	}
 
+	function reactEdit(name, spec) {
+		const fields = spec.fields || {};
+		const fallbackEdit = edit(name, spec);
+		return function ReactIslandEdit(props) {
+			const { attributes, setAttributes } = props;
+			const blockProps = useBlockProps({ className: 'sp-react-island-block' });
+			const container = useRef(null);
+			const mounted = useRef(null);
+			const [slot, setSlot] = useState(null);
+			const [ready, setReady] = useState(() => !!(window.spReactBlocks && window.spReactBlocks[name]));
+
+			useEffect(() => {
+				if (ready) {
+					return undefined;
+				}
+				const onReady = (event) => {
+					if (!event.detail || event.detail.name === name) {
+						if (window.spReactBlocks && window.spReactBlocks[name]) {
+							setReady(true);
+						}
+					}
+				};
+				window.addEventListener('sp:react-block-ready', onReady);
+				return () => window.removeEventListener('sp:react-block-ready', onReady);
+			}, [ready]);
+
+			useLayoutEffect(() => {
+				const adapter = window.spReactBlocks && window.spReactBlocks[name];
+				const node = container.current;
+				if (!ready || !adapter || !node) {
+					return undefined;
+				}
+				const onSlot = spec.children ? (el) => setSlot(el) : undefined;
+				const instance = adapter.mount(node, attributes, !!spec.children, onSlot);
+				mounted.current = instance;
+				return () => {
+					mounted.current = null;
+					instance.unmount();
+					if (spec.children) {
+						setSlot(null);
+					}
+				};
+			}, [ready]);
+
+			useLayoutEffect(() => {
+				if (mounted.current) {
+					mounted.current.update(attributes);
+				}
+			}, [JSON.stringify(attributes)]);
+
+			if (!ready) {
+				return el(fallbackEdit, props);
+			}
+
+			const toolbar = Object.entries(fields)
+				.filter(([, f]) => f.kind === 'choice' || f.kind === 'boolean')
+				.map(([key, f]) =>
+					f.kind === 'boolean'
+						? el(ToolbarButton, { key, label: f.label, isPressed: !!attributes[key], onClick: () => setAttributes({ [key]: !attributes[key] }) }, f.label)
+						: el(ToolbarDropdownMenu, {
+								key,
+								icon: null,
+								text: (f.label || key) + (attributes[key] ? ': ' + attributes[key] : ''),
+								label: f.label || key,
+								controls: (spec.required.includes(key) ? [] : ['']).concat(f.options || []).map((option) => ({
+									title: option === '' ? __('Not set') : option,
+									isActive: (attributes[key] ?? '') === option,
+									onClick: () => setAttributes({ [key]: option === '' ? undefined : option }),
+								})),
+							})
+				);
+
+			return el(
+				Fragment,
+				null,
+				toolbar.length > 0 ? el(BlockControls, null, el(ToolbarGroup, null, toolbar)) : null,
+				el(InspectorControls, null, el(PanelBody, { title: spec.tag }, Object.entries(fields).map(([key, f]) => control(f, attributes[key], (v) => setAttributes({ [key]: v }), key)))),
+				el(
+					'div',
+					blockProps,
+					el('div', { ref: container, className: 'sp-react-island-canvas' }),
+					spec.children ? (slot ? createPortal(el(InnerBlocks), slot) : null) : null
+				)
+			);
+		};
+	}
+
+	function reactSave(name, spec) {
+		return function ReactIslandSave({ attributes }) {
+			const blockProps = useBlockProps.save();
+			const propsJson = JSON.stringify(attributes || {});
+			if (spec.children) {
+				return el(
+					'div',
+					Object.assign({}, blockProps, {
+						'data-sp-react-island': spec.reactIsland,
+						'data-sp-props': propsJson,
+						'data-sp-has-children': '1',
+					}),
+					el('sp-slot', { style: { display: 'contents' } }, el(InnerBlocks.Content))
+				);
+			}
+			const adapter = window.spReactBlocks && window.spReactBlocks[name];
+			if (adapter && typeof adapter.renderHtml === 'function') {
+				try {
+					const ssrHtml = adapter.renderHtml(attributes || {}, false);
+					return el(
+						'div',
+						Object.assign({}, blockProps, {
+							'data-sp-react-island': spec.reactIsland,
+							'data-sp-props': propsJson,
+							'data-sp-ssr': '1',
+						}),
+						el(wp.element.RawHTML, null, ssrHtml)
+					);
+				} catch {
+					// Fall back to dynamic render if editor renderHtml fails.
+				}
+			}
+			return null;
+		};
+	}
+
 	for (const [name, spec] of Object.entries(window.spContentBlocks || {})) {
 		if (getBlockType(name)) {
 			continue;
@@ -315,9 +438,10 @@
 			title: spec.tag,
 			category: 'design',
 			attributes: spec.attributes,
-			edit: edit(name, spec),
-			// A dynamic block: the server renders it. Only its inner blocks are saved.
-			save: () => (spec.children ? el(InnerBlocks.Content) : null),
+			edit: spec.reactIsland ? reactEdit(name, spec) : edit(name, spec),
+			// Tier 3 React island blocks serialize static SSR HTML on save() for frontend hydrateRoot();
+			// Server TSX dynamic blocks render on the server and save only inner blocks.
+			save: spec.reactIsland ? reactSave(name, spec) : () => (spec.children ? el(InnerBlocks.Content) : null),
 		});
 	}
 })(window.wp, window.spInline);

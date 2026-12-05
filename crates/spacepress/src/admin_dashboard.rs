@@ -61,7 +61,7 @@ pub const BUILTIN_WIDGETS: &[&str] = &[
 const ROLES: &[(&str, &str)] = &[
     ("admin", "manage_options"),
     ("editor", "edit_others_posts"),
-    ("author", "edit_posts"),
+    ("author", "publish_posts"),
     ("subscriber", "read"),
     ("authenticated", "read"),
 ];

@@ -151,6 +151,7 @@ const CONFIG_KEYS: &[&str] = &[
     "sealed",
     "use",
     "frontend",
+    "browser",
     "output",
     "runtimeSchema",
     "seed",
@@ -158,6 +159,8 @@ const CONFIG_KEYS: &[&str] = &[
     "meta",
     "style",
     "permalinks",
+    "license",
+    "agentSkills",
 ];
 /// `extend("posts" | "pages", options)`: what may change about WordPress's own posts and pages.
 const POST_OPTIONS: &[&str] = &[
@@ -224,7 +227,7 @@ const REGISTRIES: &[&str] = &[
 ];
 /// Collection names that would shadow a built-in route (§4.8).
 const RESERVED_COLLECTIONS: &[&str] = &[
-    "media", "files", "globals", "actions", "me", "_schema", "auth", "services", "search",
+    "media", "files", "globals", "actions", "me", "_schema", "auth", "services", "search", "cache",
 ];
 /// WordPress limits post types to 20 characters; SpacePress prefixes `sp_`.
 const MAX_POST_TYPE_TABLE: usize = 20 - "sp_".len();
@@ -346,6 +349,32 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
             .help("it becomes the WordPress plugin slug `spacepress-<name>`"));
         }
     };
+    out.schema.license = match cfg_map.get("license") {
+        None | Some(Value::Undef) => None,
+        Some(Value::Str(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) || trimmed.contains("*/") {
+                return Err(Diag::new(
+                    span_of(ev, config, "license", config_span),
+                    "`license` must be a non-empty single-line string without control characters or `*/`",
+                )
+                .help(
+                    "for example `license: \"MIT\"`, `license: \"Proprietary\"`, or `license: \"GPL-2.0-or-later\"`",
+                ));
+            }
+            Some(trimmed.to_string())
+        }
+        Some(other) => {
+            return Err(Diag::new(
+                span_of(ev, config, "license", config_span),
+                format!(
+                    "`license` must be a string (such as \"MIT\" or \"Proprietary\"), not {}",
+                    other.describe()
+                ),
+            )
+            .help("leave `license` unset to keep your compiled app files free of a forced plugin license header"));
+        }
+    };
     if let Some(dir_val) = cfg_map.get("dir")
         && !matches!(dir_val, Value::Undef)
     {
@@ -358,7 +387,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                 return Err(Diag::new(
                     dir_span,
                     format!(
-                        "`dir` must be a relative directory string like \"sp\" or \"cms\", not {}",
+                        "`dir` must be a relative directory string like \"sp\", \"cms\", or \".\", not {}",
                         other.describe()
                     ),
                 ));
@@ -373,7 +402,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         false,
         span_of(ev, config, "publicAuthors", config_span),
     )?;
-    out.schema.xmlrpc = bool_option(&cfg_map, "xmlrpc", true, span_of(ev, config, "xmlrpc", config_span))?;
+    out.schema.xmlrpc = bool_option(&cfg_map, "xmlrpc", false, span_of(ev, config, "xmlrpc", config_span))?;
     out.schema.pings = bool_option(&cfg_map, "pings", true, span_of(ev, config, "pings", config_span))?;
     out.schema.retention = extract_retention(
         cfg_map.get("retention"),
@@ -634,6 +663,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                     commerce: kind.commerce().then(|| kind.builder().to_string()),
                     indexes: Vec::new(),
                     ui: None,
+                    runtime_added: false,
                     api: Api {
                         list: true,
                         get: true,
@@ -1124,6 +1154,9 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
     }
     if let Some(v) = cfg_map.get("use").filter(|v| !matches!(v, Value::Undef)) {
         uses(v, span_of(ev, config, "use", config_span), ev, &mut out)?;
+    }
+    if let Some(v) = cfg_map.get("agentSkills").filter(|v| !matches!(v, Value::Undef)) {
+        agent_skills(v, span_of(ev, config, "agentSkills", config_span), &mut out)?;
     }
     validate_phase2(&cfg_map, ev, config_span, &mut out)?;
     Ok(out)
@@ -3598,6 +3631,7 @@ fn column(
         inferred: None,
         shape: None,
         required: false,
+        runtime_added: false,
     })
 }
 
@@ -4464,6 +4498,38 @@ fn phase2_config(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span, 
 }
 
 pub(crate) fn sync_config(pattern: &str, span: Span) -> Result<Json> {
+    let inside = |dir: &str| {
+        !(dir.is_empty()
+            || dir.starts_with('/')
+            || dir.contains(['\\', ':', '*'])
+            || dir.split('/').any(|p| p == ".." || p.is_empty()))
+    };
+    let outside = || {
+        Diag::new(span, "sync directory must stay inside the project")
+            .help("use a project-relative directory without .. or wildcards")
+    };
+    let normalized = |dir: &str| {
+        let d = dir.split('/').filter(|p| *p != ".").collect::<Vec<_>>().join("/");
+        if d.is_empty() { ".".to_string() } else { d }
+    };
+    // `skills/*/SKILL.md`: one record per folder, named by the folder; the other files in the folder
+    // travel with it as its `files` manifest.
+    if let Some((dir, entry)) = pattern.split_once("/*/") {
+        if !inside(dir) || entry.contains(['/', '*', '\\']) || !entry.ends_with(".md") || entry.starts_with('.') {
+            return Err(Diag::new(span, "a bundle sync is <dir>/*/<FILE>.md")
+                .help("use skills/*/SKILL.md: each folder is one record, its other files travel with it"));
+        }
+        return Ok(serde_json::json!({"dir": normalized(dir), "format": "md", "bundle": entry}));
+    }
+    // `AGENTS.md`, `docs/DESIGN.md`: exactly one record, kept in that file.
+    if !pattern.contains('*') && (pattern.ends_with(".md") || pattern.ends_with(".json")) {
+        let (dir, file) = pattern.rsplit_once('/').unwrap_or((".", pattern));
+        if !inside(dir) || file.starts_with('.') || file.contains('\\') {
+            return Err(outside());
+        }
+        let format = if file.ends_with(".md") { "md" } else { "json" };
+        return Ok(serde_json::json!({"dir": normalized(dir), "format": format, "file": file}));
+    }
     // `content/docs/**/*.md`: every file in the folder and the folders below it; a hierarchical kind
     // takes each folder as the parent of the files in it.
     let (pattern, nested) = match pattern.rsplit_once("/**/") {
@@ -4476,19 +4542,13 @@ pub(crate) fn sync_config(pattern: &str, span: Span) -> Result<Json> {
     } else if let Some(d) = pattern.strip_suffix("/*.json") {
         (d, "json")
     } else {
-        return Err(Diag::new(span, "sync must end in /*.md or /*.json")
-            .help("use content/posts/*.md, or content/docs/**/*.md for a folder tree"));
+        return Err(Diag::new(span, "sync must end in /*.md or /*.json, name one file, or be <dir>/*/<FILE>.md")
+            .help("use content/posts/*.md, content/docs/**/*.md for a folder tree, AGENTS.md for one file, or skills/*/SKILL.md for folders"));
     };
-    if dir.is_empty()
-        || dir.starts_with('/')
-        || dir.contains(['\\', ':', '*'])
-        || dir.split('/').any(|p| p == ".." || p.is_empty())
-    {
-        return Err(Diag::new(span, "sync directory must stay inside the project")
-            .help("use a project-relative directory without .. or wildcards"));
+    if !inside(dir) {
+        return Err(outside());
     }
-    let normalized = dir.split('/').filter(|p| *p != ".").collect::<Vec<_>>().join("/");
-    let mut out = serde_json::json!({"dir": if normalized.is_empty() { "." } else { &normalized }, "format": format});
+    let mut out = serde_json::json!({"dir": normalized(dir), "format": format});
     if nested {
         out["nested"] = Json::Bool(true);
     }
@@ -4609,9 +4669,30 @@ fn system_column(name: &str, ty: ColType) -> Column {
     c
 }
 
+/// Whether two syncs, each a resolved directory, a shape and a file format, can both claim one file.
+/// Root files (`AGENTS.md`, `DESIGN.md`) may share a folder with each other, never with a kind that
+/// reads every file of that format there. A bundle owns everything below each record folder, and a
+/// folder tree every file of its format in the folders below it.
+fn sync_overlap(
+    (a_dir, a, a_format): (&std::path::Path, &crate::sync::files::Shape, &str),
+    (b_dir, b, b_format): (&std::path::Path, &crate::sync::files::Shape, &str),
+) -> bool {
+    use crate::sync::files::Shape;
+    if a_dir == b_dir {
+        return !matches!((a, b), (Shape::File(x), Shape::File(y)) if x != y);
+    }
+    let claims = |outer: &Shape, outer_format: &str, inner: &Shape, inner_format: &str| match outer {
+        Shape::Bundle(_) => true,
+        Shape::Tree => matches!(inner, Shape::Bundle(_)) || inner_format == outer_format,
+        Shape::Flat | Shape::File(_) => false,
+    };
+    (b_dir.starts_with(a_dir) && claims(a, a_format, b, b_format))
+        || (a_dir.starts_with(b_dir) && claims(b, b_format, a, a_format))
+}
+
 fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
     let mut auth_owner = None;
-    let mut dirs = std::collections::HashSet::new();
+    let mut dirs: Vec<(std::path::PathBuf, crate::sync::files::Shape, String)> = Vec::new();
     for b in &out.collections {
         let c = out.schema.collections.get_mut(b.table()).unwrap();
         for name in ["locale", "translations", "translationOf", "translationGroup"] {
@@ -4658,9 +4739,25 @@ fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
                     }
                 }
             }
-            if !dirs.insert(resolved) {
+            let shape = crate::sync::files::shape(sync);
+            let format = sync["format"].as_str().unwrap_or("md");
+            if dirs
+                .iter()
+                .any(|(dir, other, other_format)| sync_overlap((dir, other, other_format), (&resolved, &shape, format)))
+            {
                 return Err(Diag::new(b.span, "two collections sync into the same directory")
-                    .help("use one directory per collection"));
+                    .help("choose sync paths that do not overlap"));
+            }
+            dirs.push((resolved, shape, format.to_string()));
+            if sync.get("bundle").is_some() {
+                if c.slug.is_none() {
+                    return Err(Diag::new(b.span, "a folder-per-record sync needs a slug field")
+                        .help("add `slug: f.slug({ source: \"title\" })`: each folder's name is its record's slug"));
+                }
+                if !c.columns.get("files").is_some_and(|col| col.ty == ColType::Json) {
+                    return Err(Diag::new(b.span, "a folder-per-record sync keeps the folder's other files in a `files` field")
+                        .help("add `files: f.json<Record<string, { sha256: string; size: number; text?: string; base64?: string }>>().optional()`"));
+                }
             }
         }
         if c.auth {
@@ -4769,7 +4866,10 @@ fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
                     span,
                     format!("`{}` holds terms, which sync can't carry yet", col.name),
                 )
-                .help("leave the taxonomy off synced kinds (its `on` and `terms()` fields), or turn sync off for this kind"));
+                .help(format!(
+                    "add `sync: \"content/{0}/*.json\"` to the `{0}` taxonomy so its terms sync too, and references by their uid",
+                    col.references.as_ref().unwrap().collection
+                )));
             }
             if col.ty == ColType::RefList {
                 return Err(Diag::new(
@@ -5041,6 +5141,34 @@ fn typed_job(
 
 use crate::wordpress::abilities::kebab;
 
+/// `agentSkills: skills`: the published items of one collection() kind with a slug, a title and
+/// Markdown content become the site's public agent skills. Nothing else is ever listed: a kind is
+/// named explicitly, and only items anyone may read and that are published appear.
+fn agent_skills(v: &Value, span: Span, out: &mut Extracted) -> Result<()> {
+    let help = "name one exported collection() kind: `agentSkills: skills`";
+    let Value::Collection(kind) = v else {
+        return Err(Diag::new(span, format!("agentSkills must be a collection, not {}", v.describe())).help(help));
+    };
+    if !out.collections.iter().any(|c| Rc::ptr_eq(c, kind)) || kind.kind != StorageKind::Collection {
+        return Err(Diag::new(span, "agentSkills names a kind that isn't an exported collection()").help(help));
+    }
+    let c = &out.schema.collections[kind.table()];
+    if c.slug.is_none() || c.title.is_none() || c.content.is_none() || !c.editor {
+        return Err(
+            Diag::new(span, "agent skills need a slug, a title and rich-text content")
+                .help("give the kind `slug: f.slug({ source: \"title\" })` and a `content: f.richText()` designation"),
+        );
+    }
+    if !matches!(c.access.get("read"), Some(Access::Role(r)) if r == "anyone") {
+        return Err(
+            Diag::new(span, "agent skills are public: the kind's read rule must be \"anyone\"")
+                .help("set `access: { read: \"anyone\" }`, or keep private skills out of agentSkills"),
+        );
+    }
+    out.schema.agent_skills = Some(kind.table().to_string());
+    Ok(())
+}
+
 fn validate_phase2(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span, out: &mut Extracted) -> Result<()> {
     if let Some(v) = cfg.get("globals") {
         for (name, value) in object(v, span, "globals")? {
@@ -5166,6 +5294,45 @@ fn validate_phase2(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span
 #[cfg(test)]
 mod tests {
     use super::{is_date, is_iso_timestamp};
+
+    #[test]
+    fn syncs_overlap_when_one_can_claim_the_others_files() {
+        use crate::sync::files::Shape;
+        let (tree, bundle, flat) = (Shape::Tree, Shape::Bundle("index.md".into()), Shape::Flat);
+        let (agents, design) = (Shape::File("AGENTS.md".into()), Shape::File("DESIGN.md".into()));
+        fn at(dir: &str) -> &std::path::Path {
+            std::path::Path::new(dir)
+        }
+        let overlap = |a: (&str, &Shape, &str), b: (&str, &Shape, &str)| {
+            let one = super::sync_overlap((at(a.0), a.1, a.2), (at(b.0), b.1, b.2));
+            assert_eq!(one, super::sync_overlap((at(b.0), b.1, b.2), (at(a.0), a.1, a.2)));
+            one
+        };
+        // `content/**/*.md` reads every Markdown file below it, a bundle's entry and companions too.
+        assert!(overlap(
+            ("/p/content", &tree, "md"),
+            ("/p/content/skills", &bundle, "md")
+        ));
+        assert!(overlap(
+            ("/p/content", &tree, "json"),
+            ("/p/content/skills", &bundle, "md")
+        ));
+        assert!(overlap(("/p/content", &tree, "md"), ("/p/content/notes", &flat, "md")));
+        assert!(overlap(("/p/content", &tree, "md"), ("/p/content/sub", &agents, "md")));
+        assert!(!overlap(
+            ("/p/content", &tree, "md"),
+            ("/p/content/data", &flat, "json")
+        ));
+        // A bundle owns everything below its folder; a flat folder only its own files.
+        assert!(overlap(("/p/skills", &bundle, "md"), ("/p/skills/a", &flat, "json")));
+        assert!(!overlap(("/p/content", &flat, "md"), ("/p/content/notes", &flat, "md")));
+        assert!(!overlap(("/p/content", &tree, "md"), ("/p/docs", &bundle, "md")));
+        assert!(!overlap(("/p/content", &tree, "md"), ("/p/content-old", &flat, "md")));
+        // Distinct named files share a folder; nothing else does.
+        assert!(!overlap(("/p", &agents, "md"), ("/p", &design, "md")));
+        assert!(overlap(("/p", &agents, "md"), ("/p", &agents, "md")));
+        assert!(overlap(("/p", &agents, "md"), ("/p", &tree, "md")));
+    }
 
     #[test]
     fn literal_dates_and_timestamps_follow_the_runtime_codec() {

@@ -215,6 +215,7 @@ store("sp/router", {
         // The router swapped the page and pushed its URL, then failed to scroll to a fragment that
         // isn't a valid selector (`#1intro`); the fragment is found by id below instead.
       }
+      document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
       // A page load starts at the element the fragment names, or else at the top. The router only
       // swaps the region, so the window stays where the click was: it is put where a load would
       // put it, instantly, past a page's `scroll-behavior: smooth`. Not when another click or a
@@ -370,6 +371,7 @@ store("sp/router", {
           replace: pagePath(href) === from,
           screenReaderAnnouncement: false,
         });
+        document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
         // A form whose action succeeded starts over, as it does when the browser loads the page
         // without this script (Forms::outcome marks the form).
         if (form.isConnected && form.getAttribute("data-sp-form-state") === "success") settle(form, html);

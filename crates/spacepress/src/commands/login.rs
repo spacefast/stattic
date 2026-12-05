@@ -36,10 +36,30 @@ fn logout(args: &[String]) -> Result<(), String> {
         return Err(USAGE.into());
     };
     let site = remote::normalize(site)?;
+    let entry = remote::stored(&site)?;
+    let revoke = entry.as_ref().map(|stored| remote::revoke_app_password(&site, stored));
     if remote::forget(&site)? {
-        println!(
-            "forgot the credential for {site} on this machine. To revoke it on the site: Users, Profile, Application Passwords."
-        );
+        match revoke {
+            Some(remote::RevokeStatus::Revoked) => {
+                println!("revoked the application password on {site} and removed the local credential");
+            }
+            Some(remote::RevokeStatus::AlreadyInvalid) => {
+                println!(
+                    "removed the local credential for {site} (the remote application password was already invalid or revoked)"
+                );
+            }
+            Some(remote::RevokeStatus::Failed(reason)) => {
+                eprintln!("warning: could not revoke the application password on {site}: {reason}");
+                println!(
+                    "forgot the credential for {site} on this machine. To revoke it on the site: Users, Profile, Application Passwords."
+                );
+            }
+            None => {
+                println!(
+                    "forgot the credential for {site} on this machine. To revoke it on the site: Users, Profile, Application Passwords."
+                );
+            }
+        }
     } else {
         println!("no credential for {site} is stored on this machine");
     }

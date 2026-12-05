@@ -110,8 +110,11 @@ function sp_admin_get_boot_context() {
 }
 
 // Transport comes from registered native types, independently of editor preferences.
-$sp_admin_native = array();
-foreach ( \SpacePress\Wp\Runtime::plugin()->schema->collections() as $name => $collection ) {
+$sp_admin_plugin   = \SpacePress\Wp\Runtime::plugin();
+$sp_admin_native   = array();
+$sp_admin_readable = sp_admin_navigation();
+$sp_admin_role     = \SpacePress\Wp\CoreAccess::viewer()->user['role'] ?? 'subscriber';
+foreach ( $sp_admin_plugin->schema->collections() as $name => $collection ) {
 	$type = isset( $collection['wp']['postType'] ) ? get_post_type_object( $collection['wp']['postType'] ) : null;
 	if ( $type && $type->show_in_rest ) {
 		$terms      = array();
@@ -120,7 +123,7 @@ foreach ( \SpacePress\Wp\Runtime::plugin()->schema->collections() as $name => $c
 			if ( ! \SpacePress\Wp\PostMeta::terms( $def ) ) {
 				continue;
 			}
-			$target   = \SpacePress\Wp\Runtime::plugin()->schema->collection( $def['references']['collection'] );
+			$target   = $sp_admin_plugin->schema->collection( $def['references']['collection'] );
 			$taxonomy = get_taxonomy( $target['wp']['taxonomy'] );
 			if ( $taxonomy && $taxonomy->show_in_rest ) {
 				$terms[ $column ] = $taxonomy->rest_base ?: $taxonomy->name; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
@@ -141,17 +144,29 @@ foreach ( \SpacePress\Wp\Runtime::plugin()->schema->collections() as $name => $c
 		);
 	}
 }
+$sp_admin_initial_route = sp_admin_initial_route();
+
+// Inline lightweight in-memory schema metadata (`kinds` + `globals`) only on routes that consume
+// `@spacepress-admin/schema`, avoiding diagnostic DB queries and the initial schema() network hop.
+$sp_admin_schema = null;
+if ( null === $sp_admin_plugin->unavailable() && sp_admin_route_uses_schema( $sp_admin_initial_route['path'] ) ) {
+	$sp_admin_schema = \SpacePress\Wp\Kinds::describe_admin( $sp_admin_plugin );
+}
+$sp_admin_bootstrap = array(
+	'native'   => $sp_admin_native,
+	'readable' => $sp_admin_readable,
+	'role'     => $sp_admin_role,
+	'mount'    => sp_admin_url(),
+	// SpacePress's API (/wp-json/spacepress/v1): the admin's own reads and writes go through it, as every client's do.
+	'api'      => \SpacePress\Wp\Facade::url(),
+);
+if ( null !== $sp_admin_schema ) {
+	$sp_admin_bootstrap['schema'] = $sp_admin_schema;
+}
 wp_add_inline_script(
 	'wp-api-fetch',
 	'window.spAdmin = ' . wp_json_encode(
-		array(
-			'native'   => $sp_admin_native,
-			'readable' => sp_admin_navigation(),
-			'role'     => \SpacePress\Wp\CoreAccess::viewer()->user['role'] ?? 'subscriber',
-			'mount'    => sp_admin_url(),
-			// SpacePress's API (/wp-json/spacepress/v1): the admin's own reads and writes go through it, as every client's do.
-			'api'      => \SpacePress\Wp\Facade::url(),
-		),
+		$sp_admin_bootstrap,
 		JSON_HEX_TAG | JSON_UNESCAPED_SLASHES
 	) . ';',
 	'after'
@@ -210,18 +225,22 @@ $boot_dependencies = array(
 	),
 );
 
+$sp_admin_routes        = sp_admin_get_admin_routes();
+$sp_admin_matched_route = sp_admin_match_route( $sp_admin_routes, $sp_admin_initial_route['path'] );
+$sp_admin_matched_path  = is_array( $sp_admin_matched_route ) ? ( $sp_admin_matched_route['path'] ?? null ) : null;
 
-// Add all registered routes as dependencies.
-foreach ( sp_admin_get_admin_routes() as $route ) {
+// Add all registered routes as dependencies, preloading the active initial route statically.
+foreach ( $sp_admin_routes as $route ) {
+	$is_initial_route = null !== $sp_admin_matched_path && ( $route['path'] ?? null ) === $sp_admin_matched_path;
 	if ( isset( $route['route_module'] ) ) {
 		$boot_dependencies[] = array(
-			'import' => ! empty( $route['before_load'] ) ? 'static' : 'dynamic',
+			'import' => ( ! empty( $route['before_load'] ) || $is_initial_route ) ? 'static' : 'dynamic',
 			'id'     => $route['route_module'],
 		);
 	}
 	if ( isset( $route['content_module'] ) ) {
 		$boot_dependencies[] = array(
-			'import' => 'dynamic',
+			'import' => $is_initial_route ? 'static' : 'dynamic',
 			'id'     => $route['content_module'],
 		);
 	}

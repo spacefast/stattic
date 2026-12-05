@@ -10,19 +10,23 @@ use SpacePress\Wp\Jobs\ActionSchedulerQueue;
 use function SpacePress\db;
 
 /**
- * Runs one queued job (§6.1): lock it, call the handler in its own transaction with no user, then
- * record done / failed with backoff / dead. Action Scheduler never retries, so failures are
- * re-scheduled here and AS only ever sees completed actions.
+ * Runs one queued job (§6.1): claim it with a monotonic fencing token (`attempt_token`), call the
+ * handler outside an open DB transaction with no user (so slow external calls never hold InnoDB row
+ * locks), then record done / failed with backoff / dead only if the attempt token still matches.
+ * Action Scheduler never retries, so failures are re-scheduled here and AS only ever sees completed
+ * actions.
  */
 final class Runner {
 
 	/** Seconds before attempt n+1: 1m, 5m, 15m, 1h, 3h, 6h, 12h, then 24h. */
-	public const BACKOFF         = array( 60, 300, 900, 3600, 10800, 21600, 43200, 86400 );
-	public const STUCK_MS        = 600_000;
-	public const RECEIPT_TTL_MS  = 7 * 86_400_000;
-	public const DEFAULT_RETRIES = 3;
+	public const BACKOFF             = array( 60, 300, 900, 3600, 10800, 21600, 43200, 86400 );
+	public const STUCK_MS            = 600_000;
+	public const RECEIPT_TTL_MS      = 7 * 86_400_000;
+	public const RECEIPT_SWEEP_LIMIT = 1000;
+	public const STUCK_REQUEUE_LIMIT = 100;
+	public const DEFAULT_RETRIES     = 3;
 
-	/** @return array{id: string, state: string, attempts: int, error?: string}|null null when the job isn't runnable */
+	/** @return array{id: string, state: string, attempts: int, error?: string}|null null when the job isn't runnable or was fenced */
 	public static function run( string $id ): ?array {
 		$db     = db();
 		$locked = $db->transaction(
@@ -31,9 +35,13 @@ final class Runner {
 				if ( null === $row || ! in_array( $row['state'], array( 'pending', 'failed' ), true ) ) {
 					return null;
 				}
+				$token = (int) ( $row['attempt_token'] ?? 0 ) + 1;
 				// Running reclaims the key (a failed job released it). If a newer job holds it, the unique
 				// index ignores the update and this attempt waits a minute: two jobs never run one key.
-				Storage::run( Storage::updateIgnore() . ' {jobs} SET "state" = \'running\', "lockedAt" = ?, "dedupe" = "key" WHERE "id" = ?', array( Js::iso( Js::now() ), $id ) );
+				Storage::run(
+					Storage::updateIgnore() . ' {jobs} SET "state" = \'running\', "lockedAt" = ?, "dedupe" = "key", "attempt_token" = ? WHERE "id" = ?',
+					array( Js::iso( Js::now() ), $token, $id )
+				);
 				if ( Storage::changes() === 0 ) {
 					$later = Js::iso( Js::now() + 60_000 );
 					Storage::run( 'UPDATE {jobs} SET "runAt" = ? WHERE "id" = ?', array( $later, $id ) );
@@ -41,6 +49,7 @@ final class Runner {
 
 					return null;
 				}
+				$row['attempt_token'] = $token;
 
 				return $row;
 			}
@@ -49,46 +58,74 @@ final class Runner {
 			return null;
 		}
 		$attempt  = (int) $locked['attempts'] + 1;
+		$token    = (int) $locked['attempt_token'];
 		$previous = $db->actor();
 		$db->setActor( null );
 		$committed = false;
 		try {
 			$spec = Jobs::spec( (string) $locked['job'] );
 			// Exact integers (row ids), and `{}` stays an object in json() input fields.
-			$input = Js::decodeJson( (string) $locked['input'], 4096 );
-			$input = \SpacePress\Seam::toPhp( $input, $spec['input'] ?? array() );
-			$ctx   = array(
-				'user'    => null,
-				'attempt' => $attempt,
-				'jobId'   => $id,
+			$input   = Js::decodeJson( (string) $locked['input'], 4096 );
+			$input   = \SpacePress\Seam::toPhp( $input, $spec['input'] ?? array() );
+			$ctx     = array(
+				'user'         => null,
+				'attempt'      => $attempt,
+				'jobId'        => $id,
+				'attemptToken' => $token,
 			);
-			if ( ! is_string( $spec['handler'] ) ) {
-				// Built-in jobs that only talk to the network (webhooks) run outside a transaction, so a
-				// slow endpoint never holds the database's write lock; only the bookkeeping is transactional.
-				( $spec['handler'] )( is_array( $input ) ? $input : array(), $ctx );
-			}
-			Receipts::withFingerprint(
+			$updated = Receipts::withFingerprint(
 				hash( 'sha256', (string) $locked['input'] ),
-				static function () use ( $spec, $input, $ctx, $attempt, $id, $db, &$committed ): void {
-					$db->transaction(
-						static function () use ( $spec, $input, $ctx, $attempt, $id, &$committed ): void {
+				static function () use ( $spec, $input, $ctx, $attempt, $id, $token, $db, &$committed ): int {
+					// Run both built-in and user-defined job handlers outside an open DB transaction:
+					// slow HTTP fetches (up to 60s) must never hold InnoDB row locks or leak external
+					// side effects across a rolled-back transaction. Each DB write / once() / enqueue
+					// inside the handler manages its own short transaction. Isolate post-commit callback
+					// failures from already-committed handler writes so a throwing afterCommit hook
+					// cannot trigger a retry that duplicates committed effects.
+					$run_handler = static function () use ( $spec, $input, $ctx ): void {
+						if ( ! is_string( $spec['handler'] ) ) {
+							( $spec['handler'] )( is_array( $input ) ? $input : array(), $ctx );
+						} else {
+							$fn       = '\\SpacePressApp\\' . $spec['handler'];
+							$js_input = \SpacePress\Seam::toJs( is_array( $input ) ? $input : array(), $spec['input'] ?? array() );
+							$js_ctx   = \SpacePress\Seam::ctx( $ctx );
+							\SpacePress\Fetch::inJob( static fn (): mixed => \SpacePress\Timers::run( static fn (): mixed => $fn( $js_ctx, $js_input ) ) );
+						}
+					};
+					$store       = $db->store();
+					if ( $store instanceof \SpacePress\Wp\CompositeStore ) {
+						$store->db->isolatingAfterCommit(
+							static function ( \Throwable $e ) use ( $id ): void {
+								error_log( '[spacepress] job ' . $id . ': a commit callback failed: ' . $e->getMessage() );
+							},
+							$run_handler
+						);
+					} else {
+						$run_handler();
+					}
+
+					return $db->transaction(
+						static function () use ( $attempt, $id, $token, &$committed ): int {
 							// First commit callback: anything after it (other features' callbacks) runs on committed state.
 							\SpacePress\Extensions::afterCommit(
 								static function () use ( &$committed ): void {
 									$committed = true;
 								}
 							);
-							if ( is_string( $spec['handler'] ) ) {
-								$fn    = '\\SpacePressApp\\' . $spec['handler'];
-								$input = \SpacePress\Seam::toJs( is_array( $input ) ? $input : array(), $spec['input'] ?? array() );
-								$ctx   = \SpacePress\Seam::ctx( $ctx );
-								\SpacePress\Fetch::inJob( static fn (): mixed => \SpacePress\Timers::run( static fn (): mixed => $fn( $ctx, $input ) ) );
-							}
-							Storage::run( 'UPDATE {jobs} SET "state" = \'done\', "attempts" = ?, "dedupe" = NULL, "lockedAt" = NULL, "lastError" = NULL, "doneAt" = ? WHERE "id" = ?', array( $attempt, Js::iso( Js::now() ), $id ) );
+							Storage::run(
+								'UPDATE {jobs} SET "state" = \'done\', "attempts" = ?, "dedupe" = NULL, "lockedAt" = NULL, "lastError" = NULL, "doneAt" = ? WHERE "id" = ? AND "state" = \'running\' AND "attempt_token" = ?',
+								array( $attempt, Js::iso( Js::now() ), $id, $token )
+							);
+
+							return Storage::changes();
 						}
 					);
 				}
 			);
+			if ( 0 === $updated ) {
+				// Another worker or Runner::maintain() incremented attempt_token while this attempt ran.
+				return null;
+			}
 
 			return array(
 				'id'       => $id,
@@ -97,7 +134,7 @@ final class Runner {
 			);
 		} catch ( \Throwable $e ) {
 			if ( $committed ) {
-				// The handler's writes and `done` are committed; retrying would repeat them.
+				// The completion update is committed; retrying would repeat the job.
 				error_log( '[spacepress] job ' . $id . ': a commit callback failed: ' . $e->getMessage() );
 
 				return array(
@@ -107,32 +144,38 @@ final class Runner {
 				);
 			}
 
-			return self::fail( $locked, $attempt, $e );
+			return self::fail( $locked, $attempt, $e, $token );
 		} finally {
 			$db->setActor( $previous );
 		}
 	}
 
-	/** @return array{id: string, state: string, attempts: int, error: string} */
-	private static function fail( array $row, int $attempt, \Throwable $e ): array {
+	/** @return array{id: string, state: string, attempts: int, error: string}|null null when fenced by a newer attempt */
+	private static function fail( array $row, int $attempt, \Throwable $e, int $token ): ?array {
 		$id      = (string) $row['id'];
 		$error   = mb_substr( $e::class . ': ' . $e->getMessage(), 0, 2000, 'UTF-8' );
 		$retries = self::retries( (string) $row['job'] );
 		$dead    = $attempt >= $retries;
 		$runAt   = Js::iso( Js::now() + 1000 * self::BACKOFF[ min( $attempt, count( self::BACKOFF ) ) - 1 ] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		db()->transaction(
-			static function () use ( $id, $attempt, $error, $dead, $runAt ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$updated = db()->transaction(
+			static function () use ( $id, $attempt, $error, $dead, $runAt, $token ): int { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				Storage::run(
 					$dead
-					? 'UPDATE {jobs} SET "state" = \'dead\', "attempts" = ?, "lastError" = ?, "dedupe" = NULL, "lockedAt" = NULL, "doneAt" = ? WHERE "id" = ?'
-					: 'UPDATE {jobs} SET "state" = \'failed\', "attempts" = ?, "lastError" = ?, "runAt" = ?, "dedupe" = NULL, "lockedAt" = NULL WHERE "id" = ?',
-					array( $attempt, $error, $dead ? Js::iso( Js::now() ) : $runAt, $id ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+					? 'UPDATE {jobs} SET "state" = \'dead\', "attempts" = ?, "lastError" = ?, "dedupe" = NULL, "lockedAt" = NULL, "doneAt" = ? WHERE "id" = ? AND "state" = \'running\' AND "attempt_token" = ?'
+					: 'UPDATE {jobs} SET "state" = \'failed\', "attempts" = ?, "lastError" = ?, "runAt" = ?, "dedupe" = NULL, "lockedAt" = NULL WHERE "id" = ? AND "state" = \'running\' AND "attempt_token" = ?',
+					array( $attempt, $error, $dead ? Js::iso( Js::now() ) : $runAt, $id, $token ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				);
-				if ( ! $dead ) {
+				$changed = Storage::changes();
+				if ( $changed > 0 && ! $dead ) {
 					ActionSchedulerQueue::schedule( $id, $runAt ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				}
+
+				return $changed;
 			}
 		);
+		if ( 0 === $updated ) {
+			return null;
+		}
 
 		return array(
 			'id'       => $id,
@@ -206,8 +249,36 @@ final class Runner {
 	}
 
 	/**
+	 * Re-queue up to $limit jobs that have stayed `running` past STUCK_MS, bumping `attempt_token`
+	 * so a slow worker whose lock expired cannot write a late `done` or `failed` transition over the
+	 * re-queued row or a newer attempt. Must run inside a transaction.
+	 */
+	public static function requeueStuck( int $now, int $limit = self::STUCK_REQUEUE_LIMIT ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$limit    = max( 1, $limit );
+		$stuck    = Storage::run(
+			'SELECT "id", "attempt_token" FROM {jobs} WHERE "state" = \'running\' AND "lockedAt" < ? ORDER BY "lockedAt", "id" LIMIT ' . $limit . Storage::forUpdate(),
+			array( Js::iso( $now - self::STUCK_MS ) )
+		);
+		$requeued = 0;
+		$now_iso  = Js::iso( $now );
+		foreach ( $stuck as $row ) {
+			Storage::run(
+				'UPDATE {jobs} SET "state" = \'pending\', "lockedAt" = NULL, "runAt" = ?, "attempt_token" = "attempt_token" + 1 WHERE "id" = ? AND "state" = \'running\' AND "attempt_token" = ?',
+				array( $now_iso, $row['id'], (int) ( $row['attempt_token'] ?? 0 ) )
+			);
+			if ( Storage::changes() > 0 ) {
+				ActionSchedulerQueue::schedule( (string) $row['id'], $now_iso );
+				++$requeued;
+			}
+		}
+
+		return $requeued;
+	}
+
+	/**
 	 * Housekeeping, run by Action Scheduler's hourly action: give waiting jobs without an action one
-	 * (recover), re-queue jobs whose runner died mid-run, sweep receipts older than 7 days.
+	 * (recover), re-queue jobs whose runner died mid-run (bumping attempt_token), sweep receipts older
+	 * than 7 days in a bounded batch, and promote any due scheduled rows.
 	 *
 	 * @return array{recovered: int, requeued: int, swept: int}
 	 */
@@ -217,24 +288,23 @@ final class Runner {
 
 		$result = db()->transaction(
 			static function () use ( $now, $recovered ): array {
-				$stuck = Storage::run( 'SELECT "id" FROM {jobs} WHERE "state" = \'running\' AND "lockedAt" < ?' . Storage::forUpdate(), array( Js::iso( $now - self::STUCK_MS ) ) );
-				foreach ( $stuck as $row ) {
-					Storage::run( 'UPDATE {jobs} SET "state" = \'pending\', "lockedAt" = NULL, "runAt" = ? WHERE "id" = ?', array( Js::iso( $now ), $row['id'] ) );
-					ActionSchedulerQueue::schedule( (string) $row['id'], Js::iso( $now ) );
-				}
-				$old = Storage::run( 'SELECT COUNT(*) AS "n" FROM {receipts} WHERE "createdAt" < ?', array( Js::iso( $now - self::RECEIPT_TTL_MS ) ) );
-				Storage::run( 'DELETE FROM {receipts} WHERE "createdAt" < ?', array( Js::iso( $now - self::RECEIPT_TTL_MS ) ) );
+				$requeued = self::requeueStuck( $now, self::STUCK_REQUEUE_LIMIT );
+				Storage::run(
+					'DELETE FROM {receipts} WHERE "createdAt" < ? LIMIT ' . self::RECEIPT_SWEEP_LIMIT,
+					array( Js::iso( $now - self::RECEIPT_TTL_MS ) )
+				);
 
 				return array(
 					'recovered' => $recovered,
-					'requeued'  => count( $stuck ),
-					'swept'     => (int) $old[0]['n'],
+					'requeued'  => $requeued,
+					'swept'     => Storage::changes(),
 				);
 			}
 		);
 		$plugin = \SpacePress\Wp\Plugin::instance();
 		if ( null !== $plugin ) {
 			\SpacePress\Wp\Retention::sweep( $plugin );
+			$plugin->app()->db->transaction( static fn () => $plugin->app()->db->promoteDue() );
 		}
 
 		return $result;

@@ -10,6 +10,8 @@ final class DB {
 	private int $depth = 0;
 	/** @var array<int, true> users whose WordPress rows changed in the open transaction */
 	private array $touched = array();
+	/** @var array<int, array<string, true>> options written directly in SQL per transaction depth, invalidated on outer commit */
+	private array $touched_options = array();
 	public function __construct( public readonly \wpdb $wp ) {
 		$this->prefix = $wp->prefix . 'sp_identity_';
 	}
@@ -68,10 +70,23 @@ final class DB {
 			$this->run(
 				0 === $level ? 'COMMIT' : 'RELEASE SAVEPOINT ' . $savepoint,
 			);
-			if ( $joined ) {
+			if ( 0 === $level ) {
+				$options               = $this->drain_touched_options();
+				$this->touched_options = array();
+				self::flush_options( $options );
+			} elseif ( $joined ) {
 				// The host owns the commit and may still roll back. Leave nothing in WordPress's
 				// object cache that only the uncommitted rows justify: later reads hit the database.
 				$this->clean();
+				$options               = $this->drain_touched_options();
+				$this->touched_options = array();
+				foreach ( $options as $option ) {
+					do_action( 'sp_identity_touched_option', $option );
+				}
+			} elseif ( isset( $this->touched_options[ $this->depth ] ) ) {
+				$parent                           = $this->depth - 1;
+				$this->touched_options[ $parent ] = ( $this->touched_options[ $parent ] ?? array() ) + $this->touched_options[ $this->depth ];
+				unset( $this->touched_options[ $this->depth ] );
 			}
 			return $value;
 		} catch ( \Throwable $e ) {
@@ -80,13 +95,18 @@ final class DB {
 					? 'ROLLBACK'
 					: 'ROLLBACK TO SAVEPOINT ' . $savepoint,
 			);
+			unset( $this->touched_options[ $this->depth ] );
+			if ( 0 === $level ) {
+				$this->touched_options = array();
+			}
 			// SQL rolled back; WordPress's object cache didn't. Forget what it learned meanwhile.
 			// The list stays until the outermost exit: an enclosing transaction may still roll back.
 			$this->clean();
 			throw $e;
 		} finally {
 			if ( 0 === --$this->depth ) {
-				$this->touched = array();
+				$this->touched         = array();
+				$this->touched_options = array();
 			}
 		}
 	}
@@ -96,8 +116,39 @@ final class DB {
 			wp_cache_delete( $uid, 'user_meta' );
 		}
 	}
+	/** @return list<string> */
+	private function drain_touched_options(): array {
+		$names = array();
+		foreach ( $this->touched_options as $group ) {
+			foreach ( array_keys( $group ) as $name ) {
+				$names[ $name ] = true;
+			}
+		}
+		return array_keys( $names );
+	}
+	/** @param list<string> $options */
+	private static function flush_options( array $options ): void {
+		if ( array() === $options ) {
+			return;
+		}
+		foreach ( $options as $option ) {
+			wp_cache_delete( $option, 'options' );
+		}
+		wp_cache_delete( 'notoptions', 'options' );
+	}
 	public function inTransaction(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $this->depth > 0;
+	}
+	/**
+	 * Record an option updated directly in SQL so WordPress's option cache is invalidated only after
+	 * the outermost transaction commits (never before commit and never on rollback).
+	 */
+	public function touchOption( string $name ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( 0 === $this->depth ) {
+			self::flush_options( array( $name ) );
+			return;
+		}
+		$this->touched_options[ $this->depth ][ $name ] = true;
 	}
 	/**
 	 * Record a user whose wp_users/usermeta rows change here, so a rollback clears their cache.

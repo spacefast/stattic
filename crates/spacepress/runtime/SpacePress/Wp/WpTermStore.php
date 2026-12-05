@@ -200,6 +200,7 @@ final class WpTermStore implements Store, Links {
 			throw self::error( $done );
 		}
 		$id = (int) $done['term_id'];
+		$this->db->touchTerm( $id, $taxonomy );
 		$this->writeMeta( $spec, $id, $values );
 		clean_term_cache( array( $id ), $taxonomy );
 
@@ -214,6 +215,7 @@ final class WpTermStore implements Store, Links {
 		if ( (int) ( $values['parent'] ?? 0 ) === (int) $pk ) {
 			throw new HttpError( 409, 'reference_violation', 'A term can\'t be its own parent', '/parent' );
 		}
+		$this->db->touchTerm( (int) $pk, $taxonomy );
 		$args = self::core( $values ) + ( array_key_exists( 'name', $values ) ? array( 'name' => (string) $values['name'] ) : array() );
 		if ( array() !== $args ) {
 			$done = $this->db->core( static fn () => wp_update_term( (int) $pk, $taxonomy, wp_slash( $args ) ) );
@@ -228,7 +230,8 @@ final class WpTermStore implements Store, Links {
 	/** Core deletes the term, its meta and its links, and moves its children to its parent. */
 	public function delete( string $collection, int|string $pk ): void {
 		$taxonomy = $this->taxonomy( $collection );
-		$done     = $this->db->core( static fn () => wp_delete_term( (int) $pk, $taxonomy ) );
+		$this->db->touchTerm( (int) $pk, $taxonomy );
+		$done = $this->db->core( static fn () => wp_delete_term( (int) $pk, $taxonomy ) );
 		if ( $done instanceof \WP_Error ) {
 			throw self::error( $done );
 		}
@@ -330,11 +333,17 @@ final class WpTermStore implements Store, Links {
 
 	/** An item's whole term set, in this order (core keeps it as `term_order`) and its counts. */
 	public function setLinks( string $join, int|string $owner, array $targets ): void {
-		$taxonomy = $this->linkTaxonomy( $join );
-		$targets  = array_values( array_map( 'intval', $targets ) );
-		$this->db->touchPost( (int) $owner );
-		if ( in_array( $taxonomy, array( 'product_cat', 'product_tag' ), true ) && get_post_type( (int) $owner ) === 'product' ) {
-			$product = wc_get_product( (int) $owner );
+		$taxonomy  = $this->linkTaxonomy( $join );
+		$targets   = array_values( array_map( 'intval', $targets ) );
+		$owner_id  = (int) $owner;
+		$post_type = get_post_type( $owner_id );
+		$this->db->touchPost( $owner_id );
+		$this->db->touchObjectTerms( $owner_id, $taxonomy, is_string( $post_type ) ? $post_type : '' );
+		foreach ( $targets as $target ) {
+			$this->db->touchTerm( $target, $taxonomy );
+		}
+		if ( in_array( $taxonomy, array( 'product_cat', 'product_tag' ), true ) && 'product' === $post_type ) {
+			$product = wc_get_product( $owner_id );
 			$product->{'product_cat' === $taxonomy ? 'set_category_ids' : 'set_tag_ids'}( $targets );
 			$this->db->core( static fn () => $product->save() );
 			// Woo owns membership; keep list positions on this product without changing taxonomy-wide sorting.
@@ -342,13 +351,13 @@ final class WpTermStore implements Store, Links {
 			foreach ( $targets as $position => $target ) {
 				$this->db->run(
 					"UPDATE `{$wpdb->term_relationships}` SET term_order = ? WHERE object_id = ? AND term_taxonomy_id IN (SELECT term_taxonomy_id FROM `{$wpdb->term_taxonomy}` WHERE taxonomy = ? AND term_id = ?)",
-					array( $position, (int) $owner, $taxonomy, $target ),
+					array( $position, $owner_id, $taxonomy, $target ),
 				);
 			}
-			clean_object_term_cache( (int) $owner, 'product' );
+			clean_object_term_cache( $owner_id, 'product' );
 			return;
 		}
-		$done = $this->db->core( static fn () => wp_set_object_terms( (int) $owner, $targets, $taxonomy, false ) );
+		$done = $this->db->core( static fn () => wp_set_object_terms( $owner_id, $targets, $taxonomy, false ) );
 		if ( $done instanceof \WP_Error ) {
 			throw new HttpError( 400, (string) $done->get_error_code(), $done->get_error_message() );
 		}
@@ -357,14 +366,22 @@ final class WpTermStore implements Store, Links {
 	public function unlink( string $join, string $by, int|string $id ): void {
 		$taxonomy = $this->linkTaxonomy( $join );
 		if ( 'owner_id' === $by ) {
-			$this->db->core( static fn () => wp_delete_object_term_relationships( (int) $id, $taxonomy ) );
+			$owner_id  = (int) $id;
+			$post_type = get_post_type( $owner_id );
+			$this->db->touchPost( $owner_id );
+			$this->db->touchObjectTerms( $owner_id, $taxonomy, is_string( $post_type ) ? $post_type : '' );
+			$this->db->core( static fn () => wp_delete_object_term_relationships( $owner_id, $taxonomy ) );
 
 			return;
 		}
+		$this->db->touchTerm( (int) $id, $taxonomy );
 		// A term going away: core's own delete removes its links; this is for a term removed otherwise.
 		foreach ( array_unique( array_column( $this->links( $join, 'target_id', array( $id ) ), 'owner_id' ) ) as $object ) {
-			$this->db->touchPost( (int) $object );
-			$this->db->core( static fn () => wp_remove_object_terms( (int) $object, array( (int) $id ), $taxonomy ) );
+			$object_id = (int) $object;
+			$post_type = get_post_type( $object_id );
+			$this->db->touchPost( $object_id );
+			$this->db->touchObjectTerms( $object_id, $taxonomy, is_string( $post_type ) ? $post_type : '' );
+			$this->db->core( static fn () => wp_remove_object_terms( $object_id, array( (int) $id ), $taxonomy ) );
 		}
 	}
 

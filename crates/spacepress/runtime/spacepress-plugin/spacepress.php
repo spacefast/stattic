@@ -24,6 +24,7 @@ spl_autoload_register(
 	static function ( string $class ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
 		static $files = array(
 			'spacepressplugin\\site'         => 'Site',
+			'spacepressplugin\\lockbusy'     => 'Site',
 			'spacepressplugin\\mount'        => 'Mount',
 			'spacepressplugin\\setup'        => 'Setup',
 			'spacepressplugin\\receiver'     => 'Receiver',

@@ -279,24 +279,27 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("db.builder", &["where"], overload("one filter object; updates require set(...) first", None, arity(1, 1), None)),
     ("db.builder", &["returning"], overload("no arguments", None, arity(0, 0), None)),
     ("global", &["String", "Number", "Boolean"], overload("value?: unknown", arity(0, 1), arity(0, 1), arity(0, 1))),
-    ("global", &["BigInt"], overload("value: bigint|number|string|boolean (runtime only)", None, arity(1, 1), arity(1, 1))),
-    ("BigInt", &["asIntN", "asUintN"], overload("bits: number, value: bigint (runtime only)", None, arity(2, 2), arity(2, 2))),
-    ("bigint", &["toString"], overload("radix?: number (2..36)", None, arity(0, 1), arity(0, 1))),
-    ("bigint", &["valueOf"], overload("no arguments", None, arity(0, 0), arity(0, 0))),
-    ("bigint", &["toLocaleString"], overload("refused: locale formatting depends on the host", None, None, None)),
+    ("global", &["BigInt"], overload("value: bigint|number|string|boolean", arity(1, 1), arity(1, 1), arity(1, 1))),
+    ("BigInt", &["asIntN", "asUintN"], overload("bits: number, value: bigint", arity(2, 2), arity(2, 2), arity(2, 2))),
+    ("bigint", &["toString"], overload("radix?: number (2..36)", arity(0, 1), arity(0, 1), arity(0, 1))),
+    ("bigint", &["valueOf"], overload("no arguments", arity(0, 0), arity(0, 0), arity(0, 0))),
+    ("bigint", &["toLocaleString"], overload("locales?: string | string[], options?: object", None, arity(0, 2), arity(0, 2))),
     ("global", &["parseInt"], overload("text: string, radix?: number; other than base 10/powers of two: safe integers only", arity(1, 2), arity(1, 2), arity(0, 2))),
     ("global", &["parseFloat"], overload("text: string", arity(1, 1), arity(1, 1), arity(0, 1))),
     ("global", &["isFinite", "isNaN"], overload("value?: unknown", arity(0, 1), arity(0, 1), arity(0, 1))),
     ("global", &["encodeURI", "encodeURIComponent"], overload("text: string", arity(1, 1), arity(1, 1), arity(1, 1))),
     ("global", &["structuredClone"], overload("value: data", None, arity(1, 1), arity(1, 1))),
-    ("global", ERROR_CONSTRUCTORS, overload("runtime-only message?: string; JavaScript: options without cause", None, arity(0, 1), arity(0, 2))),
-    ("Math", &["min", "max"], overload("...values: number[]", arity(0, VARIADIC), arity(0, VARIADIC), arity(0, VARIADIC))),
+    ("global", ERROR_CONSTRUCTORS, overload("message?: string; options without cause", arity(0, 2), arity(0, 1), arity(0, 2))),
+    ("Math", &["min", "max", "hypot"], overload("...values: number[]", arity(0, VARIADIC), arity(0, VARIADIC), arity(0, VARIADIC))),
     ("Math", &["floor", "ceil", "abs", "sqrt", "trunc", "round"], overload("value: number", arity(0, 1), arity(1, 1), arity(0, 1))),
-    ("Math", &["sign"], overload("value: number", None, arity(1, 1), arity(0, 1))),
-    ("Math", &["log", "exp"], overload("value: number; exact identities and IEEE special values only", None, arity(1, 1), arity(0, 1))),
-    ("Math", &["pow"], overload("base: number, exponent: number; exact powers, square roots and IEEE special values only", arity(0, 2), arity(2, 2), arity(0, 2))),
+    ("Math", &["sign", "log", "exp", "log2", "log10", "log1p", "expm1", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "cbrt", "clz32"], overload("value: number", arity(0, 1), arity(1, 1), arity(0, 1))),
+    ("Math", &["pow", "atan2", "imul"], overload("a: number, b: number", arity(0, 2), arity(2, 2), arity(0, 2))),
     ("Math", &["random"], overload("no arguments", None, arity(0, 0), arity(0, 0))),
     ("Date", &["now"], overload("no arguments", None, arity(0, 0), arity(0, 0))),
+    ("Date", &["UTC"], overload("year: number, month?: number, day?: number, hours?: number, minutes?: number, seconds?: number, ms?: number", None, arity(1, 7), arity(0, VARIADIC))),
+    ("Date", &["parse"], overload("text: string", None, arity(1, 1), arity(0, 1))),
+    ("Intl", &["DateTimeFormat", "NumberFormat", "Collator"], overload("locales?: string | string[], options?: object", None, arity(0, 2), arity(0, 2))),
+    ("constructor", &["Intl.DateTimeFormat", "Intl.NumberFormat", "Intl.Collator", "Intl.PluralRules"], overload("locales?: string | string[], options?: object", None, arity(0, 2), arity(0, 2))),
     ("Object", &["keys", "values", "entries"], overload("value: object", arity(1, 1), arity(1, 1), arity(1, 1))),
     ("Object", &["fromEntries"], overload("entries: [key, value][]", arity(1, 1), arity(1, 1), arity(1, 1))),
     ("Object", &["hasOwn"], overload("receiver: data, key: propertyKey (evaluator: primitive)", arity(2, 2), arity(2, 2), arity(2, 2))),
@@ -316,8 +319,8 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("Number", &["isNaN"], overload("value?: unknown", None, None, arity(0, 1))),
     ("Number", &["parseInt"], overload("text: string, radix?: number; other than base 10/powers of two: safe integers only", None, arity(1, 2), arity(0, 2))),
     ("Number", &["parseFloat"], overload("text: string", None, arity(1, 1), arity(0, 1))),
-    ("JSON", &["stringify"], overload("runtime-only value: data, null|undefined, space?: number|string", None, arity(1, 3), arity(0, 3))),
-    ("JSON", &["parse"], overload("text: string, reviver?: null|undefined", None, arity(1, 2), arity(1, 2))),
+    ("JSON", &["stringify"], overload("value: data, replacer?: null|undefined, space?: number|string", arity(1, 3), arity(1, 3), arity(0, 3))),
+    ("JSON", &["parse"], overload("text: string, reviver?: null|undefined", arity(1, 2), arity(1, 2), arity(1, 2))),
     ("console", &["log", "info", "warn", "error", "debug"], overload("...values: unknown[]", None, arity(0, VARIADIC), arity(0, VARIADIC))),
     ("string", &["toLowerCase", "toUpperCase", "trim", "trimStart", "trimEnd", "toString"], overload("no arguments", arity(0, 0), arity(0, 0), arity(0, 0))),
     ("string", &["includes", "startsWith", "endsWith"], overload("search: string; runtime: search, position?: number", arity(1, 1), arity(1, 1), arity(0, 2))),
@@ -333,12 +336,13 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("string", &["at"], overload("index: number", None, arity(1, 1), arity(0, 1))),
     ("string", &["charCodeAt"], overload("index?: number", None, None, arity(0, 1))),
     ("string", &["match"], overload("pattern: RegExp", None, arity(1, 1), arity(0, 1))),
-    ("string", &["localeCompare"], overload("refused: locale collation depends on the host", None, None, None)),
+    ("string", &["localeCompare"], overload("that: string, locales?: string | string[], options?: object", None, arity(1, 3), arity(0, 3))),
     ("number", &["toFixed"], overload("digits?: number (0..100)", None, arity(0, 1), arity(0, 1))),
+    ("number", &["toLocaleString"], overload("locales?: string | string[], options?: object", None, arity(0, 2), arity(0, 2))),
     ("global", &["RegExp"], overload("pattern?: string|RegExp, flags?: string", None, arity(0, 2), arity(0, 2))),
     ("constructor", &["RegExp"], overload("pattern?: string|RegExp, flags?: string", None, arity(0, 2), arity(0, 2))),
-    ("constructor", &["Date"], overload("value?: unknown; primitive conversion, ISO date strings only", None, arity(0, 1), arity(0, 1))),
-    ("constructor", ERROR_CONSTRUCTORS, overload("runtime-only message?: string; options without cause", None, arity(0, 2), arity(0, 2))),
+    ("constructor", &["Date"], overload("value?: unknown | (year, month, day?, hours?, minutes?, seconds?, ms?)", None, arity(0, 7), arity(0, VARIADIC))),
+    ("constructor", ERROR_CONSTRUCTORS, overload("message?: string; options without cause", arity(0, 2), arity(0, 2), arity(0, 2))),
     ("constructor", &["Map", "Set"], overload("entries?: iterable (evaluator: array of static data; read-only)", arity(0, 1), arity(0, 1), arity(0, 1))),
     ("constructor", &["WeakMap", "WeakSet"], overload("entries?: iterable of object keys (evaluator: none)", arity(0, 0), None, arity(0, 1))),
     ("constructor", &["Symbol"], overload("refused: Symbol is not a constructor; call Symbol(description)", None, None, None)),
@@ -349,14 +353,14 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("weakmap", &["get", "has", "delete"], overload("key: object", None, None, arity(0, 1))),
     ("weakmap", &["set"], overload("key: object, value: unknown", None, None, arity(0, 2))),
     ("weakset", &["add", "has", "delete"], overload("value: object", None, None, arity(0, 1))),
-    ("constructor", &["Promise"], overload("executor: (resolve, reject) => void; imported JavaScript only", None, None, arity(1, 1))),
+    ("constructor", &["Promise"], overload("executor: (resolve, reject) => void", None, arity(1, 1), arity(1, 1))),
     ("constructor", &["ReadableStream", "WritableStream"], overload("source?: object, strategy?: { highWaterMark }; imported JavaScript only", None, None, arity(0, 2))),
     ("constructor", &["TransformStream"], overload("transformer?: object; imported JavaScript only", None, None, arity(0, 1))),
-    ("Promise", &["resolve", "reject"], overload("value?: unknown; imported JavaScript only", None, None, arity(0, 1))),
-    ("Promise", &["all", "allSettled", "any", "race"], overload("values: iterable; imported JavaScript only", None, None, arity(1, 1))),
-    ("Promise", &["withResolvers"], overload("no arguments; imported JavaScript only", None, None, arity(0, 0))),
-    ("promise", &["then"], overload("onFulfilled?: function, onRejected?: function", None, None, arity(0, 2))),
-    ("promise", &["catch", "finally"], overload("callback?: function", None, None, arity(0, 1))),
+    ("Promise", &["resolve", "reject"], overload("value?: unknown", None, arity(0, 1), arity(0, 1))),
+    ("Promise", &["all", "allSettled", "any", "race"], overload("values: iterable", None, arity(1, 1), arity(1, 1))),
+    ("Promise", &["withResolvers"], overload("no arguments", None, arity(0, 0), arity(0, 0))),
+    ("promise", &["then"], overload("onFulfilled?: function, onRejected?: function", None, arity(0, 2), arity(0, 2))),
+    ("promise", &["catch", "finally"], overload("callback?: function", None, arity(0, 1), arity(0, 1))),
     ("generator", &["next", "return", "throw"], overload("value?: unknown", None, None, arity(0, 1))),
     ("number", &["toString"], overload("decimal; checked JavaScript: radix 2..36 for safe integers", arity(0, 0), arity(0, 0), arity(0, 1))),
     ("array", &["map", "filter", "find", "findIndex", "some", "every", "flatMap", "forEach"], overload("callback: function (thisArg refused)", arity(1, 1), arity(1, 1), arity(1, 1))),
@@ -374,7 +378,13 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("array", &["fill"], overload("value: unknown, start?: number, end?: number", None, arity(1, 3), arity(1, 3))),
     ("array", &["splice"], overload("start: number, deleteCount?: number, ...values: unknown[]", None, arity(1, VARIADIC), arity(0, VARIADIC))),
     ("array", &["at"], overload("index: number", None, arity(1, 1), arity(0, 1))),
-    ("date", &["toISOString", "toJSON", "getTime", "valueOf"], overload("no arguments", None, arity(0, 0), arity(0, 0))),
+    ("date", &["toISOString", "toJSON", "getTime", "valueOf", "toString", "toDateString", "toTimeString", "toUTCString", "toGMTString", "getFullYear", "getYear", "getMonth", "getDate", "getDay", "getHours", "getMinutes", "getSeconds", "getMilliseconds", "getTimezoneOffset", "getUTCFullYear", "getUTCMonth", "getUTCDate", "getUTCDay", "getUTCHours", "getUTCMinutes", "getUTCSeconds", "getUTCMilliseconds"], overload("no arguments", None, arity(0, 0), arity(0, VARIADIC))),
+    ("date", &["setTime", "setYear", "setMilliseconds", "setUTCMilliseconds", "setDate", "setUTCDate"], overload("value: number", None, arity(1, 1), arity(0, VARIADIC))),
+    ("date", &["setSeconds", "setUTCSeconds", "setMonth", "setUTCMonth"], overload("first: number, second?: number", None, arity(1, 2), arity(0, VARIADIC))),
+    ("date", &["setMinutes", "setUTCMinutes", "setFullYear", "setUTCFullYear"], overload("first: number, second?: number, third?: number", None, arity(1, 3), arity(0, VARIADIC))),
+    ("date", &["setHours", "setUTCHours"], overload("hours: number, min?: number, sec?: number, ms?: number", None, arity(1, 4), arity(0, VARIADIC))),
+    ("date", &["toLocaleString", "toLocaleDateString", "toLocaleTimeString"], overload("locales?: string | string[], options?: object", None, arity(0, 2), arity(0, 2))),
+    ("array", &["toLocaleString"], overload("locales?: string | string[], options?: object", None, arity(0, 2), arity(0, 2))),
     ("regex", &["test"], overload("text: string", None, arity(1, 1), arity(0, 1))),
     ("regex", &["exec"], overload("text: string", None, None, arity(0, 1))),
     ("set", &["has"], overload("value: unknown", arity(1, 1), arity(1, 1), arity(0, VARIADIC))),
@@ -422,15 +432,15 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("function", &["bind"], overload("Set.prototype.has only: thisArg?: unknown, ...arguments: unknown[]", None, None, arity(0, VARIADIC))),
     ("function", &["valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
 
-    ("array", &["copyWithin", "reduceRight", "toSpliced", "with", "toLocaleString"], overload("unimplemented native methods are refused", None, None, None)),
+    ("array", &["copyWithin", "reduceRight", "toSpliced", "with"], overload("unimplemented native methods are refused", None, None, None)),
     ("string", &["anchor", "big", "blink", "bold", "codePointAt", "fontcolor", "fontsize", "fixed", "isWellFormed", "italics", "link", "matchAll", "normalize", "search", "small", "strike", "sub", "substr", "sup", "toWellFormed", "trimLeft", "trimRight", "toLocaleLowerCase", "toLocaleUpperCase"], overload("unimplemented native methods are refused", None, None, None)),
-    ("number", &["toExponential", "toPrecision", "toLocaleString"], overload("unimplemented native methods are refused", None, None, None)),
+    ("number", &["toExponential", "toPrecision"], overload("unimplemented native methods are refused", None, None, None)),
     ("regex", &["compile"], overload("unimplemented native methods are refused", None, None, None)),
-    ("date", &["toString", "toDateString", "toTimeString", "toUTCString", "toGMTString", "getDate", "setDate", "getDay", "getFullYear", "setFullYear", "getHours", "setHours", "getMilliseconds", "setMilliseconds", "getMinutes", "setMinutes", "getMonth", "setMonth", "getSeconds", "setSeconds", "setTime", "getTimezoneOffset", "getUTCDate", "setUTCDate", "getUTCDay", "getUTCFullYear", "setUTCFullYear", "getUTCHours", "setUTCHours", "getUTCMilliseconds", "setUTCMilliseconds", "getUTCMinutes", "setUTCMinutes", "getUTCMonth", "setUTCMonth", "getUTCSeconds", "setUTCSeconds", "getYear", "setYear", "toLocaleString", "toLocaleDateString", "toLocaleTimeString", "toTemporalInstant"], overload("unimplemented native methods are refused", None, None, None)),
+    ("date", &["toTemporalInstant"], overload("unimplemented native methods are refused", None, None, None)),
     ("set", &["difference", "intersection", "isSubsetOf", "isSupersetOf", "isDisjointFrom", "symmetricDifference", "union"], overload("unimplemented native methods are refused", None, None, None)),
     ("map", &["getOrInsert", "getOrInsertComputed"], overload("unimplemented native methods are refused", None, None, None)),
     ("function", &["toString"], overload("unimplemented native methods are refused", None, None, None)),
-    ("Math", &["acos", "acosh", "asin", "asinh", "atan", "atanh", "atan2", "cbrt", "expm1", "clz32", "cos", "cosh", "fround", "hypot", "imul", "log1p", "log2", "log10", "sin", "sinh", "tan", "tanh", "f16round"], overload("unimplemented native methods are refused", None, None, None)),
+    ("Math", &["fround", "f16round"], overload("unimplemented native methods are refused", None, None, None)),
 ];
 
 /// A comparator that subtracts the same numeric key of its two parameters, as
@@ -486,24 +496,7 @@ pub fn sort_key(f: &crate::ir::Func) -> Option<(Vec<String>, bool)> {
     }
 }
 
-pub fn check_date_literal(args: &[crate::ir::ArrEl], span: Span) -> Result<(), Diag> {
-    use crate::ir::{ArrEl, ExprKind};
-    let Some(ArrEl::Item(expr)) = args.first() else {
-        return Ok(());
-    };
-    let ExprKind::Str(text) = &expr.kind else {
-        return Ok(());
-    };
-    static SYNTAX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r"^(?:([+-][0-9]{6}|[0-9]{4})(?:-[0-9]{2}(?:-[0-9]{2})?)?|([+-][0-9]{6}|[0-9]{4})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?)$",
-        )
-        .expect("ISO date grammar")
-    });
-    if !SYNTAX.is_match(text) || text.starts_with("-000000") {
-        return Err(Diag::new(span, "Date strings require the supported ISO format")
-            .help("pass an ISO date/time string or an epoch timestamp; legacy date parsing isn't supported"));
-    }
+pub fn check_date_literal(_args: &[crate::ir::ArrEl], _span: Span) -> Result<(), Diag> {
     Ok(())
 }
 
@@ -511,7 +504,7 @@ pub fn contains_typed_date(ty: &crate::types::Ty) -> bool {
     use crate::types::Ty;
     match ty {
         Ty::Date => true,
-        Ty::Obj(fields) => fields.values().any(|(ty, _)| contains_typed_date(ty)),
+        Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.values().any(|(ty, _)| contains_typed_date(ty)),
         Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) | Ty::Instance(_, t) => contains_typed_date(t),
         Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(contains_typed_date),
         _ => false,
@@ -528,10 +521,6 @@ pub fn check_string_coercion_type(ty: &crate::types::Ty, span: Span) -> Result<(
             _ => false,
         }
     }
-    if contains_typed_date(ty) {
-        return Err(Diag::new(span, "typed Date string coercion isn't supported")
-            .help("call toISOString() or toJSON() explicitly"));
-    }
     if function(ty) {
         return Err(Diag::new(span, "function string coercion isn't supported")
             .help("pass an explicit string; function source text is not preserved"));
@@ -543,7 +532,7 @@ pub fn check_json_serialization_type(ty: &crate::types::Ty, span: Span) -> Resul
     use crate::types::Ty;
     fn custom(ty: &Ty) -> bool {
         match ty {
-            Ty::Obj(fields) => fields.iter().any(|(key, (ty, _))| {
+            Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.iter().any(|(key, (ty, _))| {
                 key == "toJSON" && !ty.all(|t| !matches!(t, Ty::Fn(..) | Ty::Unknown | Ty::Dynamic)) || custom(ty)
             }),
             Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) | Ty::Instance(_, t) => custom(t),
@@ -554,7 +543,7 @@ pub fn check_json_serialization_type(ty: &crate::types::Ty, span: Span) -> Resul
     fn html(ty: &Ty) -> bool {
         match ty {
             Ty::Html => true,
-            Ty::Obj(fields) => fields.values().any(|(ty, _)| html(ty)),
+            Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.values().any(|(ty, _)| html(ty)),
             Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) | Ty::Instance(_, t) => html(t),
             Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => items.iter().any(html),
             _ => false,
@@ -605,49 +594,15 @@ pub fn check_parse_int_literals(args: &[crate::ir::ArrEl], span: Span) -> Result
     Ok(())
 }
 
-pub fn power_diagnostic(span: Span) -> Diag {
-    Diag::new(span, crate::num::UNSUPPORTED_POWER).help(
-        "use a safe integer power, an integral power of a binary base, a square root, or compute outside SpacePress",
-    )
-}
-
-pub fn check_power(a: f64, b: f64, span: Span) -> Result<(), Diag> {
-    if crate::num::pow(a, b).is_none() {
-        return Err(power_diagnostic(span));
-    }
+pub fn check_power(_a: f64, _b: f64, _span: Span) -> Result<(), Diag> {
     Ok(())
 }
 
-fn literal_number(e: &crate::ir::Expr) -> Option<f64> {
-    use crate::ir::{ExprKind, UnOp};
-    match &e.kind {
-        ExprKind::Num(n) => Some(*n),
-        ExprKind::Unary(UnOp::Neg, e) => literal_number(e).map(|n| -n),
-        ExprKind::Unary(UnOp::Plus, e) | ExprKind::As(e, _) | ExprKind::NonNull(e) => literal_number(e),
-        ExprKind::Ident(n) if n == "NaN" => Some(f64::NAN),
-        ExprKind::Ident(n) if n == "Infinity" => Some(f64::INFINITY),
-        _ => None,
-    }
-}
-
-pub fn check_transcendental_literals(method: &str, args: &[crate::ir::ArrEl], span: Span) -> Result<(), Diag> {
-    if let Some(crate::ir::ArrEl::Item(e)) = args.first()
-        && let Some(x) = literal_number(e)
-        && crate::num::transcendental(method, x).is_none()
-    {
-        return Err(Diag::new(span, format!("Math.{method} requires an IEEE special value or an exact identity; engine-dependent rounding isn't supported"))
-            .help("compute this value outside SpacePress"));
-    }
+pub fn check_transcendental_literals(_method: &str, _args: &[crate::ir::ArrEl], _span: Span) -> Result<(), Diag> {
     Ok(())
 }
 
-pub fn check_power_literals(args: &[crate::ir::ArrEl], span: Span) -> Result<(), Diag> {
-    use crate::ir::ArrEl;
-    if let [ArrEl::Item(a), ArrEl::Item(b)] = args
-        && let (Some(a), Some(b)) = (literal_number(a), literal_number(b))
-    {
-        check_power(a, b, span)?;
-    }
+pub fn check_power_literals(_args: &[crate::ir::ArrEl], _span: Span) -> Result<(), Diag> {
     Ok(())
 }
 
@@ -680,8 +635,6 @@ pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) 
     }
     let message = if surface == "string" && matches!(name, "includes" | "startsWith" | "endsWith") && count > 1 {
         format!("`{name}()` with a position isn't supported")
-    } else if name == "localeCompare" {
-        "localeCompare() isn't supported: locale collation depends on the host".into()
     } else {
         format!("unsupported overload of `{surface}.{name}` ({count} arguments)")
     };
@@ -782,10 +735,6 @@ pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
         return Err(Diag::new(span, "astral regex literals require Unicode mode")
             .help("add the u flag so each pattern atom is a Unicode code point"));
     }
-    if flags.contains('i') && !pattern.is_ascii() {
-        return Err(Diag::new(span, "ignore-case regexes require ASCII source and input")
-            .help("remove ignore-case matching or use ASCII source and input"));
-    }
     let bytes = pattern.as_bytes();
     let mut stack = Vec::new();
     let mut captures = 0;
@@ -795,12 +744,6 @@ pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
     while i < bytes.len() {
         match bytes[i] {
             b'\\' => {
-                if flags.contains('i') && bytes.get(i + 1).is_some_and(|c| matches!(c, b'u' | b'x')) {
-                    return Err(
-                        Diag::new(span, "ignore-case regexes don't support encoded character escapes")
-                            .help("remove ignore-case matching or use literal ASCII characters"),
-                    );
-                }
                 if in_class
                     && bytes
                         .get(i + 1)
@@ -852,8 +795,15 @@ pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
                 }
                 class_dash = false;
                 if flags.contains('u') && bytes.get(i + 1).is_some_and(|c| matches!(c, b'p' | b'P')) {
-                    return Err(Diag::new(span, "Unicode regex properties aren't supported")
-                        .help("use an explicit character class; regex engines use different Unicode versions"));
+                    let rest = &pattern[i + 2..];
+                    let Some(inner) = rest.strip_prefix('{').and_then(|s| s.split_once('}')).map(|(a, _)| a) else {
+                        return Err(Diag::new(span, "invalid Unicode property escape"));
+                    };
+                    if inner.is_empty() {
+                        return Err(Diag::new(span, "invalid Unicode property escape"));
+                    }
+                    i += 2 + 1 + inner.len() + 1;
+                    continue;
                 }
                 i += 1;
             }

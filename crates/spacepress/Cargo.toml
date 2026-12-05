@@ -1,10 +1,10 @@
 [package]
 name = "spacepress"
-version = "0.3.2"
+version = "1.0.1"
 edition = "2024"
-# The compiler sources are MIT. The package also contains the GPL-2.0-or-later
-# PHP runtime embedded by build.rs; LICENSE at the root maps every path.
-license = "MIT AND GPL-2.0-or-later"
+# The Rust compiler and CLI are pure MIT. The GPL-2.0-or-later WordPress PHP
+# runtime plugins are packaged and downloaded separately; see LICENSING.md.
+license = "MIT"
 description = "Compiles spacepress.config.ts into a PHP backend: migrations, REST, auth, a typed client and WordPress plugins"
 repository = "https://github.com/spacefast/spacepress"
 
@@ -37,6 +37,7 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.1"
 # The Open Graph card renderer (`spacepress::og`, the `og` feature): native only, never in the wasm build.
 takumi = { version = "=2.13.1", default-features = false, features = ["raster-backend", "svg-source", "woff2"], optional = true }
+flate2 = { version = "1.1.10", optional = true }
 tempfile = { version = "3.27.0", optional = true }
 ureq = { version = "3.5.0", features = ["rustls"], optional = true }
 url = "2.5.8"
@@ -48,6 +49,15 @@ skera = { version = "0.10.0", optional = true }
 skrifa = { version = "0.50.0", optional = true }
 ttf2woff2 = { version = "0.14.1", default-features = false, optional = true }
 wuff = { version = "0.2.10", optional = true }
+
+# The type checker `spacepress check` runs (src/typecheck.rs): tsrs, a Rust port of TypeScript 7.
+# Native only; pinned together.
+tsrs_ast = { version = "=7.1.0-beta.tsrs8", optional = true }
+tsrs_compiler = { version = "=7.1.0-beta.tsrs8", optional = true }
+tsrs_core = { version = "=7.1.0-beta.tsrs8", optional = true }
+tsrs_scanner = { version = "=7.1.0-beta.tsrs8", optional = true }
+tsrs_tsoptions = { version = "=7.1.0-beta.tsrs8", optional = true }
+tsrs_vfs = { version = "=7.1.0-beta.tsrs8", optional = true }
 
 [dev-dependencies]
 font-test-data = "0.10.2"
@@ -61,11 +71,13 @@ boon = "0.6.1"
 
 [features]
 default = ["cli"]
-# The commands: project I/O, plugin downloads, the embedded PHP runtime (build.rs).
+# The commands: project I/O, plugin downloads, runtime assets (src/runtime_assets.rs).
 host = ["dep:oxc_isolated_declarations", "og"]
+# Type-checks a project with the embedded tsrs checker (`spacepress check`).
+typecheck = ["dep:tsrs_ast", "dep:tsrs_compiler", "dep:tsrs_core", "dep:tsrs_scanner", "dep:tsrs_tsoptions", "dep:tsrs_vfs"]
 # Renders Open Graph cards with takumi (`spacepress::og`).
 og = ["dep:takumi"]
-cli = ["host", "dep:tempfile", "dep:ureq", "dep:zip", "dep:html5gum", "dep:skera", "dep:skrifa", "dep:ttf2woff2", "dep:wuff"]
+cli = ["host", "typecheck", "dep:flate2", "dep:tempfile", "dep:ureq", "dep:zip", "dep:html5gum", "dep:skera", "dep:skrifa", "dep:ttf2woff2", "dep:wuff"]
 
 # oxc_transformer reaches oxc-browserslist through oxc_compat; its wasm32 build imports js-sys and
 # wasm-bindgen functions no SpacePress wasm host provides. SpacePress never resolves a browserslist query, so

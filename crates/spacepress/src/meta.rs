@@ -153,7 +153,13 @@ impl Config {
         let discover = |candidates: &[&str]| -> Option<String> {
             candidates
                 .iter()
-                .map(|c| c.replace("{dir}", dir))
+                .map(|c| {
+                    if dir == "." {
+                        c.replace("{dir}/", "").replace("{dir}", ".")
+                    } else {
+                        c.replace("{dir}", dir)
+                    }
+                })
                 .find(|c| read(c).is_some())
         };
         let favicon = self.favicon.clone().or_else(|| discover(FAVICONS));
@@ -354,6 +360,13 @@ mod tests {
             "the root file wins"
         );
         assert!(Config::default().resolve("sp", files(&[])).unwrap().is_empty());
+        let root_dir = Config::default()
+            .resolve(".", files(&[("app/icon.svg", b"s")]))
+            .unwrap();
+        assert!(
+            matches!(&root_dir.favicon, Some(Image::Asset { file, .. }) if file.starts_with("meta-favicon-") && file.ends_with(".svg")),
+            "dir='.' should discover app/icon.svg without a './' prefix"
+        );
     }
 
     #[test]

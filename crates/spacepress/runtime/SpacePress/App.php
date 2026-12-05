@@ -120,7 +120,6 @@ final class App {
 					$previous = $this->db->actor();
 					$this->db->setActor( $viewer->user );
 					try {
-						$this->db->promoteDue();
 						$string  = static fn ( array $values ): JsObject => new JsObject( array_map( 'strval', $values ) );
 						$request = new JsObject(
 							array(
@@ -136,15 +135,27 @@ final class App {
 						$fn      = '\\SpacePressApp\\' . $route['handler'];
 						// `once()` in a handler is keyed to this exact request body, as in actions.
 						$visitor = ( $route['signature'] ?? null ) !== null ? null : $viewer;
-						$result  = Jobs\Receipts::withFingerprint(
+						return Jobs\Receipts::withFingerprint(
 							hash( 'sha256', $body ),
-							fn (): mixed => Seam::asVisitor( $visitor, fn (): mixed => Timers::run( fn (): mixed => $fn( $request, Seam::ctx( $this->db->hookCtx() ) ) ) )
+							fn (): array => Seam::asVisitor(
+								$visitor,
+								fn (): array => Timers::run(
+									fn (): array => JsJobs::run(
+										function () use ( $name, $fn, $request ): array {
+											$result = $fn( $request, Seam::ctx( $this->db->hookCtx() ) );
+											if ( $result instanceof JsPromise ) {
+												$result = JsJobs::settle( $result );
+											}
+											return self::route_response( $name, $result );
+										},
+										array()
+									)
+								)
+							)
 						);
 					} finally {
 						$this->db->setActor( $previous );
 					}
-
-					return self::route_response( $name, $result );
 				}
 			);
 
@@ -200,12 +211,13 @@ final class App {
 
 	/** The shared operation dispatcher; errors throw, and response emission belongs to the transport. */
 	public function dispatch( string $method, string $path, array $query, string $body, Viewer $viewer, array $headers = array(), array $files = array(), array $form = array() ): Response {
-		return $this->db->transaction(
+		$run = in_array( strtoupper( $method ), array( 'GET', 'HEAD' ), true ) ? $this->db->reading( ... ) : $this->db->transaction( ... );
+
+		return $run(
 			function () use ( $method, $path, $query, $body, $viewer, $headers, $files, $form ): Response {
 				$previous = $this->db->actor();
 				$this->db->setActor( $viewer->user );
 				try {
-					$this->db->promoteDue();
 					$result = $this->route( $method, $path, $query, $body, $viewer, array_change_key_case( $headers, CASE_LOWER ), $files, $form );
 
 					return $result instanceof Response ? $result : Response::json( $result[1], $result[0] );
@@ -228,7 +240,8 @@ final class App {
 	 */
 	public function handle( string $method, string $path, array $query, string $body, array $headers = array(), array $files = array(), array $form = array() ): array {
 		try {
-			$response                 = $this->db->transaction(
+			$run                      = in_array( strtoupper( $method ), array( 'GET', 'HEAD' ), true ) ? $this->db->reading( ... ) : $this->db->transaction( ... );
+			$response                 = $run(
 				function () use ( $method, $path, $query, $body, $headers, $files, $form ): Response {
 					$user = $this->auth->resolve( array_change_key_case( $headers, CASE_LOWER ) );
 
@@ -294,9 +307,13 @@ final class App {
 			self::allow( $method, array( 'GET', 'POST' ) );
 			if ( 'GET' === $method ) {
 				$this->gate( $spec, 'list' );
-				$rows = $this->db->findMany( $name, self::listOptions( $query ), $viewer );
+				$read = function () use ( $name, $query, $viewer ): array {
+					$rows = $this->db->findMany( $name, self::listOptions( $query ), $viewer );
 
-				return array( 200, array_map( static fn ( array $r ): array => Wp\Rev::attach( $name, $r ), $rows ) );
+					return array( 200, Wp\Rev::attachAll( $name, $rows ) );
+				};
+
+				return Wp\Rev::enabled( $spec ) ? $this->db->snapshot( $read ) : $read();
 			}
 			$this->gate( $spec, 'create' );
 			$data = self::object( self::parse_body( $body ) );
@@ -335,9 +352,13 @@ final class App {
 			);
 
 			if ( 'GET' === $method ) {
-				$row = $this->db->findFirst( $name, array( 'where' => $where ) + self::item_options( $query ), $viewer ) ?? throw $missing();
+				$read = function () use ( $name, $where, $query, $viewer, $missing ): array {
+					$row = $this->db->findFirst( $name, array( 'where' => $where ) + self::item_options( $query ), $viewer ) ?? throw $missing();
 
-				return array( 200, Wp\Rev::attach( $name, $row ) );
+					return array( 200, Wp\Rev::attach( $name, $row ) );
+				};
+
+				return Wp\Rev::enabled( $spec ) ? $this->db->snapshot( $read ) : $read();
 			}
 			if ( 'PATCH' === $method ) {
 				[$patch, $rev, $takeover] = Wp\Rev::split( self::object( self::parse_body( $body ) ) );
@@ -550,6 +571,7 @@ final class App {
 	public static function problem( \Throwable $e ): array {
 		[$status, $code, $detail, $pointer] = match ( true ) {
 			$e instanceof HttpError => array( $e->status, $e->errorCode, $e->getMessage(), $e->pointer ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$e instanceof JsError && null !== $e->errorCode => array( $e->httpStatus ?? 502, $e->errorCode, $e->getMessage(), null ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match HttpError::$errorCode.
 			$e instanceof JsError => array( 422, 'rejected', $e->getMessage(), null ),
 			default => array( 500, 'internal', getenv( 'SP_DEBUG' ) === '1' ? $e->getMessage() : 'Internal server error', null ),
 		};
@@ -622,9 +644,8 @@ final class App {
 
 		return $this->db->transaction(
 			function () use ( $cmd, $pos, $flags, $json, $usage ) {
-				$promoted = $this->db->promoteDue();
 				if ( 'publish-due' === $cmd ) {
-					return array( 'promoted' => (object) $promoted );
+					return array( 'promoted' => (object) $this->db->promoteDue() );
 				}
 				if ( ( $handler = Extensions::cliHandler( $cmd ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 					return $handler( array_slice( $pos, 1 ), $flags );

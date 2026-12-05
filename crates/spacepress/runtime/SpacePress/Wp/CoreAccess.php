@@ -32,16 +32,30 @@ final class CoreAccess {
 
 	private const META       = array( 'read_post', 'edit_post', 'publish_post', 'delete_post' );
 	private const STRUCTURED = array( 'group', 'repeater', 'blocks' );
+	/** Legacy/deprecated XML-RPC read methods that bypass xmlrpc_prepare_post / xmlrpc_prepare_user. */
+	private const UNFILTERED_XMLRPC = array(
+		'metaWeblog.getPost',
+		'metaWeblog.getRecentPosts',
+		'blogger.getPost',
+		'blogger.getRecentPosts',
+		'blogger.getUserInfo',
+		'mt.getRecentPostTitles',
+		'mt.getPostCategories',
+		'wp.getPage',
+		'wp.getPages',
+		'wp.getPageList',
+		'wp.getAuthors',
+	);
 
 	/** @var ?array<string, array{string, string}> primitive cap => [collection, kind] */
 	private static ?array $primitives = null;
-	/** @var array<string, ?list<int|string>|false> "collection op user" => keys (null = all, false = denied) */
+	/** @var array<string, ?list<int|string>|false> "collection op user" => materialized keys (only when keys() is explicitly called) */
 	private static array $keys = array();
-	/** @var array<string, array{int, \Closure(): array}> first candidate checked and its full-list query */
-	private static array $single = array();
-	/** @var array<string, \Closure> evaluated filters awaiting their first item or list read */
-	private static array $pending = array();
-	/** @var array<string, array<int, true>> membership when individual checks use a full list */
+	/** @var array<string, array|null|false> "collection op user" => evaluated access scope (null = unrestricted, false = denied, array = Db::prepareAccess helpers) */
+	private static array $scope = array();
+	/** @var array<string, array<int, bool>> per-ID cached covers() answers so row-level checks never materialize the full table */
+	private static array $checked = array();
+	/** @var array<string, array<int, true>> membership when keys() was explicitly materialized */
 	private static array $members = array();
 	/** @var array<string, array<int, true>> rows a read as the viewer returned ({@see readable()}) */
 	private static array $readable = array();
@@ -54,6 +68,13 @@ final class CoreAccess {
 		// Last: SCF adds its field links on the same filters at 10, registered later in the request.
 		add_filter( 'rest_prepare_revision', array( self::class, 'prepareChild' ), PHP_INT_MAX, 3 );
 		add_filter( 'rest_prepare_autosave', array( self::class, 'prepareChild' ), PHP_INT_MAX, 3 );
+		// Even when a site explicitly enables XML-RPC (`xmlrpc: true`), disable unfiltered legacy read
+		// methods, restrict XML-RPC post queries/searches to readable rows/columns, and strip hidden
+		// SpacePress fields from post, revision, and user payloads.
+		add_filter( 'xmlrpc_methods', array( self::class, 'xmlrpcMethods' ), 100 );
+		add_filter( 'xmlrpc_prepare_post', array( self::class, 'xmlrpcPost' ), PHP_INT_MAX, 3 );
+		add_filter( 'xmlrpc_prepare_user', array( self::class, 'xmlrpcUser' ), PHP_INT_MAX, 3 );
+		add_action( 'pre_get_posts', array( self::class, 'xmlrpcQuery' ) );
 		add_action( 'pre_get_posts', array( self::class, 'adminList' ) );
 		add_filter( 'acf/prepare_field', array( self::class, 'formField' ), 20 );
 		// SpacePress's columns are written through SpacePress, SCF or core REST's `acf`, never wp-admin's generic
@@ -91,8 +112,8 @@ final class CoreAccess {
 
 	public static function flush(): void {
 		self::$keys     = array();
-		self::$single   = array();
-		self::$pending  = array();
+		self::$scope    = array();
+		self::$checked  = array();
 		self::$members  = array();
 		self::$readable = array();
 		++self::$generation;
@@ -222,10 +243,10 @@ final class CoreAccess {
 		if ( 'trash' === $post->post_status ) {
 			$spec = self::schema()->collection( $collection );
 			if ( 'delete' === $op && ( $spec['softDelete'] ?? false ) ) {
-				return self::keys( $collection, 'restore', $viewer ) === null || self::keys( $collection, 'purge', $viewer ) === null;
+				return self::unrestricted( $collection, 'restore', $viewer ) || self::unrestricted( $collection, 'purge', $viewer );
 			}
 
-			return self::keys( $collection, $op, $viewer ) === null;
+			return self::unrestricted( $collection, $op, $viewer );
 		}
 
 		return self::covers( $collection, $op, $post->ID, $viewer );
@@ -237,7 +258,7 @@ final class CoreAccess {
 			return false;
 		}
 		if ( 'readAll' === $kind ) {
-			return self::keys( $collection, 'read', $viewer ) === null;
+			return self::unrestricted( $collection, 'read', $viewer );
 		}
 		if ( null === $viewer->user ) {
 			return false;
@@ -255,8 +276,8 @@ final class CoreAccess {
 			'create' => self::rule_may_allow( $collection, 'create', $viewer ),
 			'edit' => self::rule_may_allow( $collection, 'update', $viewer ) || self::rule_may_allow( $collection, 'create', $viewer ),
 			'delete' => self::rule_may_allow( $collection, 'delete', $viewer ),
-			'updateAll' => self::keys( $collection, 'update', $viewer ) === null,
-			'deleteAll' => self::keys( $collection, 'delete', $viewer ) === null,
+			'updateAll' => self::unrestricted( $collection, 'update', $viewer ),
+			'deleteAll' => self::unrestricted( $collection, 'delete', $viewer ),
 		};
 	}
 
@@ -312,65 +333,183 @@ final class CoreAccess {
 		return isset( $rule['fn'] ) || Access::evaluate( $rule, $viewer, $op, null ) !== false;
 	}
 
-	/** Does the viewer's $op rule cover row $pk (as stored, without a write's data)? */
+	/** Does the viewer's $op rule cover row $pk (as stored, without a write's data)? Never materializes the full table. */
 	public static function covers( string $collection, string $op, int|string $pk, Viewer $viewer ): bool {
-		if ( 'read' === $op && isset( self::$readable[ self::key( $collection, $op, $viewer ) ][ (int) $pk ] ) ) {
+		$key = self::key( $collection, $op, $viewer );
+		$id  = (int) $pk;
+		if ( 'read' === $op && isset( self::$readable[ $key ][ $id ] ) ) {
 			return true;
 		}
-		$key  = self::cache_keys( $collection, $op, $viewer, (int) $pk );
-		$keys = self::$keys[ $key ];
-		if ( null === $keys || false === $keys || array() === $keys ) {
-			return null === $keys;
+		if ( isset( self::$checked[ $key ] ) && array_key_exists( $id, self::$checked[ $key ] ) ) {
+			return self::$checked[ $key ][ $id ];
 		}
-		if ( isset( self::$single[ $key ] ) || count( $keys ) === 1 ) {
-			return (int) $keys[0] === (int) $pk;
-		}
-		if ( ! isset( self::$members[ $key ] ) ) {
-			foreach ( $keys as $id ) {
-				self::$members[ $key ][ (int) $id ] = true;
+		if ( array_key_exists( $key, self::$keys ) ) {
+			$keys = self::$keys[ $key ];
+			if ( null === $keys || false === $keys || array() === $keys ) {
+				return null === $keys;
 			}
+			if ( ! isset( self::$members[ $key ] ) ) {
+				foreach ( $keys as $k ) {
+					self::$members[ $key ][ (int) $k ] = true;
+				}
+			}
+
+			return isset( self::$members[ $key ][ $id ] );
 		}
-		return isset( self::$members[ $key ][ (int) $pk ] );
+		if ( 'read' === $op && $id > 0 ) {
+			self::prime_password_cookie( $collection, $id );
+		}
+		$scope = self::scope( $collection, $op, $viewer );
+		if ( null === $scope || false === $scope ) {
+			return null === $scope;
+		}
+		try {
+			return self::$checked[ $key ][ $id ] = ( $scope['check'] )( $pk ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the per-ID check inline.
+		} catch ( HttpError ) {
+			self::$scope[ $key ] = false;
+			self::$keys[ $key ]  = false;
+
+			return false;
+		}
+	}
+
+	/** True when the viewer's $op rule covers every row without SQL filtering. */
+	private static function unrestricted( string $collection, string $op, Viewer $viewer ): bool {
+		return null === self::scope( $collection, $op, $viewer );
+	}
+
+	/** True when the viewer's $op rule covers at least one row (uses LIMIT 1, never full-table materialization). */
+	public static function hasAny( string $collection, string $op, Viewer $viewer ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$scope = self::scope( $collection, $op, $viewer );
+		if ( null === $scope || false === $scope ) {
+			return null === $scope;
+		}
+		try {
+			return ( $scope['hasAny'] )();
+		} catch ( HttpError ) {
+			$key                 = self::key( $collection, $op, $viewer );
+			self::$scope[ $key ] = false;
+			self::$keys[ $key ]  = false;
+
+			return false;
+		}
+	}
+
+	/**
+	 * SQL JOIN + WHERE clauses enforcing the viewer's $op rule on a post-backed collection against
+	 * `$wpdb->posts`: null = unrestricted (every row), false = denied, array = compiled clauses.
+	 *
+	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string}|null|false
+	 */
+	public static function postClauses( string $collection, string $op, Viewer $viewer, bool $includeBaseWhere = true ): array|null|false { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
+		$scope = self::scope( $collection, $op, $viewer );
+		if ( null === $scope || false === $scope ) {
+			return $scope;
+		}
+		$posts = Plugin::instance()?->connection()->wpdb()->posts ?? throw new \LogicException( 'No SpacePress app' );
+		try {
+			return ( $scope['clauses'] )( $posts, $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		} catch ( HttpError ) {
+			$key                 = self::key( $collection, $op, $viewer );
+			self::$scope[ $key ] = false;
+			self::$keys[ $key ]  = false;
+
+			return false;
+		}
+	}
+
+	/**
+	 * SQL JOIN + WHERE clauses enforcing the viewer's $op rule on a taxonomy collection against `tt`:
+	 * null = unrestricted (every row), false = denied, array = compiled clauses.
+	 *
+	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string}|null|false
+	 */
+	public static function termClauses( string $collection, string $op, Viewer $viewer, bool $includeBaseWhere = true ): array|null|false { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
+		$scope = self::scope( $collection, $op, $viewer );
+		if ( null === $scope || false === $scope ) {
+			return $scope;
+		}
+		try {
+			return ( $scope['clauses'] )( 'tt', $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		} catch ( HttpError ) {
+			$key                 = self::key( $collection, $op, $viewer );
+			self::$scope[ $key ] = false;
+			self::$keys[ $key ]  = false;
+
+			return false;
+		}
+	}
+
+	/**
+	 * Pre-evaluated guards if this viewer's scope was already checked during this request (so a list
+	 * query reuses the readDenial() decision without calling a function rule a second time).
+	 *
+	 * @return ?list<array|\SpacePress\SqlPredicate>
+	 */
+	public static function evaluatedGuards( string $collection, string $op, Viewer $viewer ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$key = self::key( $collection, $op, $viewer );
+		if ( ! array_key_exists( $key, self::$scope ) ) {
+			return null;
+		}
+		$scope = self::$scope[ $key ];
+
+		return is_array( $scope ) ? $scope['guards'] : ( null === $scope ? array() : null );
 	}
 
 	/**
 	 * Rows the viewer's read, update or delete rule covers: null = every row, false = the rule denies,
-	 * else their primary keys. Cached until something that could change the answer happens.
+	 * else their primary keys. Prefer {@see postClauses()}, {@see covers()}, or {@see hasAny()};
+	 * only materializes primary keys when explicitly called.
 	 *
 	 * @return ?list<int|string>|false
 	 */
 	public static function keys( string $collection, string $op, Viewer $viewer ): array|null|false {
-		$key = self::cache_keys( $collection, $op, $viewer, null );
-		return self::$keys[ $key ];
+		$key = self::key( $collection, $op, $viewer );
+		if ( array_key_exists( $key, self::$keys ) ) {
+			return self::$keys[ $key ];
+		}
+		$scope = self::scope( $collection, $op, $viewer );
+		if ( null === $scope || false === $scope ) {
+			return self::$keys[ $key ] = $scope; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the scope result inline.
+		}
+		try {
+			return self::$keys[ $key ] = ( $scope['all'] )(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the materialized keys inline.
+		} catch ( HttpError ) {
+			self::$scope[ $key ] = false;
+
+			return self::$keys[ $key ] = false; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the denied state inline.
+		}
 	}
 
-	/** One item asks only for its own key. A collection request or a second distinct item materializes the full set once. */
-	private static function cache_keys( string $collection, string $op, Viewer $viewer, ?int $candidate, bool $scope_only = false ): string {
+	/** Check the target post's password cookie before a collection-wide scan can spend the hash budget. */
+	private static function prime_password_cookie( string $collection, ?int $post_id ): void {
+		if ( null === $post_id || $post_id <= 0 || ! WpPostStore::hasPostPassCookie() ) {
+			return;
+		}
+		$store = Plugin::instance()?->db()->store();
+		if ( $store instanceof CompositeStore && $store->isPostBacked( $collection ) ) {
+			$store->posts->primeCookieForPost( $collection, $post_id );
+		}
+	}
+
+	/** Evaluate and cache the access scope once per (collection, op, viewer) without executing row queries. */
+	private static function scope( string $collection, string $op, Viewer $viewer, bool $validate = false ): array|null|false {
 		$key = self::key( $collection, $op, $viewer );
+		if ( array_key_exists( $key, self::$scope ) ) {
+			return self::$scope[ $key ];
+		}
 		try {
-			if ( ! $scope_only && isset( self::$single[ $key ] ) && self::$single[ $key ][0] !== $candidate ) {
-				[, $all]            = self::$single[ $key ];
-				self::$keys[ $key ] = $all();
-				unset( self::$single[ $key ] );
-			} elseif ( ! array_key_exists( $key, self::$keys ) ) {
-				$read = self::$pending[ $key ] ?? Plugin::instance()?->db()->preparePermittedKeys( $collection, $op, $viewer, validate: $scope_only );
-				if ( $scope_only && null !== $read ) {
-					self::$pending[ $key ] = $read;
-				} else {
-					$remaining          = null;
-					self::$keys[ $key ] = null === $read ? null : $read( $candidate, $remaining );
-					unset( self::$pending[ $key ] );
-					if ( null !== $remaining ) {
-						self::$single[ $key ] = array( $candidate, $remaining );
-					}
-				}
+			$access              = Plugin::instance()?->db()->prepareAccess( $collection, $op, $viewer, validate: $validate );
+			self::$scope[ $key ] = $access;
+			if ( null === $access ) {
+				self::$keys[ $key ] = null;
 			}
 		} catch ( HttpError ) {
-			unset( self::$single[ $key ], self::$pending[ $key ] );
-			self::$keys[ $key ] = false;
+			self::$scope[ $key ] = false;
+			self::$keys[ $key ]  = false;
 		}
 
-		return $key;
+		return self::$scope[ $key ];
 	}
 
 	// ================================================================ viewers
@@ -398,12 +537,12 @@ final class CoreAccess {
 	// ================================================================ reads
 
 	/** The read rule's own refusal for this viewer (401/403), or null when it may allow rows. */
-	public static function readDenial( string $collection, ?Viewer $viewer ): ?\WP_Error { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+	public static function readDenial( string $collection, ?Viewer $viewer, ?int $post_id = null ): ?\WP_Error { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null === $viewer ) {
 			return self::error( new HttpError( 403, 'suspended', 'This account is suspended' ) );
 		}
-		$key = self::cache_keys( $collection, 'read', $viewer, null, scope_only: true );
-		if ( ( self::$keys[ $key ] ?? null ) === false ) {
+		self::prime_password_cookie( $collection, $post_id );
+		if ( false === self::scope( $collection, 'read', $viewer, validate: true ) ) {
 			return self::error( Access::deny( $viewer->user, "read $collection" ) );
 		}
 
@@ -497,6 +636,254 @@ final class CoreAccess {
 	}
 
 	/**
+	 * xmlrpc_methods: disable legacy XML-RPC read methods that bypass xmlrpc_prepare_post /
+	 * xmlrpc_prepare_user even when a site explicitly enables XML-RPC (`xmlrpc: true`).
+	 * Modern `wp.*` methods (`wp.getPost`, `wp.getPosts`, `wp.getRevisions`, `wp.getUser`, etc.)
+	 * remain available and enforce SpacePress row and field access rules.
+	 *
+	 * @param array<string, mixed> $methods
+	 * @return array<string, mixed>
+	 */
+	public static function xmlrpcMethods( array $methods ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		foreach ( self::UNFILTERED_XMLRPC as $name ) {
+			unset( $methods[ $name ] );
+		}
+
+		return $methods;
+	}
+
+	/**
+	 * pre_get_posts: restrict XML-RPC queries (`wp.getPosts`, etc.) on SpacePress post types so
+	 * searches never match hidden post content/excerpts and unreadable rows are excluded before
+	 * pagination or preparation.
+	 */
+	public static function xmlrpcQuery( \WP_Query $query ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( ! defined( 'XMLRPC_REQUEST' ) || ! XMLRPC_REQUEST || null === Plugin::instance() ) {
+			return;
+		}
+		$type = $query->get( 'post_type' );
+		if ( is_array( $type ) && count( $type ) === 1 ) {
+			$type = reset( $type );
+		}
+		if ( ! is_string( $type ) || ( $collection = self::collection( $type ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
+			return;
+		}
+		$viewer = self::viewer();
+		$keys   = null === $viewer ? false : self::keys( $collection, 'read', $viewer );
+		if ( is_array( $keys ) || false === $keys ) {
+			$allowed  = false === $keys || array() === $keys ? array( 0 ) : array_map( 'intval', $keys );
+			$existing = array_values( array_filter( array_map( 'intval', (array) $query->get( 'post__in' ) ) ) );
+			if ( array() !== $existing ) {
+				$allowed = array_values( array_intersect( $existing, $allowed ) );
+				if ( array() === $allowed ) {
+					$allowed = array( 0 );
+				}
+			}
+			$query->set( 'post__in', $allowed );
+		}
+		$spec = self::schema()->collection( $collection );
+		if ( $query->get( 's' ) !== '' ) {
+			$content      = $spec['content'] ?? null;
+			$excerpt      = $spec['excerpt'] ?? null;
+			$hide_content = null !== $content && ( null === $viewer || FieldAccess::mayHide( $spec['columns'][ $content ], $viewer ) );
+			$hide_excerpt = null !== $excerpt
+				? ( null === $viewer || FieldAccess::mayHide( $spec['columns'][ $excerpt ], $viewer ) )
+				: $hide_content;
+			$cols         = array( 'post_title' );
+			if ( ! $hide_excerpt ) {
+				$cols[] = 'post_excerpt';
+			}
+			if ( ! $hide_content ) {
+				$cols[] = 'post_content';
+			}
+			if ( count( $cols ) < 3 ) {
+				$query->set( 'search_columns', $cols );
+				// WordPress's relevance ORDER BY (parse_search_order) still inspects post_excerpt and
+				// post_content even when search_columns excludes them; use a safe ordering instead.
+				$orderby = $query->get( 'orderby' );
+				if ( '' === $orderby || null === $orderby || 'relevance' === $orderby ) {
+					$query->set( 'orderby', 'date' );
+				}
+			}
+		}
+		$slug = $spec['slug'] ?? null;
+		if ( null !== $slug && ( null === $viewer || FieldAccess::mayHide( $spec['columns'][ $slug ], $viewer ) ) ) {
+			$orderby = $query->get( 'orderby' );
+			if ( self::orders_by_slug( $orderby ) ) {
+				$query->set( 'orderby', 'date' );
+			}
+		}
+	}
+
+	private static function orders_by_slug( mixed $orderby ): bool {
+		if ( is_string( $orderby ) ) {
+			foreach ( preg_split( '/\s+/', trim( $orderby ) ) ?: array() as $part ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep falsey fallback.
+				if ( in_array( $part, array( 'name', 'post_name', 'post_name__in' ), true ) ) {
+					return true;
+				}
+			}
+			return false;
+		}
+		if ( is_array( $orderby ) ) {
+			foreach ( array_keys( $orderby ) as $part ) {
+				if ( in_array( (string) $part, array( 'name', 'post_name', 'post_name__in' ), true ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * xmlrpc_prepare_post: strip fields the viewer cannot read when a site explicitly enables XML-RPC,
+	 * including revisions evaluated against their own historical snapshot.
+	 */
+	public static function xmlrpcPost( mixed $prepared, mixed $post, mixed $fields ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( ! is_array( $prepared ) || ! is_array( $post ) ) {
+			return $prepared;
+		}
+		$post_type   = (string) ( $post['post_type'] ?? '' );
+		$is_revision = 'revision' === $post_type;
+		$post_id     = (int) ( $post['ID'] ?? 0 );
+		$parent_id   = $is_revision ? (int) ( $post['post_parent'] ?? 0 ) : $post_id;
+		$collection  = $is_revision
+			? ( $parent_id > 0 ? self::collection( (string) get_post_type( $parent_id ) ) : null )
+			: self::collection( $post_type );
+		if ( null === $collection ) {
+			return $prepared;
+		}
+		$viewer = self::viewer();
+		if ( null === $viewer || ( $parent_id > 0 && ! self::covers( $collection, 'read', $parent_id, $viewer ) ) ) {
+			if ( ! class_exists( \IXR_Error::class, false ) && defined( 'ABSPATH' ) && defined( 'WPINC' ) && is_file( ABSPATH . WPINC . '/IXR/class-IXR-error.php' ) ) {
+				require_once ABSPATH . WPINC . '/IXR/class-IXR-error.php';
+			}
+			if ( class_exists( \IXR_Error::class ) ) {
+				return new \IXR_Error( 403, __( 'Sorry, you are not allowed to read this post.' ) );
+			}
+
+			return array();
+		}
+		$spec   = self::schema()->collection( $collection );
+		$stored = null;
+		if ( $is_revision ) {
+			if ( $parent_id > 0 && $post_id > 0 ) {
+				try {
+					$stored = Plugin::instance()?->db()->revisionRow( $collection, $parent_id, $post_id );
+				} catch ( HttpError ) {
+					$stored = null;
+				}
+			}
+		} elseif ( $post_id > 0 ) {
+			$stored = Plugin::instance()?->db()->editorRow( $collection, $post_id );
+		}
+		$visible           = null === $stored ? null : self::visible_fields( $stored, $collection, $viewer );
+		$hidden_taxonomies = array();
+		$hidden_meta       = array();
+		foreach ( $spec['columns'] as $col => $def ) {
+			$col = (string) $col;
+			if ( $col === $spec['primaryKey'] || ( $def['system'] ?? false ) || $col === ( $spec['title'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+				continue;
+			}
+			$hidden = null === $visible
+				? FieldAccess::mayHide( $def, $viewer )
+				: array_key_exists( $col, $stored ) && ( ! array_key_exists( $col, $visible ) || $visible[ $col ] !== $stored[ $col ] );
+			if ( ! $hidden ) {
+				continue;
+			}
+			if ( PostMeta::terms( $def ) ) {
+				$tax = (string) ( self::schema()->collection( $def['references']['collection'] )['wp']['taxonomy'] ?? '' );
+				if ( '' !== $tax ) {
+					$hidden_taxonomies[ $tax ] = true;
+				}
+			}
+			match ( $col ) {
+				$spec['content'] ?? null => self::unset( $prepared, ( $spec['excerpt'] ?? null ) === null ? array( 'post_content', 'post_excerpt' ) : array( 'post_content' ) ),
+				$spec['excerpt'] ?? null => self::unset( $prepared, array( 'post_excerpt' ) ),
+				$spec['slug'] ?? null => self::unset( $prepared, array( 'post_name', 'link', 'guid' ) ),
+				default => $hidden_meta[] = strtolower( remove_accents( $spec['wp']['metaPrefix'] . $col ) ),
+			};
+		}
+		if ( array() !== $hidden_taxonomies && is_array( $prepared['terms'] ?? null ) ) {
+			$prepared['terms'] = array_values(
+				array_filter(
+					$prepared['terms'],
+					static fn ( mixed $term ): bool => ! is_array( $term ) || ! isset( $hidden_taxonomies[ (string) ( $term['taxonomy'] ?? '' ) ] )
+				)
+			);
+		}
+		if ( is_array( $prepared['custom_fields'] ?? null ) ) {
+			$hide_coedit = ! Coediting::readable( $collection, $parent_id );
+			$coedit_key  = strtolower( remove_accents( Coediting::DOCUMENT ) );
+			if ( $hide_coedit || array() !== $hidden_meta ) {
+				$prepared['custom_fields'] = array_values(
+					array_filter(
+						$prepared['custom_fields'],
+						static function ( mixed $entry ) use ( $hidden_meta, $hide_coedit, $coedit_key ): bool {
+							if ( ! is_array( $entry ) || ! is_string( $entry['key'] ?? null ) ) {
+								return true;
+							}
+							$key = strtolower( remove_accents( $entry['key'] ) );
+							if ( $hide_coedit && $key === $coedit_key ) {
+								return false;
+							}
+							foreach ( $hidden_meta as $prefix ) {
+								if ( $key === $prefix || '_' . $prefix === $key || str_starts_with( $key, $prefix . '_' ) || str_starts_with( $key, '_' . $prefix . '_' ) ) {
+									return false;
+								}
+							}
+
+							return true;
+						}
+					)
+				);
+			}
+		}
+
+		return $prepared;
+	}
+
+	/**
+	 * xmlrpc_prepare_user: strip fields the viewer cannot read from XML-RPC user responses.
+	 */
+	public static function xmlrpcUser( mixed $prepared, mixed $user, mixed $fields ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( ! is_array( $prepared ) || ! $user instanceof \WP_User ) {
+			return $prepared;
+		}
+		$viewer = self::viewer();
+		if ( null === $viewer ) {
+			return array_intersect_key( $prepared, array( 'user_id' => true ) );
+		}
+		$collection = self::schema()->auth()['collection'] ?? null;
+		if ( ! is_string( $collection ) ) {
+			return $prepared;
+		}
+		$row = null;
+		try {
+			$row = Plugin::instance()?->db()->findFirst( $collection, array( 'where' => array( 'id' => (int) $user->ID ) ), $viewer );
+		} catch ( HttpError ) {
+			$row = null;
+		}
+		if ( null === $row ) {
+			return array_intersect_key( $prepared, array( 'user_id' => true ) );
+		}
+		$spec = self::schema()->collection( $collection );
+		foreach ( $spec['columns'] as $col => $def ) {
+			$col = (string) $col;
+			if ( $col === $spec['primaryKey'] || ( $def['system'] ?? false ) || array_key_exists( $col, $row ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+				continue;
+			}
+			match ( $col ) {
+				'email' => self::unset( $prepared, array( 'email' ) ),
+				'name' => self::unset( $prepared, array( 'display_name', 'first_name', 'last_name', 'nickname' ) ),
+				'role' => self::unset( $prepared, array( 'roles' ) ),
+				default => self::unset( $prepared, array( $col, WpUserStore::META . $col ) ),
+			};
+		}
+
+		return $prepared;
+	}
+
+	/**
 	 * A list query naming a column the viewer may not read (slug) is refused. `search` isn't: it
 	 * matches only the fields the viewer may read ({@see \SpacePress\Search\Index::predicate()}).
 	 */
@@ -531,7 +918,8 @@ final class CoreAccess {
 	}
 
 	/**
-	 * wp-admin lists of a SpacePress post type hold only the rows the viewer's read rule covers, and a
+	 * wp-admin lists of a SpacePress post type hold only the rows the viewer's read rule covers,
+	 * pushed directly into `WP_Query` via `posts_clauses` without materializing primary keys, and a
 	 * search there only reads the title when the content may be hidden from the viewer.
 	 */
 	public static function adminList( \WP_Query $query ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -539,14 +927,42 @@ final class CoreAccess {
 			|| ( $collection = self::collection( $type ) ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return;
 		}
-		$viewer = self::viewer();
-		$keys   = null === $viewer ? false : self::keys( $collection, 'read', $viewer );
-		if ( is_array( $keys ) || false === $keys ) {
-			$query->set( 'post__in', false === $keys || array() === $keys ? array( 0 ) : array_map( 'intval', $keys ) );
+		$viewer  = self::viewer();
+		$clauses = null === $viewer ? false : self::postClauses( $collection, 'read', $viewer );
+		if ( false === $clauses ) {
+			$query->set( 'post__in', array( 0 ) );
+		} elseif ( is_array( $clauses ) ) {
+			$conn   = Plugin::instance()?->connection() ?? throw new \LogicException( 'No SpacePress app' );
+			$filter = static function ( array $wp_clauses, \WP_Query $q ) use ( $query, $clauses, $conn, &$filter ): array {
+				if ( $q !== $query ) {
+					return $wp_clauses;
+				}
+				remove_filter( 'posts_clauses', $filter, PHP_INT_MAX );
+
+				return SpacePressQuery::applyPostClauses( $wp_clauses, $clauses, $conn );
+			};
+			add_filter( 'posts_clauses', $filter, PHP_INT_MAX, 2 );
+			$mark = static function ( mixed $posts, mixed $q ) use ( $query, $collection, $viewer, &$mark ): mixed {
+				if ( $q !== $query ) {
+					return $posts;
+				}
+				remove_filter( 'the_posts', $mark, 10 );
+				if ( is_array( $posts ) && \SpacePress\Extensions::constraintReadsSafe() ) {
+					$ids = array_values( array_filter( array_map( static fn ( $p ): int => (int) ( $p instanceof \WP_Post ? $p->ID : $p ), $posts ) ) );
+					self::readable( $collection, $ids, $viewer );
+				}
+
+				return $posts;
+			};
+			add_filter( 'the_posts', $mark, 10, 2 );
 		}
 		$content = self::schema()->collection( $collection )['content'] ?? null;
 		if ( $query->get( 's' ) !== '' && null !== $content && ( null === $viewer || FieldAccess::mayHide( self::schema()->collection( $collection )['columns'][ $content ], $viewer ) ) ) {
 			$query->set( 'search_columns', array( 'post_title' ) );
+			$orderby = $query->get( 'orderby' );
+			if ( '' === $orderby || null === $orderby || 'relevance' === $orderby ) {
+				$query->set( 'orderby', 'date' );
+			}
 		}
 	}
 

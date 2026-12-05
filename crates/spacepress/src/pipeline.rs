@@ -21,6 +21,7 @@ pub struct Built {
     pub openapi: serde_json::Value,
     pub schema: schema::Schema,
     pub functions_php: String,
+    pub functions_map_php: String,
     pub snapshot: serde_json::Value,
     /// New migration folders (`<id>/{ops.json,migration.sql}`); empty when the SQL schema did not change.
     pub migrations: Vec<migrate::MigrationEntry>,
@@ -131,7 +132,7 @@ pub fn build(
     program: &loader::Program,
     previous: impl FnOnce() -> Result<Previous, Diag>,
     runtime: impl Fn(&str) -> Option<&'static [u8]>,
-) -> Result<Built, Diag> {
+) -> Result<Built, Vec<Diag>> {
     // A checkout from before `sp/_generated/` would have its locks ignored (and replaced) and an old
     // client loaded as app code.
     let root = program.modules[program.entry]
@@ -139,23 +140,55 @@ pub fn build(
         .parent()
         .expect("the entry has a directory");
     if let Some((message, help)) = crate::layout::old_in_checkout_for(|p| program.fs.exists(p), root, &program.layout) {
-        return Err(Diag::new(Span::NONE, message).help(help).phase(diag::Code::Schema));
+        return Err(vec![
+            Diag::new(Span::NONE, message).help(help).phase(diag::Code::Schema),
+        ]);
     }
+    let mut diagnostics: Vec<Diag> = Vec::new();
     let mut ev = eval::Evaluator::new(program);
-    let config = ev.run().map_err(|d| d.phase(diag::Code::Evaluation))?;
+    let config = match ev.run() {
+        Ok(config) => {
+            diagnostics.extend(
+                ev.take_diagnostics()
+                    .into_iter()
+                    .map(|d| d.phase(diag::Code::Evaluation)),
+            );
+            config
+        }
+        Err(d) => {
+            diagnostics.extend(
+                ev.take_diagnostics()
+                    .into_iter()
+                    .map(|d| d.phase(diag::Code::Evaluation)),
+            );
+            diagnostics.push(d.phase(diag::Code::Evaluation));
+            return Err(diagnostics);
+        }
+    };
     let config_span = Span {
         file: program.modules[program.entry].file,
         start: 0,
         end: 0,
     };
-    exports::register(program, &mut ev, &config).map_err(|d| d.phase(diag::Code::Schema))?;
-    let runtime_lock = crate::runtime_schema::declare(program, &mut ev, &config)?;
+    exports::register(program, &mut ev, &config, &mut diagnostics);
+    let runtime_lock = match crate::runtime_schema::declare(program, &mut ev, &config) {
+        Ok(lock) => lock,
+        Err(d) => {
+            diagnostics.push(d);
+            return Err(diagnostics);
+        }
+    };
     let dir_name = project
         .file_name()
         .map(|n| extract::slugify_name(&n.to_string_lossy()))
         .unwrap_or_else(|| "app".into());
-    let mut ext =
-        extract::extract(&config, &mut ev, config_span, &dir_name).map_err(|d| d.phase(diag::Code::Schema))?;
+    let mut ext = match extract::extract(&config, &mut ev, config_span, &dir_name) {
+        Ok(ext) => ext,
+        Err(d) => {
+            diagnostics.push(d.phase(diag::Code::Schema));
+            return Err(diagnostics);
+        }
+    };
     // Hosts adapting an old capture record the original root as an alias. Resolve sync
     // directories after evaluation, including patterns supplied through constants or helpers.
     if loader::legacy_capture(&*program.fs, root) {
@@ -171,7 +204,12 @@ pub fn build(
             }
         }
     }
-    let blocks = components(program, &mut ev, &mut ext).map_err(|d| d.phase(diag::Code::Schema))?;
+    let blocks = components(program, &mut ev, &mut ext, &mut diagnostics);
+    diagnostics.extend(
+        ev.take_diagnostics()
+            .into_iter()
+            .map(|d| d.phase(diag::Code::Evaluation)),
+    );
     // Content renders block components on any page, so every route links their stylesheets.
     let block_modules: Vec<usize> = program
         .components
@@ -184,50 +222,109 @@ pub fn build(
         .map(|(_, m)| *m)
         .collect();
     app::materialize_builtins(program, &mut ext);
-    app::apply_permalinks(&mut ext, config_span).map_err(|d| d.phase(diag::Code::Schema))?;
-    app::register(program, &mut ev, &mut ext, &block_modules).map_err(|d| d.phase(diag::Code::Schema))?;
-    crate::content_page::register(program, &mut ext).map_err(|d| d.phase(diag::Code::Schema))?;
-    crate::commerce::pages(&ext.schema, config_span).map_err(|d| d.phase(diag::Code::Schema))?;
-    crate::runtime_schema::apply(runtime_lock.as_ref(), &mut ev, &mut ext)?;
+    if let Err(d) = app::apply_permalinks(&mut ext, config_span) {
+        diagnostics.push(d.phase(diag::Code::Schema));
+    }
+    app::register(program, &mut ev, &mut ext, &block_modules, &mut diagnostics);
+    if let Err(d) = crate::content_page::register(program, &mut ext) {
+        diagnostics.push(d.phase(diag::Code::Schema));
+    }
+    if let Err(d) = crate::commerce::pages(&ext.schema, config_span) {
+        diagnostics.push(d.phase(diag::Code::Schema));
+    }
+    if let Err(d) = crate::runtime_schema::apply(runtime_lock.as_ref(), &mut ev, &mut ext) {
+        diagnostics.push(d);
+    }
     // A query's, mutation's or job's input is its handler's parameter type: read before anything
     // reads inputs (admin screens, the compiled handlers, the client).
     // The thread can already have cached column addresses from an earlier build.
     crate::types::JSON_TYPES.with(|types| types.borrow_mut().clear());
-    let inputs = {
+    let (inputs, input_errors) = {
         let mut c = compile::Compiler::new(&ext.schema, &mut ev, &ext, program);
         c.infer_inputs(&ext.roots)
     };
     // Inference may cache JSON types by column address. Input application can move columns,
     // and the ability catalog is built before the main compiler resolves JSON types.
     crate::types::JSON_TYPES.with(|types| types.borrow_mut().clear());
-    compile::apply_inputs(&mut ext.schema, inputs.map_err(|d| d.phase(diag::Code::Compile))?);
-    extract::screens(&config, &mut ev, config_span, &mut ext).map_err(|d| d.phase(diag::Code::Schema))?;
+    compile::apply_inputs(&mut ext.schema, inputs);
+    diagnostics.extend(input_errors);
+    // A typed input that couldn't be read has its error; checking its handler against an empty
+    // input would only add a false one.
+    let schema = &ext.schema;
+    ext.roots.retain(|root| match &root.slot {
+        Slot::ActionHandler { action } => {
+            let a = &schema.actions[action];
+            !a.typed_input || a.input_ty.is_some()
+        }
+        Slot::JobHandler { job } => {
+            let j = &schema.jobs[job];
+            !j.typed_input || j.input_ty.is_some()
+        }
+        _ => true,
+    });
+    if let Err(d) = extract::screens(&config, &mut ev, config_span, &mut ext) {
+        diagnostics.push(d.phase(diag::Code::Schema));
+    }
     drop(config);
     let roots = std::mem::take(&mut ext.roots);
     let action_results;
     let component_props;
     let islands;
+    let react_islands;
     let wordpress_uses;
     let queried;
     let route_effects;
     let route_calls;
-    let catalog = crate::wordpress::abilities::Catalog::new(&ext.schema, &read_lock(program)?);
-    let theme = read_theme(program)?;
-    resolve_meta(program, root, &mut ext)?;
+    let lock = match read_lock(program) {
+        Ok(lock) => lock,
+        Err(d) => {
+            diagnostics.push(d);
+            return Err(diagnostics);
+        }
+    };
+    let catalog = crate::wordpress::abilities::Catalog::new(&ext.schema, &lock);
+    let theme = match read_theme(program) {
+        Ok(theme) => theme,
+        Err(d) => {
+            diagnostics.push(d);
+            return Err(diagnostics);
+        }
+    };
+    if let Err(d) = resolve_meta(program, root, &mut ext) {
+        diagnostics.push(d);
+    }
     // Each collection hook kind: its compiled functions, by owning plugin (None: the app).
     let mut hooks: HookFunctions = indexmap::IndexMap::new();
     let plugin_lock_rel = program.layout.plugins_lock();
-    let plugin_lock = read_plugin_lock(program, &project.join(&plugin_lock_rel), &plugin_lock_rel)?;
+    let plugin_lock = match read_plugin_lock(program, &project.join(&plugin_lock_rel), &plugin_lock_rel) {
+        Ok(lock) => lock,
+        Err(d) => {
+            diagnostics.push(d);
+            return Err(diagnostics);
+        }
+    };
     let previous_value;
     let mut personal_actions = Vec::new();
-    let (functions, slots, settled) = {
+    let (functions, source_files, slots, settled) = {
         let mut c = compile::Compiler::new(&ext.schema, &mut ev, &ext, program);
         c.abilities = catalog.clone();
-        c.resolve_json_types().map_err(|d| d.phase(diag::Code::Compile))?;
-        let slots = c.compile_roots(&roots).map_err(|d| d.phase(diag::Code::Compile))?;
+        if let Err(d) = c.resolve_json_types() {
+            diagnostics.push(d.phase(diag::Code::Compile));
+        }
+        let slots = match c.compile_roots(&roots) {
+            Ok(slots) => slots,
+            Err(compile_errors) => {
+                diagnostics.extend(compile_errors);
+                return Err(diagnostics);
+            }
+        };
+        if !diagnostics.is_empty() {
+            return Err(diagnostics);
+        }
         action_results = std::mem::take(&mut c.action_results);
         component_props = std::mem::take(&mut c.component_props);
         islands = std::mem::take(&mut c.islands);
+        react_islands = std::mem::take(&mut c.react_islands);
         wordpress_uses = std::mem::take(&mut c.wordpress_uses);
         queried = std::mem::take(&mut c.queried);
         for ((slot, name), root) in slots.iter().zip(&roots) {
@@ -299,9 +396,9 @@ pub fn build(
                 personal_actions.push(action);
             }
         }
-        let prev = previous()?;
+        let prev = previous().map_err(|d| vec![d])?;
         let settled = crate::plugins::settle(&ext.uses, &c.uses, &handlers, plugin_lock.as_ref(), prev.frozen)
-            .map_err(|d| d.phase(diag::Code::Compile))?;
+            .map_err(|d| vec![d.phase(diag::Code::Compile)])?;
         previous_value = prev;
         for ((_, hosts), function) in settled.hosts.iter().zip(&c.host_functions) {
             let value = match hosts {
@@ -316,7 +413,8 @@ pub fn build(
         }
         route_effects = std::mem::take(&mut c.route_effects);
         route_calls = std::mem::take(&mut c.calls);
-        (std::mem::take(&mut c.output), slots, settled)
+        let source_files = c.source_files();
+        (std::mem::take(&mut c.output), source_files, slots, settled)
     };
     drop(roots);
     drop(ev);
@@ -384,7 +482,13 @@ pub fn build(
     }
     // Generator B: each `"use client"` component's store module, content-hashed.
     for analysis in islands {
-        let source = analysis.store().map_err(|d| d.phase(diag::Code::Compile))?;
+        let source = match analysis.store() {
+            Ok(source) => source,
+            Err(d) => {
+                diagnostics.push(d.phase(diag::Code::Compile));
+                continue;
+            }
+        };
         // Named by the bytes the app plugin serves, which are immutable under that name.
         let shipped = crate::minify::module(&source);
         let digest = |bytes: &str| {
@@ -398,13 +502,16 @@ pub fn build(
             .unwrap_or("island")
             .to_ascii_lowercase();
         let file = format!("{stem}.{}.js", digest(&shipped));
-        let entry = analysis
-            .deferred_entry(&format!("@spacepress/islands/{file}"))
-            .map_err(|d| d.phase(diag::Code::Compile))?
-            .map(|source| {
+        let entry = match analysis.deferred_entry(&format!("@spacepress/islands/{file}")) {
+            Ok(entry) => entry.map(|source| {
                 let js = crate::minify::module(&source);
                 (format!("{stem}-entry.{}.js", digest(&js)), js)
-            });
+            }),
+            Err(d) => {
+                diagnostics.push(d.phase(diag::Code::Compile));
+                continue;
+            }
+        };
         schema.islands.insert(
             analysis.namespace.clone(),
             schema::Island {
@@ -419,18 +526,41 @@ pub fn build(
             },
         );
     }
+    // Tier 3 React 19 islands: merge compiled namespaces with the manifest built by `@spacepress/frontend`.
+    let mut react_island_by_component: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (component, namespace, loading) in react_islands {
+        react_island_by_component.insert(component, namespace.clone());
+        let mut entry = program
+            .react_islands_manifest
+            .get(&namespace)
+            .cloned()
+            .unwrap_or_default();
+        if entry.loading.is_none() {
+            entry.loading = loading;
+        }
+        schema.react_islands.insert(namespace, entry);
+    }
     // Components content may use as blocks, with their props as the block's attributes.
     for (component, span) in blocks {
         let props = component_props
             .get(&component)
             .cloned()
             .unwrap_or(crate::types::Ty::Obj(Default::default()));
-        let block = crate::content_blocks::block(&schema.name, &component, &props, span)
-            .map_err(|d| d.phase(diag::Code::Compile))?;
-        schema.blocks.push(block);
+        match crate::content_blocks::block(&schema.name, &component, &props, span) {
+            Ok(mut block) => {
+                block.react_island = react_island_by_component.get(&component).cloned();
+                schema.blocks.push(block);
+            }
+            Err(d) => diagnostics.push(d.phase(diag::Code::Compile)),
+        }
     }
-    if let Some(app) = &schema.app {
-        self::app::viewer_calls(program, app, &wordpress_uses).map_err(|d| d.phase(diag::Code::Compile))?;
+    if let Some(app) = &schema.app
+        && let Err(d) = self::app::viewer_calls(program, app, &wordpress_uses)
+    {
+        diagnostics.push(d.phase(diag::Code::Compile));
+    }
+    if !diagnostics.is_empty() {
+        return Err(diagnostics);
     }
     route_plan::build(&mut schema, &route_effects, &route_calls);
     drop(route_effects);
@@ -443,11 +573,12 @@ pub fn build(
             .sort_by_key(|k, _| schema::HookKind::ALL.iter().position(|h| h == k));
     }
 
-    let functions_php = format!(
+    let raw_functions_php = format!(
         "<?php\n/**\n * Backend functions compiled from TypeScript sources.\n *\n * Generated by `spacepress build` from spacepress.config.ts. Do not edit.\n *\n * @package SpacePress\n */\n\ndeclare(strict_types=1);\n\nnamespace SpacePressApp;\n\n{}",
         functions + &crate::content_page::functions_php(&schema)
     );
-    let functions_php = crate::php_layout::format(&functions_php);
+    let formatted_functions_php = crate::php_layout::format(&raw_functions_php);
+    let (functions_php, functions_map_php) = compile::sourcemaps::extract(&formatted_functions_php, &source_files);
     let previous = previous_value;
     let snapshot = migrate::snapshot_with(&schema, &queried);
     for (stored, prev_def) in &previous.folded.tables {
@@ -455,11 +586,13 @@ pub fn build(
         if let Some(next) = successor
             && prev_def["existingTable"] != next["existingTable"]
         {
-            return Err(Diag::new(
-                config_span,
-                format!("existingTable binding for `{stored}` cannot change after the first migration; move data explicitly before changing storage"),
-            )
-            .phase(diag::Code::Schema));
+            return Err(vec![
+                Diag::new(
+                    config_span,
+                    format!("existingTable binding for `{stored}` cannot change after the first migration; move data explicitly before changing storage"),
+                )
+                .phase(diag::Code::Schema),
+            ]);
         }
         if let Some(next) = successor
             && prev_def["editor"] == false
@@ -471,26 +604,32 @@ pub fn build(
                 .iter()
                 .find(|c| snapshot["tables"].get(c.table()) == Some(next));
             let key = kind.map_or(stored.as_str(), |c| schema.collections[c.table()].key.as_str());
-            return Err(Diag::new(
-                kind.map_or(config_span, |c| c.span),
-                format!("`{key}` is stored as a SQL table, and collection() is always WordPress posts"),
-            )
-            .help("declare it with table() again: its rows stay where they are and no migration is written")
-            .phase(diag::Code::Schema));
+            return Err(vec![
+                Diag::new(
+                    kind.map_or(config_span, |c| c.span),
+                    format!("`{key}` is stored as a SQL table, and collection() is always WordPress posts"),
+                )
+                .help("declare it with table() again: its rows stay where they are and no migration is written")
+                .phase(diag::Code::Schema),
+            ]);
         }
         if let Some(commerce) = schema.collections.get(stored).and_then(|c| c.commerce.as_deref()) {
             let kind = ext.collections.iter().find(|c| c.table() == stored);
-            return Err(Diag::new(
-                kind.map_or(config_span, |c| c.span),
-                format!("`{stored}` is stored as a SQL table, and {commerce}() is always WooCommerce storage"),
-            )
-            .help("give the commerce kind another name, or retire the table in one deploy and add the commerce kind in the next")
-            .phase(diag::Code::Schema));
+            return Err(vec![
+                Diag::new(
+                    kind.map_or(config_span, |c| c.span),
+                    format!("`{stored}` is stored as a SQL table, and {commerce}() is always WooCommerce storage"),
+                )
+                .help("give the commerce kind another name, or retire the table in one deploy and add the commerce kind in the next")
+                .phase(diag::Code::Schema),
+            ]);
         }
     }
     let mut migrations = Vec::new();
     let mut warnings = Vec::new();
-    if let Some((entry, notes)) = migrate::plan_forward_only(&previous.folded, &snapshot, &previous.ids)? {
+    if let Some((entry, notes)) =
+        migrate::plan_forward_only(&previous.folded, &snapshot, &previous.ids).map_err(|d| vec![d])?
+    {
         migrations.push(entry);
         warnings.extend(notes);
     }
@@ -528,7 +667,7 @@ pub fn build(
     let references = schema
         .runtime_schema
         .is_some()
-        .then(|| crate::runtime_schema::references(&schema, &program.root));
+        .then(|| crate::runtime_schema::references_with_layout(&schema, &program.root, &program.layout));
     // Tailwind's names come from both layers, the project's file over the generated one, as WordPress merges them.
     let layered = crate::theme::combine(schema.style.as_ref().map(crate::theme::theme_json), theme.clone());
     let theme_css = crate::theme::tokens(
@@ -549,6 +688,7 @@ pub fn build(
         openapi,
         schema,
         functions_php,
+        functions_map_php,
         snapshot,
         migrations,
         gen_ts,
@@ -571,19 +711,36 @@ pub fn build(
 ///
 /// A file may also say which of its components content can use as blocks:
 /// `export const blocks = ["Callout"]` (`crate::content_blocks`).
+/// Registers component and email template roots and returns the content blocks. A file that
+/// fails is reported in `diagnostics` and skipped; the other files' roots are still registered.
 fn components(
     program: &loader::Program,
     ev: &mut eval::Evaluator,
     ext: &mut extract::Extracted,
-) -> Result<Vec<(String, Span)>, Diag> {
+    diagnostics: &mut Vec<Diag>,
+) -> Vec<(String, Span)> {
     use crate::value::Value;
+    let run = |ev: &mut eval::Evaluator, module: usize, diagnostics: &mut Vec<Diag>| match ev.run_module(module) {
+        Ok(exports) => Some(exports),
+        Err(d) => {
+            diagnostics.extend(
+                ev.take_diagnostics()
+                    .into_iter()
+                    .map(|d| d.phase(diag::Code::Evaluation)),
+            );
+            diagnostics.push(d.phase(diag::Code::Evaluation));
+            None
+        }
+    };
     let mut blocks = Vec::new();
     // `"use client"` components compile first: a server component that renders one, in a file
     // that sorts before it, then calls its compiled body instead of compiling it as a plain helper.
     let mut client_roots = Vec::new();
     let mut server_roots = Vec::new();
     for (path, module) in &program.components {
-        let exports = ev.run_module(*module)?;
+        let Some(exports) = run(ev, *module, diagnostics) else {
+            continue;
+        };
         let span = Span {
             file: program.modules[*module].file,
             start: 0,
@@ -602,19 +759,26 @@ fn components(
                     .ok(),
                 _ => None,
             };
-            let Some(names) = names else {
-                return Err(Diag::new(span, "`blocks` is a list of this file's component names")
-                    .help("write `export const blocks = [\"Callout\"]`"));
-            };
-            for name in names {
+            if names.is_none() {
+                diagnostics.push(
+                    Diag::new(span, "`blocks` is a list of this file's component names")
+                        .help("write `export const blocks = [\"Callout\"]`")
+                        .phase(diag::Code::Schema),
+                );
+            }
+            for name in names.into_iter().flatten() {
                 if !matches!(exports.get(&name), Some(Value::Closure(_)))
                     || !name.starts_with(|c: char| c.is_ascii_uppercase())
                 {
-                    return Err(Diag::new(
-                        span,
-                        format!("`blocks` names `{name}`, which {path} doesn't export as a component"),
-                    )
-                    .help("list components this file exports, by their capitalized name"));
+                    diagnostics.push(
+                        Diag::new(
+                            span,
+                            format!("`blocks` names `{name}`, which {path} doesn't export as a component"),
+                        )
+                        .help("list components this file exports, by their capitalized name")
+                        .phase(diag::Code::Schema),
+                    );
+                    continue;
                 }
                 blocks.push((format!("{path}#{name}"), span));
             }
@@ -625,7 +789,7 @@ fn components(
                 continue;
             }
             let stem = path.trim_end_matches(".tsx");
-            let roots = if program.modules[*module].use_client {
+            let roots = if program.modules[*module].is_browser_component() {
                 &mut client_roots
             } else {
                 &mut server_roots
@@ -652,11 +816,13 @@ fn components(
     // Only installed packages: a `"use client"` route file in sp/app/ is a page, not an island.
     let app = crate::plugins::package_root(program, &program.modules[program.entry].path);
     for module in program.modules.iter().filter(|m| {
-        m.use_client
+        m.is_browser_component()
             && !listed.contains(&m.id)
             && crate::plugins::package_root(program, &m.path).is_some_and(|root| Some(&root) != app.as_ref())
     }) {
-        let exports = ev.run_module(module.id)?;
+        let Some(exports) = run(ev, module.id, diagnostics) else {
+            continue;
+        };
         // Named by package, not by where it's installed: a hoisted package sits outside the project.
         let path = crate::plugins::package_path(program, &module.path).unwrap_or_else(|| {
             module
@@ -694,21 +860,31 @@ fn components(
     // Templates compile before the handlers that render them, so `mail.render()` finds their props.
     let mut email_roots = Vec::new();
     for (path, module) in &program.emails {
-        let exports = ev.run_module(*module)?;
+        let Some(exports) = run(ev, *module, diagnostics) else {
+            continue;
+        };
         let span = Span {
             file: program.modules[*module].file,
             start: 0,
             end: 0,
         };
         let Some(Value::Closure(closure)) = exports.get("default") else {
-            return Err(Diag::new(span, format!("{path} needs a default component"))
-                .help("write `export default function Welcome(props: WelcomeProps) { ... }`"));
+            diagnostics.push(
+                Diag::new(span, format!("{path} needs a default component"))
+                    .help("write `export default function Welcome(props: WelcomeProps) { ... }`")
+                    .phase(diag::Code::Schema),
+            );
+            continue;
         };
         if closure.func.is_async || closure.func.params.len() > 1 {
-            return Err(Diag::new(
-                span,
-                "an email template is a synchronous server component with one props object",
-            ));
+            diagnostics.push(
+                Diag::new(
+                    span,
+                    "an email template is a synchronous server component with one props object",
+                )
+                .phase(diag::Code::Schema),
+            );
+            continue;
         }
         let stem = path.trim_end_matches(".tsx");
         email_roots.push(extract::Root {
@@ -721,7 +897,7 @@ fn components(
     ext.roots.splice(0..0, email_roots);
     ext.roots.extend(client_roots);
     ext.roots.extend(server_roots);
-    Ok(blocks)
+    blocks
 }
 
 /// The committed plugin grant, read like the other compiler inputs; absent until the first build.

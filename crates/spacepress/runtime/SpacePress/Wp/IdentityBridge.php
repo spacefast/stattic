@@ -44,6 +44,19 @@ final class IdentityBridge implements Issuer {
 				);
 			}
 		);
+		// Options identity wrote directly in SQL inside a joined transaction are invalidated only
+		// after the SpacePress transaction commits, never on rollback.
+		add_action(
+			'sp_identity_touched_option',
+			static function ( string $option ) use ( $plugin ): void {
+				$plugin->connection()->afterCommit(
+					static function () use ( $option ): void {
+						wp_cache_delete( $option, 'options' );
+						wp_cache_delete( 'notoptions', 'options' );
+					}
+				);
+			}
+		);
 		// On SpacePress's API a failed Bearer is answered by WpAuth as a problem document; elsewhere identity's error stands.
 		add_filter( 'sp_identity_bearer_error', static fn ( $error ) => Facade::path() !== null ? null : $error );
 	}

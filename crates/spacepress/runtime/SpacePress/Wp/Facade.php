@@ -133,7 +133,15 @@ final class Facade {
 			'rest_allowed_cors_headers',
 			static fn ( array $headers, mixed $request = null ): array => $request instanceof \WP_REST_Request
 			&& ( self::below( (string) $request->get_route() ) !== null || preg_match( '#^/wp-abilities/v1/abilities/.+/run/?$#', (string) $request->get_route() ) === 1 )
-			? array_merge( $headers, array( 'Idempotency-Key', 'SpacePress-Signature' ) ) : $headers,
+			? array_merge( $headers, array( 'Idempotency-Key', 'SpacePress-Signature', 'Last-Event-ID', 'If-None-Match' ) ) : $headers,
+			10,
+			2
+		);
+		add_filter(
+			'rest_exposed_cors_headers',
+			static fn ( array $headers, mixed $request = null ): array => $request instanceof \WP_REST_Request
+			&& ( self::below( (string) $request->get_route() ) !== null || preg_match( '#^/wp-abilities/v1/abilities/.+/run/?$#', (string) $request->get_route() ) === 1 )
+			? array_merge( $headers, array( SyncTransport::HEADER_REVISIONS, 'X-SpacePress-Live-Token', 'ETag' ) ) : $headers,
 			10,
 			2
 		);
@@ -217,6 +225,26 @@ final class Facade {
 	 * @return array{int, array<string, string>, string|\Closure}
 	 */
 	public static function route( Plugin $plugin, string $method, string $path, array $query, string $body ): array {
+		$mutating = in_array( $method, array( 'POST', 'PUT', 'PATCH', 'DELETE' ), true );
+		if ( $mutating ) {
+			\SpacePress\Live\Versions::reset_request_bumps();
+		}
+		$response = self::route_dispatch( $plugin, $method, $path, $query, $body );
+		if ( $mutating && $response[0] >= 200 && $response[0] < 300 && ! isset( $response[1][ SyncTransport::HEADER_REVISIONS ] ) ) {
+			$bumped = SyncTransport::viewer_bumps_header( $plugin->app()->db, CoreAccess::viewer() );
+			if ( null !== $bumped ) {
+				$response[1][ SyncTransport::HEADER_REVISIONS ] = $bumped;
+			}
+		}
+
+		return $response;
+	}
+
+	/**
+	 * @param array<string, mixed> $query
+	 * @return array{int, array<string, string>, string|\Closure}
+	 */
+	private static function route_dispatch( Plugin $plugin, string $method, string $path, array $query, string $body ): array {
 		$segments = array_map( 'rawurldecode', array_values( array_filter( explode( '/', $path ), static fn ( $s ) => '' !== $s ) ) );
 		$kinds    = Kinds::all( $plugin );
 		$name     = $segments[0] ?? null;
@@ -245,6 +273,15 @@ final class Facade {
 		}
 		if ( $name === \SpacePress\Live\Module::ROUTE && count( $segments ) === 1 ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 			return \SpacePress\Live\Module::serve( $plugin, $method, $body ); // reactive queries: its own file
+		}
+		if ( $name === \SpacePress\Live\Module::ROUTE && count( $segments ) === 2 && 'region' === $segments[1] ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+			return \SpacePress\Live\Module::serve_region( $plugin, $method, $query ); // targeted <Live> fragment endpoint
+		}
+		if ( SyncTransport::ROUTE_SYNC === $name && count( $segments ) === 1 ) {
+			return SyncTransport::serve_sync( $plugin, $method, $query, $body );
+		}
+		if ( SyncTransport::ROUTE_EVENTS === $name && count( $segments ) === 1 ) {
+			return SyncTransport::serve_events( $plugin, $method, $query );
 		}
 		if ( isset( $plugin->schema->globals()[ $name ] ) && count( $segments ) === 1 ) {
 			return self::global( $plugin, $method, $name, $body );
@@ -542,28 +579,35 @@ final class Facade {
 				$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
 				$db     = $plugin->db();
 				$opts   = \SpacePress\App::listOptions( array_intersect_key( $query, array_flip( array( 'where', 'orderBy', 'with', 'search', 'locale', 'deleted' ) ) ) );
-				$total  = $db->count(
-					(string) $kind['name'],
-					$opts['where'] ?? null,
-					$viewer,
-					array_intersect_key(
-						$opts,
-						array(
-							'locale'  => true,
-							'search'  => true,
-							'deleted' => true,
+				$read   = static function () use ( $db, $kind, $opts, $viewer, $limit, $offset ): array {
+					$total = $db->count(
+						(string) $kind['name'],
+						$opts['where'] ?? null,
+						$viewer,
+						array_intersect_key(
+							$opts,
+							array(
+								'locale'  => true,
+								'search'  => true,
+								'deleted' => true,
+							)
 						)
-					)
-				);
-				$rows   = $db->findMany(
-					(string) $kind['name'],
-					array(
-						'limit'  => $limit,
-						'offset' => $offset,
-					) + $opts,
-					$viewer
-				);
-				$rows   = array_map( static fn ( array $r ) => self::rev( $kind, PostMeta::values( (string) $kind['name'], $r, array_map( 'strval', array_keys( $r ) ) ) ), $rows );
+					);
+					$rows  = $db->findMany(
+						(string) $kind['name'],
+						array(
+							'limit'  => $limit,
+							'offset' => $offset,
+						) + $opts,
+						$viewer
+					);
+					$rows  = array_map( static fn ( array $r ) => PostMeta::values( (string) $kind['name'], $r, array_map( 'strval', array_keys( $r ) ) ), $rows );
+					$rows  = Rev::attachAll( (string) $kind['name'], $rows );
+
+					return array( $total, $rows );
+				};
+
+				[$total, $rows] = Rev::enabled( $kind['spec'] ) ? $db->snapshot( $read ) : $read();
 
 				return self::json(
 					200,
@@ -742,7 +786,13 @@ final class Facade {
 			self::$running = $previous;
 		}
 		$data         = self::unwrap( $response );
-		self::$passed = array_intersect_key( $response->get_headers(), array( 'Idempotent-Replayed' => true ) );
+		self::$passed = array_intersect_key(
+			$response->get_headers(),
+			array(
+				'Idempotent-Replayed'           => true,
+				SyncTransport::HEADER_REVISIONS => true,
+			)
+		);
 
 		return $data;
 	}

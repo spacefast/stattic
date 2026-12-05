@@ -16,9 +16,12 @@ final class Requirements {
 		'mcp-adapter'          => 'MCP Adapter',
 		'two-factor'           => 'Two Factor',
 		'polylang'             => 'Polylang',
+		'woocommerce'          => 'WooCommerce',
 	);
 	/** Needed only by an app that declares `locales`. */
 	private const OPTIONAL = array( 'polylang' );
+	/** Optional commerce plugins that `spacepress push` may install on demand without affecting base checks. */
+	private const OPTIONAL_INSTALLABLE = array( 'woocommerce' );
 
 	private static function pins(): array {
 		static $pins = null;
@@ -157,9 +160,9 @@ final class Requirements {
 				|| ! is_string( $pin['version'] ?? null ) || preg_match( '/\A[0-9A-Za-z][0-9A-Za-z.+-]*\z/D', $pin['version'] ) !== 1 || ! Site::validId( $pin['sha256'] ?? null ) ) {
 				throw new \RuntimeException( 'A plugin to install needs a slug, a version and a SHA-256' );
 			}
-			// Only the plugins SpacePress itself depends on, whatever version a build asks for. `spacepress push`
-			// brings this plugin up to its own version first, so the two lists are the same.
-			if ( ! isset( self::pins()['plugins'][ $slug ] ) ) {
+			// Only the plugins SpacePress itself depends on (plus optional commerce), whatever version a build asks for.
+			// `spacepress push` brings this plugin up to its own version first, so the two lists are the same.
+			if ( ! isset( self::pins()['plugins'][ $slug ] ) && ! in_array( $slug, self::OPTIONAL_INSTALLABLE, true ) ) {
 				throw new \RuntimeException( "$slug is not a plugin SpacePress installs" );
 			}
 			$label      = self::label( $slug );

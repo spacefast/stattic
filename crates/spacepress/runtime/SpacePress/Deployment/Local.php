@@ -299,8 +299,15 @@ final class Local {
 				...array_values( array_filter( $slugs, static fn ( $slug ) => ! str_starts_with( $slug, 'spacepress-' ) ) ),
 				...array_values( array_filter( array( 'spacepress-runtime', 'spacepress-identity', 'spacepress-admin', 'spacepress-app-' . $artifact['app'] ), static fn ( $slug ) => in_array( $slug, $slugs, true ) ) ),
 			);
+			// In the CLI context: WP-CLI 3 runs `plugin` commands in the admin context by default, where a
+			// plugin's activation redirect (Polylang's setup wizard) ends the process part way.
 			foreach ( $order as $slug ) {
-				self::native( $root, $owner, array( 'plugin', 'activate', $slug ) );
+				self::native( $root, $owner, array( 'plugin', 'activate', $slug, '--context=cli' ) );
+			}
+			// A redirect or an early exit inside activation can still report success: check each one.
+			$active = json_decode( (string) file_get_contents( self::native( $root, $owner, array( 'plugin', 'list', '--status=active', '--field=name', '--format=json', '--context=cli' ) ) ), true );
+			foreach ( $order as $slug ) {
+				Files::require( is_array( $active ) && in_array( $slug, $active, true ), 'plugin_inactive', "Plugin $slug did not activate." );
 			}
 			Files::writeJson( $root . '/artifact.json', $artifact );
 		}

@@ -277,6 +277,9 @@ final class Html {
 		'WebkitLineClamp'               => true,
 	);
 
+	/** Active `<select>` value/defaultValue while rendering its descendant `<option>` elements. */
+	private static mixed $select_value = null;
+
 	/** @param string|\Closure(): string $body */
 	private function __construct( private readonly string|\Closure $body ) {}
 
@@ -292,7 +295,18 @@ final class Html {
 
 	/** `<Component {...props} />`: the props are already evaluated; the component runs when placed. */
 	public static function component( \Closure $component, mixed $props ): self {
-		return new self( static fn (): string => self::child( $component( $props ) ) );
+		return new self(
+			static fn (): string => JsJobs::run(
+				static function () use ( $component, $props ): string {
+					$result = $component( $props );
+					if ( $result instanceof JsPromise ) {
+						$result = JsJobs::settle( $result );
+					}
+					return self::child( $result );
+				},
+				array()
+			)
+		);
 	}
 
 	/** `&`, `<`, `>`, `"` and `'`, spelled as react-dom/server spells them. */
@@ -371,7 +385,6 @@ final class Html {
 	public static function element( string $tag, array $attributes, mixed ...$children ): self {
 		$custom = str_contains( $tag, '-' ) && ! in_array( $tag, array( 'annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph' ), true );
 		$open   = '<' . $tag;
-		$tail   = '';
 		// React writes form-submission attributes after the others, in a fixed order.
 		$late = match ( $tag ) {
 			'input', 'button' => array( 'name', 'formAction', 'formEncType', 'formMethod', 'formTarget' ),
@@ -412,13 +425,47 @@ final class Html {
 			// The HTML parser drops a leading newline, so React doubles it.
 			return new self( $open . ( str_starts_with( $text, "\n" ) ? "\n" : '' ) . $text . '</textarea>' );
 		}
-		if ( 'select' === $tag && ( ! self::nullish( $attributes['value'] ?? null ) || ! self::nullish( $attributes['defaultValue'] ?? null ) ) ) {
-			throw new JsError( '`value` on <select> is not supported; mark the chosen <option> with `selected`.', 'Error' );
+		if ( 'select' === $tag ) {
+			$select_value = self::first( $attributes, 'value', 'defaultValue' );
+			unset( $attributes['value'], $attributes['defaultValue'] );
+			$open  .= self::attributes( $attributes, false, $tag );
+			$active = self::nullish( $select_value ) ? null : $select_value;
+			return new self(
+				static function () use ( $open, $children, $active ): string {
+					$previous           = self::$select_value;
+					self::$select_value = $active;
+					try {
+						$body = '';
+						foreach ( $children as $child ) {
+							$body .= self::child( $child );
+						}
+					} finally {
+						self::$select_value = $previous;
+					}
+					return $open . '>' . $body . '</select>';
+				}
+			);
 		}
-		if ( 'option' === $tag && array_key_exists( 'selected', $attributes ) ) {
-			$selected = $attributes['selected'];
+		if ( 'option' === $tag ) {
+			$raw_value = $attributes['value'] ?? null;
+			$selected  = $attributes['selected'] ?? null;
 			unset( $attributes['selected'] );
-			$tail = Js::truthy( $selected ) ? ' selected=""' : '';
+			$open .= self::attributes( $attributes, false, $tag );
+			return new self(
+				static function () use ( $open, $children, $raw_value, $selected ): string {
+					$body = '';
+					foreach ( $children as $child ) {
+						$body .= self::child( $child );
+					}
+					if ( null !== self::$select_value ) {
+						$value       = ! self::nullish( $raw_value ) ? Js::str( $raw_value ) : self::option_text( $children );
+						$is_selected = self::select_matches( self::$select_value, $value );
+					} else {
+						$is_selected = Js::truthy( $selected );
+					}
+					return $open . ( $is_selected ? ' selected=""' : '' ) . '>' . $body . '</option>';
+				}
+			);
 		}
 		if ( 'img' === $tag && is_string( $attributes['src'] ?? null ) && class_exists( Assets::class, false ) ) {
 			$src  = $attributes['src'];
@@ -444,7 +491,7 @@ final class Html {
 				Assets::preloadImage( $src, $srcSet, $sizes ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			}
 		}
-		$open .= self::attributes( $attributes, $custom, $tag ) . $tail;
+		$open .= self::attributes( $attributes, $custom, $tag );
 		if ( isset( self::VOID[ $tag ] ) ) {
 			return new self( $open . '/>' );
 		}
@@ -494,6 +541,56 @@ final class Html {
 			$out .= $custom ? self::custom_attribute( $name, $value ) : self::attribute( $name, $value, $tag );
 		}
 		return $out;
+	}
+
+	/** React's `flattenOptionChildren`: text from primitive and literal-text children only. */
+	private static function option_text( array $children ): string {
+		$out = '';
+		foreach ( $children as $child ) {
+			if ( null === $child || JsUndefined::Value === $child || is_bool( $child ) ) {
+				continue;
+			}
+			if ( is_string( $child ) ) {
+				$out .= $child;
+			} elseif ( is_int( $child ) || is_float( $child ) || $child instanceof JsBigInt ) {
+				$out .= Js::str( $child );
+			} elseif ( $child instanceof JsArray ) {
+				$out .= self::option_text( $child->a );
+			} elseif ( $child instanceof self && is_string( $child->body ) && ! str_contains( $child->body, '<' ) ) {
+				$out .= self::unescape( $child->body );
+			} else {
+				$out .= '[object Object]';
+			}
+		}
+		return $out;
+	}
+
+	/** Inverse of escape(): recovers an `<option>`'s text value from its rendered children. */
+	private static function unescape( string $html ): string {
+		return strtr(
+			$html,
+			array(
+				'&amp;'  => '&',
+				'&lt;'   => '<',
+				'&gt;'   => '>',
+				'&quot;' => '"',
+				'&#x27;' => "'",
+			)
+		);
+	}
+
+	/** Whether an `<option>`'s value matches the enclosing `<select>`'s value/defaultValue. */
+	private static function select_matches( mixed $selected_value, string $option_value ): bool {
+		$items = $selected_value instanceof JsArray ? $selected_value->a : ( is_array( $selected_value ) ? $selected_value : null );
+		if ( null !== $items ) {
+			foreach ( $items as $item ) {
+				if ( Js::str( $item ) === $option_value ) {
+					return true;
+				}
+			}
+			return false;
+		}
+		return Js::str( $selected_value ) === $option_value;
 	}
 
 	private static function nullish( mixed $value ): bool {

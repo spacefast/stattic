@@ -40,15 +40,30 @@ final class Markdown {
 		'core/separator',
 	);
 
+	/**
+	 * Core container blocks whose inner blocks convert recursively to editable Markdown while preserving
+	 * their outer wrapper markup and block attributes losslessly.
+	 */
+	private const CONTAINER_BLOCKS = array(
+		'core/columns',
+		'core/column',
+		'core/buttons',
+		'core/cover',
+		'core/gallery',
+		'core/group',
+		'core/details',
+		'core/media-text',
+	);
+
 	public static function toBlocks( string $markdown ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$markdown = str_replace( array( "\r\n", "\r" ), "\n", $markdown );
 		if ( trim( $markdown ) === '' ) {
 			return '';
 		}
 
-		// Native serialized blocks (including plugin blocks) already carry their editor format.
-		// Convert only the free Markdown around them; wrapping their delimiters in core/html
-		// prevents dynamic blocks such as Woo Checkout from rendering and loading their assets.
+		// Native serialized blocks (including core container blocks, core/html, core/embed, core/button,
+		// styled blocks, and third-party/plugin blocks) already carry their editor delimiters.
+		// Convert free Markdown around them and inside blank-line-delimited core container blocks.
 		if ( str_contains( $markdown, '<!-- wp:' ) ) {
 			// Examples inside code fences are text.
 			$marker = '[spacepress-code-' . hash( 'sha256', $markdown ) . ']';
@@ -69,7 +84,8 @@ final class Markdown {
 					'',
 					array_map(
 						static fn ( array $block ): string => null === $block['blockName']
-						? self::toBlocks( str_replace( $marker, '<!--', $block['innerHTML'] ) ) : str_replace( $marker, '<!--', serialize_block( $block ) ),
+						? self::toBlocks( str_replace( $marker, '<!--', $block['innerHTML'] ) )
+						: serialize_block( self::hydrate_native_block( $block, $marker ) ),
 						$native
 					)
 				);
@@ -92,7 +108,16 @@ final class Markdown {
 		);
 	}
 
-	/** Stored blocks → Markdown, or 422 not_representable naming what Markdown can't carry. */
+	/**
+	 * Stored blocks → lossless Markdown.
+	 *
+	 * Plain prose blocks convert to Markdown; core container blocks (`core/columns`, `core/column`,
+	 * `core/buttons`, `core/cover`, `core/gallery`, `core/group`, `core/details`, `core/media-text`)
+	 * preserve their wrapper markup/attributes while converting their inner blocks to editable Markdown;
+	 * `core/button`, `core/embed`, `core/html`, unknown/third-party blocks, and any block whose extra
+	 * attributes would be lost by pure Markdown syntax are preserved losslessly as verbatim
+	 * `<!-- wp:... -->` blocks.
+	 */
 	public static function fromBlocks( string $blocks ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( trim( $blocks ) === '' ) {
 			return '';
@@ -100,7 +125,7 @@ final class Markdown {
 		$parsed = Blocks::parse( $blocks );
 		if ( \SpacePress\Content\Blocks::has( $parsed ) ) {
 			// Component blocks are tags; the Markdown around and inside them is written as usual,
-			// each run of other blocks through this same gate.
+			// each run of other blocks through this same lossless conversion.
 			$markdown = \SpacePress\Content\Blocks::fromBlocks( $parsed, static fn ( string $run ): string => self::fromBlocks( $run ) );
 			// Compared with the blocks as written back: a required field a block saved before it was
 			// required lacks is filled with its empty value, which is no loss.
@@ -112,21 +137,381 @@ final class Markdown {
 
 			return $markdown;
 		}
-		$unsupported = self::unsupported( $parsed );
-		if ( null !== $unsupported ) {
-			throw new HttpError( 422, 'not_representable', "$unsupported can't be written as Markdown; use *.html" );
+		// Fast path: when every block is a plain Markdown block and the whole document round-trips
+		// losslessly, return the exact pure-Markdown output.
+		if ( self::unsupported( $parsed ) === null ) {
+			$candidate = self::try_pure_markdown( $blocks );
+			if ( null !== $candidate ) {
+				return $candidate;
+			}
 		}
-		// The producer ends on a blank line; a file ends on one newline. Both read back as the same blocks.
-		// The producer also closes every quote with empty `> ` lines; the gate below proves dropping them is lossless.
-		$markdown = rtrim( (string) preg_replace( '/(?:^>[> ]*\n)+(?=\n|\z)/m', '', self::produce( $blocks ) ), "\n" ) . "\n";
-		$original = self::key( self::normalize_toolkit_markup( $blocks ) );
+
+		// Mixed / rich / lossless path: convert plain Markdown blocks to Markdown, recurse into core
+		// container blocks' inner blocks, and preserve styled or unknown blocks verbatim.
+		$pieces = array();
+		foreach ( $parsed as $block ) {
+			$name = $block['blockName'] ?? null;
+			if ( null === $name ) {
+				$raw = trim( (string) ( $block['innerHTML'] ?? '' ) );
+				if ( '' === $raw ) {
+					continue;
+				}
+				$single    = serialize_block( $block );
+				$candidate = self::try_pure_markdown( $single );
+				$pieces[]  = null !== $candidate ? rtrim( $candidate, "\n" ) : $raw;
+				continue;
+			}
+			if ( in_array( $name, self::MARKDOWN_BLOCKS, true ) ) {
+				$single    = serialize_block( $block );
+				$candidate = self::try_pure_markdown( $single );
+				$pieces[]  = null !== $candidate ? rtrim( $candidate, "\n" ) : trim( $single );
+				continue;
+			}
+			if ( in_array( $name, self::CONTAINER_BLOCKS, true ) ) {
+				$pieces[] = self::container_to_markdown( $block );
+				continue;
+			}
+			// core/button, core/embed, core/html, and any unknown or third-party Gutenberg block.
+			$pieces[] = trim( serialize_block( $block ) );
+		}
+
+		if ( array() === $pieces ) {
+			return '';
+		}
+		$markdown = implode( "\n\n", $pieces ) . "\n";
 		$reparsed = self::key( self::toBlocks( $markdown ) );
-		$lost     = self::first_loss( $reparsed, $original );
-		if ( null !== $lost ) {
+		if ( ! self::is_lossless( $reparsed, $blocks ) ) {
+			// Fall back to verbatim serialization only if it passes the same losslessness check.
+			$verbatim_pieces = array();
+			foreach ( $parsed as $block ) {
+				if ( null === ( $block['blockName'] ?? null ) && trim( (string) ( $block['innerHTML'] ?? '' ) ) === '' ) {
+					continue;
+				}
+				$verbatim_pieces[] = trim( serialize_block( $block ) );
+			}
+			$verbatim = implode( "\n\n", $verbatim_pieces ) . "\n";
+			$checked  = self::key( self::toBlocks( $verbatim ) );
+			if ( self::is_lossless( $checked, $blocks ) ) {
+				return $verbatim;
+			}
+			$lost = self::first_loss( $checked, self::key( $blocks ) ) ?? 'content';
 			throw new HttpError( 422, 'not_representable', "$lost can't be written as Markdown; use *.html" );
 		}
 
 		return $markdown;
+	}
+
+	/**
+	 * True when `$reparsed` preserves every block, attribute, and HTML token of `$original_blocks`
+	 * (either directly against the stored blocks, or after respelling toolkit-format code/image blocks).
+	 */
+	private static function is_lossless( array $reparsed, string $original_blocks ): bool {
+		if ( self::first_loss( $reparsed, self::key( $original_blocks ) ) === null ) {
+			return true;
+		}
+
+		return self::first_loss( $reparsed, self::key( self::normalize_toolkit_markup( $original_blocks ) ) ) === null;
+	}
+
+	/**
+	 * Attempts to produce pure Markdown for `$blocks`, returning the canonical Markdown string only
+	 * when the round trip through {@see toBlocks()} preserves every block, attribute, and HTML token.
+	 */
+	private static function try_pure_markdown( string $blocks ): ?string {
+		try {
+			// The producer ends on a blank line; a file ends on one newline. Both read back as the same blocks.
+			// The producer also closes every quote with empty `> ` lines; the gate below proves dropping them is lossless.
+			$markdown = rtrim( (string) preg_replace( '/(?:^>[> ]*\n)+(?=\n|\z)/m', '', self::produce( $blocks ) ), "\n" ) . "\n";
+			$reparsed = self::key( self::toBlocks( $markdown ) );
+			if ( self::is_lossless( $reparsed, $blocks ) ) {
+				return $markdown;
+			}
+		} catch ( \Throwable ) {
+			return null;
+		}
+
+		return null;
+	}
+
+	/**
+	 * Converts a core container block (`core/group`, `core/columns`, `core/column`, `core/buttons`,
+	 * `core/cover`, `core/gallery`, `core/details`, `core/media-text`) into a lossless hybrid block
+	 * whose outer wrapper stays intact and whose inner blocks are editable Markdown.
+	 */
+	private static function container_to_markdown( array $block ): string {
+		$verbatim = trim( serialize_block( $block ) );
+		$inner    = $block['innerBlocks'] ?? array();
+		$content  = $block['innerContent'] ?? array();
+		if ( array() === $inner || array() === $content ) {
+			return $verbatim;
+		}
+		$first_null = array_search( null, $content, true );
+		$last_null  = null;
+		foreach ( $content as $idx => $chunk ) {
+			if ( null === $chunk ) {
+				$last_null = $idx;
+			}
+		}
+		if ( false === $first_null || null === $last_null ) {
+			return $verbatim;
+		}
+		// Any non-whitespace HTML between inner blocks cannot be safely folded into one Markdown run.
+		for ( $i = $first_null + 1; $i < $last_null; $i++ ) {
+			if ( is_string( $content[ $i ] ) && trim( $content[ $i ] ) !== '' ) {
+				return $verbatim;
+			}
+		}
+		$open  = trim( implode( '', array_slice( $content, 0, $first_null ) ) );
+		$close = trim( implode( '', array_slice( $content, $last_null + 1 ) ) );
+		if ( '' === $open || '' === $close ) {
+			return $verbatim;
+		}
+		$inner_md = trim( self::fromBlocks( Blocks::serialize( $inner ) ), "\n" );
+		if ( '' === $inner_md ) {
+			return $verbatim;
+		}
+		$name      = (string) $block['blockName'];
+		$short     = str_starts_with( $name, 'core/' ) ? substr( $name, 5 ) : $name;
+		$attrs     = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+		$attr_json = array() === $attrs ? '' : ' ' . serialize_block_attributes( $attrs );
+		$candidate = "<!-- wp:{$short}{$attr_json} -->\n{$open}\n\n{$inner_md}\n\n{$close}\n<!-- /wp:{$short} -->";
+		// Verify this container representation round-trips losslessly; otherwise fall back verbatim.
+		$reparsed = self::key( self::toBlocks( $candidate ) );
+		if ( ! self::is_lossless( $reparsed, $verbatim ) ) {
+			return $verbatim;
+		}
+
+		return $candidate;
+	}
+
+	/**
+	 * Restores masked code-comment markers inside a parsed native block and hydrates any blank-line-
+	 * delimited Markdown inside supported core container blocks back into Gutenberg `innerBlocks`.
+	 */
+	private static function hydrate_native_block( array $block, string $marker ): array {
+		$name = $block['blockName'] ?? null;
+		if ( ! is_string( $name ) || ! in_array( $name, self::CONTAINER_BLOCKS, true ) ) {
+			return self::restore_marker_recursive( $block, $marker );
+		}
+		// Recursively hydrate existing nested blocks inside supported containers.
+		$existing_inner = array();
+		foreach ( $block['innerBlocks'] ?? array() as $child ) {
+			$existing_inner[] = self::hydrate_native_block( $child, $marker );
+		}
+		$chunks = $block['innerContent'] ?? array();
+		if ( array() === $chunks ) {
+			return self::restore_marker_in_block( $block, $existing_inner, $marker );
+		}
+		[$open_re, $close_re] = self::container_wrapper_patterns( $name );
+		$new_content          = array();
+		$new_inner            = array();
+		$child_index          = 0;
+		$total_chunks         = count( $chunks );
+		$changed              = false;
+
+		foreach ( $chunks as $idx => $chunk ) {
+			if ( null === $chunk ) {
+				$new_content[] = null;
+				if ( isset( $existing_inner[ $child_index ] ) ) {
+					$new_inner[] = $existing_inner[ $child_index ];
+				}
+				++$child_index;
+				continue;
+			}
+			$is_first = 0 === $idx;
+			$is_last  = $idx === $total_chunks - 1;
+			if ( $is_first && $is_last ) {
+				// No nested <!-- wp:... --> blocks were present; split wrapper-open + \n\n + Markdown + \n\n + wrapper-close.
+				if ( preg_match( $open_re, $chunk, $om ) === 1 ) {
+					$after_open = substr( $chunk, strlen( $om[1] ) );
+					if ( str_starts_with( $after_open, "\n\n" ) && preg_match( $close_re, $after_open, $cm, PREG_OFFSET_CAPTURE ) === 1 ) {
+						$before_close = substr( $after_open, 2, (int) $cm[1][1] - 2 );
+						if ( str_ends_with( $before_close, "\n\n" ) ) {
+							$md_body = trim( substr( $before_close, 0, -2 ), "\n" );
+							if ( '' !== trim( $md_body ) ) {
+								$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
+								if ( array() !== $parsed_sub ) {
+									$new_content[] = str_replace( $marker, '<!--', $om[1] );
+									foreach ( $parsed_sub as $i => $sub ) {
+										if ( $i > 0 ) {
+											$new_content[] = "\n\n";
+										}
+										$new_content[] = null;
+										$new_inner[]   = $sub;
+									}
+									$new_content[] = str_replace( $marker, '<!--', $cm[1][0] );
+									$changed       = true;
+									continue;
+								}
+							}
+						}
+					}
+				}
+				$new_content[] = str_replace( $marker, '<!--', $chunk );
+				continue;
+			}
+			if ( $is_first ) {
+				if ( preg_match( $open_re, $chunk, $om ) === 1 ) {
+					$tail = substr( $chunk, strlen( $om[1] ) );
+					if ( str_starts_with( $tail, "\n\n" ) && str_ends_with( $tail, "\n\n" ) ) {
+						$md_body = trim( $tail, "\n" );
+						if ( '' !== trim( $md_body ) ) {
+							$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
+							if ( array() !== $parsed_sub ) {
+								$new_content[] = str_replace( $marker, '<!--', $om[1] );
+								foreach ( $parsed_sub as $i => $sub ) {
+									if ( $i > 0 ) {
+										$new_content[] = "\n\n";
+									}
+									$new_content[] = null;
+									$new_inner[]   = $sub;
+								}
+								$new_content[] = "\n\n";
+								$changed       = true;
+								continue;
+							}
+						}
+					}
+				}
+				$new_content[] = str_replace( $marker, '<!--', $chunk );
+				continue;
+			}
+			if ( $is_last ) {
+				if ( preg_match( $close_re, $chunk, $cm, PREG_OFFSET_CAPTURE ) === 1 ) {
+					$head = substr( $chunk, 0, (int) $cm[1][1] );
+					if ( str_starts_with( $head, "\n\n" ) && str_ends_with( $head, "\n\n" ) ) {
+						$md_body = trim( $head, "\n" );
+						if ( '' !== trim( $md_body ) ) {
+							$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
+							if ( array() !== $parsed_sub ) {
+								$new_content[] = "\n\n";
+								foreach ( $parsed_sub as $i => $sub ) {
+									if ( $i > 0 ) {
+										$new_content[] = "\n\n";
+									}
+									$new_content[] = null;
+									$new_inner[]   = $sub;
+								}
+								$new_content[] = str_replace( $marker, '<!--', $cm[1][0] );
+								$changed       = true;
+								continue;
+							}
+						}
+					}
+				}
+				$new_content[] = str_replace( $marker, '<!--', $chunk );
+				continue;
+			}
+			// Middle chunk between two nested native blocks: require blank lines on both sides.
+			if ( str_starts_with( $chunk, "\n\n" ) && str_ends_with( $chunk, "\n\n" ) ) {
+				$md_body = trim( $chunk, "\n" );
+				if ( '' !== trim( $md_body ) ) {
+					$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
+					if ( array() !== $parsed_sub ) {
+						$new_content[] = "\n\n";
+						foreach ( $parsed_sub as $i => $sub ) {
+							if ( $i > 0 ) {
+								$new_content[] = "\n\n";
+							}
+							$new_content[] = null;
+							$new_inner[]   = $sub;
+						}
+						$new_content[] = "\n\n";
+						$changed       = true;
+						continue;
+					}
+				}
+			}
+			$new_content[] = str_replace( $marker, '<!--', $chunk );
+		}
+
+		if ( ! $changed ) {
+			return self::restore_marker_in_block( $block, $existing_inner, $marker );
+		}
+		$block['innerBlocks']  = $new_inner;
+		$block['innerContent'] = $new_content;
+		$block['innerHTML']    = implode( '', array_filter( $new_content, 'is_string' ) );
+
+		return $block;
+	}
+
+	/** Restores `$marker` back to `<!--` recursively inside an opaque block subtree without hydrating Markdown. */
+	private static function restore_marker_recursive( array $block, string $marker ): array {
+		$inner = array();
+		foreach ( $block['innerBlocks'] ?? array() as $child ) {
+			$inner[] = self::restore_marker_recursive( $child, $marker );
+		}
+
+		return self::restore_marker_in_block( $block, $inner, $marker );
+	}
+
+	/** Restores `$marker` back to `<!--` inside a block's HTML strings without altering structure. */
+	private static function restore_marker_in_block( array $block, array $inner_blocks, string $marker ): array {
+		$block['innerBlocks'] = $inner_blocks;
+		if ( is_string( $block['innerHTML'] ?? null ) ) {
+			$block['innerHTML'] = str_replace( $marker, '<!--', $block['innerHTML'] );
+		}
+		if ( is_array( $block['innerContent'] ?? null ) ) {
+			$block['innerContent'] = array_map(
+				static fn ( mixed $chunk ): mixed => is_string( $chunk ) ? str_replace( $marker, '<!--', $chunk ) : $chunk,
+				$block['innerContent']
+			);
+		}
+
+		return $block;
+	}
+
+	/**
+	 * Converts an inner Markdown string to parsed Gutenberg blocks, omitting whitespace-only freeform
+	 * separators.
+	 *
+	 * @return list<array>
+	 */
+	private static function parse_inner_markdown( string $markdown ): array {
+		$serialized = self::toBlocks( $markdown );
+		if ( '' === trim( $serialized ) ) {
+			return array();
+		}
+
+		return array_values(
+			array_filter(
+				Blocks::parse( $serialized ),
+				static fn ( array $b ): bool => null !== ( $b['blockName'] ?? null ) || trim( (string) ( $b['innerHTML'] ?? '' ) ) !== ''
+			)
+		);
+	}
+
+	/**
+	 * Returns `[openRegex, closeRegex]` capturing the opening and closing wrapper HTML of a core
+	 * container block so inner Markdown sits strictly between them.
+	 *
+	 * @return array{0: string, 1: string}
+	 */
+	private static function container_wrapper_patterns( string $name ): array {
+		$attrs = '(?:[^>"\']|"[^"]*"|\'[^\']*\')*';
+
+		return match ( $name ) {
+			'core/details' => array(
+				'/\A(\s*<details\b' . $attrs . '>\s*<summary\b' . $attrs . '>[\s\S]*?<\/summary>)/i',
+				'/(<\/details>\s*)\z/i',
+			),
+			'core/cover' => array(
+				'/\A([\s\S]*?<div\b' . $attrs . 'class="[^"]*\bwp-block-cover__inner-container\b[^"]*"' . $attrs . '>)/i',
+				'/(<\/div>\s*<\/div>\s*)\z/i',
+			),
+			'core/media-text' => array(
+				'/\A([\s\S]*?<div\b' . $attrs . 'class="[^"]*\bwp-block-media-text__content\b[^"]*"' . $attrs . '>)/i',
+				'/(<\/div>\s*<\/div>\s*)\z/i',
+			),
+			'core/gallery' => array(
+				'/\A(\s*<figure\b' . $attrs . '>)/i',
+				'/((?:<figcaption\b' . $attrs . '>[\s\S]*?<\/figcaption>\s*)?<\/figure>\s*)\z/i',
+			),
+			default => array(
+				'/\A(\s*<[a-zA-Z][a-zA-Z0-9-]*(?:\s' . $attrs . ')?>)/s',
+				'/(<\/[a-zA-Z][a-zA-Z0-9-]*>\s*)\z/s',
+			),
+		};
 	}
 
 	/**

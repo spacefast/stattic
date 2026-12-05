@@ -28,6 +28,23 @@ pub struct Module {
     pub jsx: bool,
     /// The source starts with the `"use client"` directive.
     pub use_client: bool,
+    /// The source starts with the `"use interactive"` directive (explicit zero-React Interactivity API island).
+    pub use_interactive: bool,
+    /// A `"use client"` component routed to the bundled React 19 island runtime (imports full React APIs,
+    /// third-party npm packages, `@spacepress/ui` React adapter, or `export const islandRuntime = "react"`).
+    pub react_island: bool,
+}
+
+impl Module {
+    /// Whether this module compiles via Generator B (zero-React WordPress Interactivity API).
+    pub fn is_interactivity_client(&self) -> bool {
+        self.use_interactive || (self.use_client && !self.react_island)
+    }
+
+    /// Whether this module runs in the browser (`"use interactive"` or `"use client"`).
+    pub fn is_browser_component(&self) -> bool {
+        self.use_interactive || self.use_client
+    }
 }
 
 /// Raw JavaScript and installed package TypeScript (not declarations) share

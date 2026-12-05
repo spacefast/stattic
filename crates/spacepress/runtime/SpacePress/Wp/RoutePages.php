@@ -270,19 +270,23 @@ final class RoutePages {
 				'comment_status' => 'closed',
 				'ping_status'    => 'closed',
 			);
-			$result = $post instanceof \WP_Post
-				? wp_update_post( wp_slash( array( 'ID' => $post->ID ) + $fields ), true )
-				: wp_insert_post(
-					wp_slash(
-						$fields + array(
-							'meta_input' => array(
-								self::META  => $id,
-								self::OWNER => '1',
-							),
-						)
+			$result = EditorSave::asSystem(
+				static fn () => $post instanceof \WP_Post
+					? wp_update_post( wp_slash( array( 'ID' => $post->ID ) + $fields ), true )
+					: wp_insert_post(
+						wp_slash(
+							$fields + array(
+								'meta_input' => array(
+									self::META  => $id,
+									self::OWNER => '1',
+								),
+							)
+						),
+						true
 					),
-					true
-				);
+				'page',
+				$post instanceof \WP_Post ? $post->ID : null,
+			);
 			if ( $result instanceof \WP_Error ) {
 				throw new \RuntimeException( "cannot store the Page for {$route['pattern']}: " . $result->get_error_message() );
 			}
@@ -293,7 +297,7 @@ final class RoutePages {
 		// A route that is gone: its Page goes to the trash, never deleted.
 		foreach ( $mapped as $id => $post ) {
 			if ( ! isset( $this->routes[ $id ] ) && get_post( $post ) instanceof \WP_Post && get_post_status( $post ) !== 'trash' ) {
-				wp_trash_post( $post );
+				EditorSave::asSystem( static fn () => wp_trash_post( $post ), 'page', (int) $post );
 			}
 		}
 		update_option(

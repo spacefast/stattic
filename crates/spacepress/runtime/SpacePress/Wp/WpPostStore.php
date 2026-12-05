@@ -41,11 +41,32 @@ final class WpPostStore implements Store {
 	private array $visibility         = array();
 	private int $visibilityGeneration = -1; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
+	/** Maximum distinct post passwords hashed against a `wp-postpass_*` cookie per request. */
+	public const MAX_PASSWORD_HASH_CHECKS = 16;
+	/** Count of phpass CheckPassword() calls executed (for tests and telemetry). */
+	public static int $passwordHashChecks = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+
 	/** @var ?array{collection: string, viewer: \SpacePress\Viewer, password: string} */
 	private ?array $readPassword = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** Optional single post ID narrowing cookie verification on item reads. */
+	private ?int $passwordPostId   = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	private ?\PasswordHash $hasher = null;
+	/** @var array<string, string> cookie phpass hash => matched uppercase hex password */
+	private array $cookieMatch = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** @var array<string, array<string, bool>> cookie phpass hash => [uppercase hex password => matched] */
+	private array $cookieChecked = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	/** What follows the item's id in the name of its staged revision ({@see stagedName()}). */
 	public const STAGED_SUFFIX = '-autosave-staged-v1';
+
+	/**
+	 * Above this many custom meta fields, non-shadow (pending-backfill or revision) reads avoid
+	 * per-field `wp_postmeta` projection joins (staying safely under MySQL's 61-table join ceiling)
+	 * and hydrate projected meta fields via one batched `update_meta_cache()` pass.
+	 */
+	private const WIDE_META_THRESHOLD = 40;
+
+	private readonly PostMetaShadow $shadow;
 
 	public function __construct(
 		private readonly Connection $db,
@@ -55,6 +76,11 @@ final class WpPostStore implements Store {
 		// Core moves the posts stamp before a transaction commits. Move it again on commit
 		// so a reader still seeing the old data cannot leave its hint under the current stamp.
 		$this->db->watchPostWrites();
+		$this->shadow = new PostMetaShadow( $this->db, $this->schema );
+	}
+
+	public function shadow(): PostMetaShadow {
+		return $this->shadow;
 	}
 
 	public function afterCommit( callable $fn ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
@@ -76,8 +102,9 @@ final class WpPostStore implements Store {
 	// ================================================================ reads
 
 	public function source( string $collection ): Source {
-		$key    = $this->db->prefix() . ':' . $collection . ( $this->trashVisible ? ':trash' : '' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		$source = $this->sources[ $key ] ??= $this->build_source( $collection, $this->trashVisible ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$use_shadow = $this->shadow->is_ready( $collection );
+		$key        = $this->db->prefix() . ':' . $collection . ( $this->trashVisible ? ':trash' : '' ) . ( $use_shadow ? ':shadow' : ':meta' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$source     = $this->sources[ $key ] ??= $this->build_source( $collection, $this->trashVisible, $use_shadow ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		if ( ! $this->trashVisible ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return $source;
 		}
@@ -124,6 +151,17 @@ final class WpPostStore implements Store {
 		}
 	}
 
+	/** Narrow `wp-postpass_*` cookie verification to a single post ID when reading one item. */
+	public function withPasswordPostId( ?int $postId, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP variable name. Preserve the existing PHP parameter name.
+		$previous             = $this->passwordPostId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->passwordPostId = null !== $postId && $postId > 0 ? $postId : null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
+		try {
+			return $fn();
+		} finally {
+			$this->passwordPostId = $previous; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
+	}
+
 	public function readGuards( string $collection, \SpacePress\Viewer $viewer, bool $forSelect = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( $this->sqlVisibility ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$spec   = $this->schema->collection( $collection );
@@ -136,7 +174,7 @@ final class WpPostStore implements Store {
 			$this->visibility           = array();
 			$this->visibilityGeneration = CoreAccess::generation(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
-		$key = serialize( array( $collection, $viewer->user, $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null, $this->readPassword, $forSelect, $this->trashVisible ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
+		$key = serialize( array( $collection, $viewer->user, $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null, $this->readPassword, $forSelect, $this->trashVisible, $this->passwordPostId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
 		if ( array_key_exists( $key, $this->visibility ) ) {
 			return $this->visibility[ $key ];
 		}
@@ -195,6 +233,18 @@ final class WpPostStore implements Store {
 			wp_cache_set( $key, $stamp, 'posts', 5 * MINUTE_IN_SECONDS );
 		}
 		_prime_post_caches( array_map( 'intval', array_column( $posts, 'ID' ) ), false, false );
+		if ( null !== $this->passwordPostId && array() !== $posts ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			// Prioritize the targeted item's password before unrelated posts can spend the hash budget.
+			foreach ( $posts as $idx => $candidate ) {
+				if ( (int) $candidate['ID'] === $this->passwordPostId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					if ( 0 !== $idx ) {
+						unset( $posts[ $idx ] );
+						array_unshift( $posts, $candidate );
+					}
+					break;
+				}
+			}
+		}
 		foreach ( $posts as $row ) {
 			$id   = (int) $row['ID'];
 			$post = get_post( $id );
@@ -238,22 +288,111 @@ final class WpPostStore implements Store {
 		if ( null !== $proof && $proof['collection'] === $collection && $proof['viewer']->user === $viewer->user ) {
 			$accepted[] = strtoupper( bin2hex( $proof['password'] ) );
 		}
-		$cookie = $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null;
-		if ( false !== $scope && is_string( $cookie ) && str_starts_with( $hash = wp_unslash( $cookie ), '$P$B' ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
-			require_once ABSPATH . WPINC . '/class-phpass.php';
-			$hasher    = new \PasswordHash( 8, true );
-			$passwords = $this->db->run(
-				'SELECT DISTINCT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE post_type = ? AND HEX(post_password) NOT IN (?, ?)'
-				. ( null === $scope ? '' : ' AND ID IN (' . $scope['sql'] . ')' . $this->dialect->writeLock() ),
-				array( $spec['wp']['postType'], '', '30', ...( $scope['params'] ?? array() ) ),
-			);
-			foreach ( $passwords as $row ) {
-				if ( $hasher->CheckPassword( hex2bin( $row['password'] ), $hash ) ) {
-					$accepted[] = $row['password'];
+		$hash = false === $scope ? null : self::postpass_cookie();
+		if ( null !== $hash ) {
+			if ( isset( $this->cookieMatch[ $hash ] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				$accepted[] = $this->cookieMatch[ $hash ]; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			} elseif ( count( $this->cookieChecked[ $hash ] ?? array() ) < self::MAX_PASSWORD_HASH_CHECKS ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				if ( null === $scope && null !== $this->passwordPostId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					$passwords = $this->db->run(
+						'SELECT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE ID = ? AND post_type = ? AND HEX(post_password) NOT IN (?, ?) LIMIT 1',
+						array( $this->passwordPostId, $spec['wp']['postType'], '', '30' ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					);
+				} else {
+					$limit     = self::MAX_PASSWORD_HASH_CHECKS;
+					$passwords = $this->db->run(
+						'SELECT DISTINCT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE post_type = ? AND HEX(post_password) NOT IN (?, ?)'
+						. ( null === $scope ? ' LIMIT ' . $limit : ' AND ID IN (' . $scope['sql'] . ') LIMIT ' . $limit . $this->dialect->writeLock() ),
+						array( $spec['wp']['postType'], '', '30', ...( $scope['params'] ?? array() ) ),
+					);
+				}
+				foreach ( $passwords as $row ) {
+					$hex = strtoupper( (string) $row['password'] );
+					if ( $this->check_cookie_hex( $hex, $hash ) ) {
+						$accepted[] = $hex;
+						break; // One cookie hash matches at most one distinct plaintext password.
+					}
 				}
 			}
 		}
 		return self::password_predicate( array_values( array_unique( $accepted ) ) );
+	}
+
+	/**
+	 * Verify a `wp-postpass_*` cookie against one known post ID first so an item route or single-post
+	 * capability check never exhausts the collection-wide hash budget on unrelated posts first.
+	 */
+	public function primeCookieForPost( string $collection, int $post_id ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( $post_id <= 0 ) {
+			return;
+		}
+		$hash = self::postpass_cookie();
+		if ( null === $hash || isset( $this->cookieMatch[ $hash ] ) || count( $this->cookieChecked[ $hash ] ?? array() ) >= self::MAX_PASSWORD_HASH_CHECKS ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return;
+		}
+		$spec = $this->schema->collection( $collection );
+		$rows = $this->db->run(
+			'SELECT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE ID = ? AND post_type = ? AND HEX(post_password) NOT IN (?, ?) LIMIT 1',
+			array( $post_id, $spec['wp']['postType'], '', '30' ),
+		);
+		if ( isset( $rows[0]['password'] ) ) {
+			$this->check_cookie_hex( strtoupper( (string) $rows[0]['password'] ), $hash );
+		}
+	}
+
+	/** True when a structurally valid WordPress `wp-postpass_*` cookie is present on this request. */
+	public static function hasPostPassCookie(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		return null !== self::postpass_cookie();
+	}
+
+	/**
+	 * Validate the WordPress `wp-postpass_*` cookie shape and phpass cost before touching the DB or
+	 * phpass. WordPress's `PasswordHash(8, true)` emits cost digit `B` (2^13 iterations); allowing
+	 * `[5-9A-D]` (cost 7..15, at most 2^15 MD5 iterations) covers WordPress hashes while rejecting
+	 * crafted high-cost cookies such as `$P$S...` (2^30 iterations).
+	 */
+	private static function postpass_cookie(): ?string {
+		$cookie = $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null;
+		if ( ! is_string( $cookie ) ) {
+			return null;
+		}
+		$hash = wp_unslash( $cookie );
+
+		return 34 === strlen( $hash ) && preg_match( '/^\$[PH]\$[5-9A-D][0-9A-Za-z.\/]{30}$/', $hash ) === 1 ? $hash : null;
+	}
+
+	private function hasher(): \PasswordHash {
+		if ( null === $this->hasher ) {
+			require_once ABSPATH . WPINC . '/class-phpass.php';
+			$this->hasher = new \PasswordHash( 8, true );
+		}
+
+		return $this->hasher;
+	}
+
+	/** Bounded, memoized phpass verification for one uppercase hex password against $hash. */
+	private function check_cookie_hex( string $hex, string $hash ): bool {
+		if ( isset( $this->cookieMatch[ $hash ] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return $this->cookieMatch[ $hash ] === $hex; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
+		if ( isset( $this->cookieChecked[ $hash ] ) && array_key_exists( $hex, $this->cookieChecked[ $hash ] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return $this->cookieChecked[ $hash ][ $hex ]; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
+		if ( count( $this->cookieChecked[ $hash ] ?? array() ) >= self::MAX_PASSWORD_HASH_CHECKS ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			return false;
+		}
+		$raw = hex2bin( $hex );
+		if ( false === $raw ) {
+			return false;
+		}
+		++self::$passwordHashChecks; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$matched                              = (bool) $this->hasher()->CheckPassword( $raw, $hash );
+		$this->cookieChecked[ $hash ][ $hex ] = $matched; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		if ( $matched ) {
+			$this->cookieMatch[ $hash ] = $hex; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
+
+		return $matched;
 	}
 
 	/** @param list<string> $accepted */
@@ -285,26 +424,55 @@ final class WpPostStore implements Store {
 			return true;
 		}
 		// Match WordPress's post-password cookie, without its REST filter borrowing the ambient user's edit authority.
-		$cookie = $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null;
-		if ( ! is_string( $cookie ) || ! str_starts_with( $hash = wp_unslash( $cookie ), '$P$B' ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
+		$hash = self::postpass_cookie();
+		if ( null === $hash ) {
 			return false;
 		}
-		require_once ABSPATH . WPINC . '/class-phpass.php';
 
-		return ( new \PasswordHash( 8, true ) )->CheckPassword( $password, $hash );
+		return $this->check_cookie_hex( strtoupper( bin2hex( $password ) ), $hash );
 	}
 
-	private function build_source( string $collection, bool $includeDeleted = false ): Source { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$spec     = $this->schema->collection( $collection );
-		$postmeta = $this->db->wpdb()->postmeta;
-		$prefix   = $spec['wp']['metaPrefix'];
-		$m        = static fn ( string $col ) => "LEFT JOIN `$postmeta` {j} ON {j}.post_id = {a}.ID AND {j}.meta_key = '" . addslashes( $prefix . $col ) . "'";
-		$v        = "NULLIF({j}.meta_value, '')";
-		$refs     = array();
+	private function build_source( string $collection, bool $includeDeleted = false, bool $use_shadow = false ): Source { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$spec         = $this->schema->collection( $collection );
+		$postmeta     = $this->db->wpdb()->postmeta;
+		$prefix       = $spec['wp']['metaPrefix'];
+		$m            = static fn ( string $col ) => "LEFT JOIN `$postmeta` {j} ON {j}.post_id = {a}.ID AND {j}.meta_key = '" . addslashes( $prefix . $col ) . "'";
+		$v            = "NULLIF({j}.meta_value, '')";
+		$shadow_table = $use_shadow ? $this->shadow->table( $collection ) : null;
+		$shadow_cols  = null !== $shadow_table ? Schema::shadow_columns( $spec ) : array();
+		$shadow_join  = null !== $shadow_table
+			? 'LEFT JOIN ' . $this->dialect->quote( $shadow_table ) . ' {j} ON {j}.post_id = {a}.ID'
+			: '';
+		$hydrate_wide = null === $shadow_table && $this->is_wide_meta_collection( $spec );
+		$refs         = array();
 		foreach ( $spec['columns'] as $col => $def ) {
-			$col          = (string) $col;
-			$type         = $def['type'];
-			$system       = $def['system'] ?? false;
+			$col    = (string) $col;
+			$type   = $def['type'];
+			$system = $def['system'] ?? false;
+			if ( isset( $shadow_cols[ $col ] ) ) {
+				$physical     = PostMetaShadow::physical_column( $spec, $col );
+				$refs[ $col ] = new ColumnRef(
+					'{j}.' . $this->dialect->quote( $physical ),
+					$shadow_join,
+					'',
+					ColumnRef::kindFor( $type ),
+					'meta',
+				);
+				continue;
+			}
+			if ( $hydrate_wide && $this->isMeta( $spec, $col ) ) {
+				$refs[ $col ] = match ( true ) {
+					'integer' === $type, 'media' === $type, 'file' === $type => new ColumnRef( 'NULL', $m( $col ), "CAST($v AS SIGNED)", 'scalar' ),
+					'real' === $type => new ColumnRef( 'NULL', $m( $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
+					'timestamp' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
+					'date' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
+					'json' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'json' ),
+					'select' === $type, 'mediaList' === $type => new ColumnRef( 'NULL', $m( $col ), '{j}.meta_value', 'serialized-list' ),
+					in_array( $type, array( 'group', 'repeater', 'blocks' ), true ) => new ColumnRef( 'NULL', $m( $col ), "NULLIF(NULLIF({j}.meta_value, ''), '0')", 'json' ),
+					default => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
+				};
+				continue;
+			}
 			$refs[ $col ] = match ( true ) {
 				$system && in_array( $col, array( 'locale', 'translations' ), true ) => Polylang::ref( $col, $this->db->prefix(), $this->schema->locales()['all'] ?? array() ),
 				$col === $spec['primaryKey'] => new ColumnRef( '{a}.ID', '', '', 'scalar' ),
@@ -396,22 +564,44 @@ final class WpPostStore implements Store {
 	 * @param list<array<string, mixed>> $rows
 	 * @return list<array<string, mixed>>
 	 */
-	private function finish( string $collection, array $rows ): array {
+	private function finish( string $collection, array $rows, bool $from_shadow = true, bool $meta_hydrated = false ): array {
 		if ( array() === $rows ) {
 			return array();
 		}
-		$spec  = $this->schema->collection( $collection );
-		$pk    = $spec['primaryKey'];
-		$lists = $nested = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
-		foreach ( $spec['columns'] as $col => $def ) {
-			// A read that selected some columns (`columns`) finishes only those.
-			if ( $this->isMeta( $spec, (string) $col ) && array_key_exists( $col, $rows[0] ) ) {
-				if ( 'select' === $def['type'] || 'mediaList' === $def['type'] ) {
-					$lists[] = (string) $col;
-				} elseif ( in_array( $def['type'], array( 'group', 'repeater', 'blocks' ), true ) ) {
-					$nested[] = (string) $col;
+		$spec         = $this->schema->collection( $collection );
+		$pk           = $spec['primaryKey'];
+		$shadow_cols  = $from_shadow && $this->shadow->is_ready( $collection ) ? Schema::shadow_columns( $spec ) : array();
+		$hydrate_wide = ! $meta_hydrated && array() === $shadow_cols && $this->is_wide_meta_collection( $spec ) && isset( $rows[0][ $pk ] );
+		$lists        = array();
+		$nested       = array();
+		$wide_cols    = array();
+		if ( ! $meta_hydrated ) {
+			foreach ( $spec['columns'] as $col => $def ) {
+				$col = (string) $col;
+				// A read that selected some columns (`columns`) finishes only those.
+				if ( isset( $shadow_cols[ $col ] ) ) {
+					continue;
+				}
+				if ( $this->isMeta( $spec, $col ) && array_key_exists( $col, $rows[0] ) ) {
+					if ( $hydrate_wide ) {
+						$wide_cols[ $col ] = $def;
+					} elseif ( 'select' === $def['type'] || 'mediaList' === $def['type'] ) {
+						$lists[] = $col;
+					} elseif ( in_array( $def['type'], array( 'group', 'repeater', 'blocks' ), true ) ) {
+						$nested[] = $col;
+					}
 				}
 			}
+		}
+		if ( array() !== $wide_cols ) {
+			update_meta_cache( 'post', array_column( $rows, $pk ) );
+			foreach ( $rows as &$row ) {
+				$id = (int) $row[ $pk ];
+				foreach ( $wide_cols as $col => $def ) {
+					$row[ $col ] = $this->shadow->read_column_from_meta( $spec, $id, $col, $def );
+				}
+			}
+			unset( $row );
 		}
 		foreach ( $rows as &$row ) {
 			foreach ( $lists as $col ) {
@@ -513,22 +703,61 @@ final class WpPostStore implements Store {
 	 * @return list<array<string, mixed>>
 	 */
 	private function rows_where( string $collection, string $where, array $params ): array {
-		$src    = $this->source( $collection );
-		$select = $joins = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
-		$i      = 0;
+		$is_revision = str_contains( $where, "'revision'" );
+		$src         = $is_revision ? $this->build_source( $collection, false, false ) : $this->source( $collection );
+		$spec        = $this->schema->collection( $collection );
+		$hydrate_all = $is_revision && $this->is_wide_meta_collection( $spec );
+		$select      = array();
+		$joins       = array();
+		$shared      = array();
+		$i           = 0;
 		foreach ( $src->columns as $name => $ref ) {
+			$name = (string) $name;
+			if ( $hydrate_all && $this->isMeta( $spec, $name ) ) {
+				$select[] = 'NULL AS ' . $this->dialect->quote( $name );
+				continue;
+			}
+			if ( '' !== $ref->join_key && str_contains( $ref->expr, '{j}' ) ) {
+				$alias    = $shared[ $ref->join_key ] ??= 'r_m_' . $ref->join_key;
+				$sub      = array(
+					'{a}' => 'r',
+					'{j}' => $alias,
+				);
+				$select[] = strtr( $ref->expr, $sub ) . ' AS ' . $this->dialect->quote( $name );
+				if ( '' !== $ref->join && ! isset( $joins[ 'k:' . $ref->join_key ] ) ) {
+					$joins[ 'k:' . $ref->join_key ] = strtr( $ref->join, $sub );
+				}
+				continue;
+			}
 			$sub      = array(
 				'{a}' => 'r',
 				'{j}' => 'r_m' . $i++,
 			);
-			$select[] = strtr( $ref->expr, $sub ) . ' AS ' . $this->dialect->quote( (string) $name );
+			$select[] = strtr( $ref->expr, $sub ) . ' AS ' . $this->dialect->quote( $name );
 			if ( str_contains( $ref->expr, '{j}' ) ) {
 				$joins[] = strtr( $ref->join, $sub );
 			}
 		}
-		$sql = 'SELECT ' . implode( ', ', $select ) . ' FROM ' . $src->table . ' r ' . implode( ' ', $joins ) . " WHERE $where ORDER BY r.ID DESC";
+		$sql  = 'SELECT ' . implode( ', ', $select ) . ' FROM ' . $src->table . ' r ' . implode( ' ', $joins ) . " WHERE $where ORDER BY r.ID DESC";
+		$rows = $this->db->run( $sql, $params );
+		if ( $hydrate_all && array() !== $rows ) {
+			$pk = $spec['primaryKey'];
+			update_meta_cache( 'post', array_column( $rows, $pk ) );
+			foreach ( $rows as &$row ) {
+				$rid = (int) $row[ $pk ];
+				foreach ( $spec['columns'] as $col => $def ) {
+					$col = (string) $col;
+					if ( $this->isMeta( $spec, $col ) ) {
+						$row[ $col ] = $this->shadow->read_column_from_meta( $spec, $rid, $col, $def );
+					}
+				}
+			}
+			unset( $row );
 
-		return $this->finish( $collection, $this->db->run( $sql, $params ) );
+			return $this->finish( $collection, $rows, false, true );
+		}
+
+		return $this->finish( $collection, $rows, ! $is_revision );
 	}
 
 	// ================================================================ writes
@@ -548,6 +777,7 @@ final class WpPostStore implements Store {
 		$id = (int) $id;
 		$this->db->touchPost( $id );
 		$this->write_meta( $spec, $id, $values );
+		$this->shadow->insert_row( $collection, $id, $values, (string) $post['post_status'] );
 		if ( isset( $values['locale'] ) && ( $spec['localized'] ?? false ) ) {
 			$group = json_decode( (string) ( $values['translations'] ?? '{}' ), true ) ?: array(); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 			$this->db->core( fn () => Polylang::assign( $this->db, $id, (string) $values['locale'], $group ) );
@@ -581,12 +811,19 @@ final class WpPostStore implements Store {
 			}
 		}
 		$this->write_meta( $spec, $id, $values );
+		$this->shadow->upsert_columns( $collection, $id, $values, isset( $post['post_status'] ) ? (string) $post['post_status'] : null );
 		clean_post_cache( $id );
 	}
 
 	public function delete( string $collection, int|string $pk ): void {
-		$this->db->touchPost( (int) $pk );
-		$this->db->core( static fn () => wp_delete_post( (int) $pk, true ) );
+		$id = (int) $pk;
+		$this->db->touchPost( $id );
+		$deleted = $this->db->core( static fn () => wp_delete_post( $id, true ) );
+		clean_post_cache( $id );
+		if ( false === $deleted || get_post( $id ) instanceof \WP_Post ) {
+			throw new \RuntimeException( "Could not delete $collection post $id (WordPress refused deletion)" );
+		}
+		$this->shadow->delete_row( $collection, $id );
 	}
 
 	public function softDelete( string $collection, int|string $pk, string $at, ?int $userId, ?string $group ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -634,6 +871,7 @@ final class WpPostStore implements Store {
 				}
 			}
 		);
+		$this->shadow->set_live( $collection, $id, false );
 		clean_post_cache( $id );
 	}
 
@@ -692,6 +930,7 @@ final class WpPostStore implements Store {
 				delete_post_meta( $id, self::DELETED_GROUP_META );
 			}
 		);
+		$this->shadow->set_live( $collection, $id, true );
 		clean_post_cache( $id );
 	}
 
@@ -846,18 +1085,39 @@ final class WpPostStore implements Store {
 		return ! ( $spec['columns'][ $col ]['system'] ?? false ) && ( $spec['columns'][ $col ]['type'] ?? null ) !== 'refList';
 	}
 
+	private function is_wide_meta_collection( array $spec ): bool {
+		$count = 0;
+		foreach ( array_keys( $spec['columns'] ?? array() ) as $col ) {
+			if ( $this->isMeta( $spec, (string) $col ) ) {
+				++$count;
+				if ( $count > self::WIDE_META_THRESHOLD ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
 	/**
-	 * unique() on a post-backed column (§3.5.1): no SQL UNIQUE exists on meta, so check inside the
-	 * request transaction, locking what matched, and raise the same unique_violation.
+	 * unique() on a post-backed column (§3.5.1): core wp_posts columns (slug, title), system `_sp_uid`,
+	 * and un-backfilled legacy meta columns check inside the request transaction. Declared custom meta
+	 * columns backed by an active `{prefix}sp__meta_<kind>` shadow table are enforced natively by the
+	 * SQL `UNIQUE` index on `{prefix}sp__meta_<kind>`, avoiding unindexed `wp_postmeta` `FOR UPDATE` scans.
 	 */
 	private function check_unique( string $collection, array $values, int $self ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
-		$spec = $this->schema->collection( $collection );
-		$wpdb = $this->db->wpdb();
-		$live = "p.post_type = ? AND p.post_status NOT IN ('trash', 'auto-draft', 'inherit') AND p.ID <> ?";
+		$spec        = $this->schema->collection( $collection );
+		$wpdb        = $this->db->wpdb();
+		$live        = "p.post_type = ? AND p.post_status NOT IN ('trash', 'auto-draft', 'inherit') AND p.ID <> ?";
+		$shadow_cols = $this->shadow->is_ready( $collection ) ? Schema::shadow_columns( $spec ) : array();
 		foreach ( $values as $col => $v ) {
 			$col = (string) $col;
 			$def = $spec['columns'][ $col ] ?? array();
 			if ( null === $v || ! ( $def['unique'] ?? false ) || $col === $spec['primaryKey'] ) {
+				continue;
+			}
+			if ( isset( $shadow_cols[ $col ] ) ) {
+				// Enforced atomically by the real SQL UNIQUE index on `{prefix}sp__meta_<kind>`.
 				continue;
 			}
 			$hit = match ( true ) {
@@ -1145,17 +1405,22 @@ final class WpPostStore implements Store {
 	 */
 	public function stagedLock( int $pk ): ?int {
 		$read = function ( string $lock ) use ( $pk ): array {
-			$posts    = $this->db->wpdb()->posts;
-			$postmeta = $this->db->wpdb()->postmeta;
-			$item     = $this->db->run( "SELECT * FROM `$posts` WHERE ID = ?$lock", array( $pk ) );
-			// The item's SpacePress fields live in its meta: a write of only those leaves the post row as it was.
-			$prefix   = $this->db->wpdb()->esc_like( $this->schema->collection( (string) CoreAccess::collection( (string) get_post_type( $pk ) ) )['wp']['metaPrefix'] ?? 'sp_' );
-			$itemMeta = $this->db->run( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$posts      = $this->db->wpdb()->posts;
+			$postmeta   = $this->db->wpdb()->postmeta;
+			$item       = $this->db->run( "SELECT * FROM `$posts` WHERE ID = ?$lock", array( $pk ) );
+			$collection = CoreAccess::collection( (string) get_post_type( $pk ) );
+			// The item's SpacePress fields live in its meta (and shadow index table when ready): a write of only those leaves the post row as it was.
+			$prefix       = $this->db->wpdb()->esc_like( null !== $collection ? ( $this->schema->collection( $collection )['wp']['metaPrefix'] ?? 'sp_' ) : 'sp_' );
+			$itemMeta     = $this->db->run( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				"SELECT meta_id, meta_key, meta_value FROM `$postmeta` WHERE post_id = ? AND (meta_key LIKE ? OR meta_key LIKE ?) ORDER BY meta_id$lock",
 				array( $pk, $prefix . '%', '\\_' . $prefix . '%' ),
 			);
-			$staged   = $this->db->run( "SELECT * FROM `$posts` WHERE post_parent = ? AND post_type = 'revision' AND post_name = ? ORDER BY ID$lock", array( $pk, self::stagedName( $pk ) ) );
-			$meta     = array_map(
+			$shadow_table = null !== $collection && $this->shadow->is_ready( $collection ) ? $this->shadow->table( $collection ) : null;
+			$shadow_row   = null !== $shadow_table
+				? $this->db->run( "SELECT * FROM `$shadow_table` WHERE post_id = ?$lock", array( $pk ) )
+				: array();
+			$staged       = $this->db->run( "SELECT * FROM `$posts` WHERE post_parent = ? AND post_type = 'revision' AND post_name = ? ORDER BY ID$lock", array( $pk, self::stagedName( $pk ) ) );
+			$meta         = array_map(
 				fn ( array $row ): array => $this->db->run(
 					"SELECT meta_id, meta_key, meta_value FROM `$postmeta` WHERE post_id = ? ORDER BY meta_id$lock",
 					array( (int) $row['ID'] ),
@@ -1163,14 +1428,14 @@ final class WpPostStore implements Store {
 				$staged
 			);
 
-			return array( $item, $itemMeta, $staged, $meta ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			return array( $item, $itemMeta, $shadow_row, $staged, $meta ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		};
 		$seen = $read( '' );
 		$now  = $read( ' FOR UPDATE' );
 		if ( Js::jsonStringify( $seen ) !== Js::jsonStringify( $now ) ) {
 			throw new HttpError( 409, 'conflict', 'This item changed while the request ran; read it again and retry' );
 		}
-		$last = end( $now[2] );
+		$last = end( $now[3] );
 
 		return false === $last ? null : (int) $last['ID'];
 	}
@@ -1240,6 +1505,22 @@ final class WpPostStore implements Store {
 	}
 
 	public function mapError( \Throwable $e ): \Throwable {
+		if ( $e instanceof DbError && 1062 === $e->getCode() ) {
+			$key = preg_match( "/for key '(?:[^'.]*\\.)?([^']+)'/", $e->getMessage(), $m ) === 1 ? $m[1] : null;
+			if ( null !== $key ) {
+				if ( str_ends_with( $key, '__live' ) ) {
+					$key = substr( $key, 0, -strlen( '__live' ) );
+				}
+				if ( str_ends_with( $key, '_unique' ) ) {
+					$key = substr( $key, 0, -strlen( '_unique' ) );
+				} elseif ( 'PRIMARY' === $key || 'post_id' === $key ) {
+					$key = null;
+				}
+			}
+
+			return new HttpError( 409, 'unique_violation', 'A row with this ' . ( $key ?? 'value' ) . ' already exists', null === $key ? null : HttpError::seg( $key ) );
+		}
+
 		return $e;
 	}
 }

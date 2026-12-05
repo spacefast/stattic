@@ -18,8 +18,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 define( 'SP_ADMIN_VERSION', '{{spVersion}}' );
 define( 'SP_ADMIN_FILE', __FILE__ );
-// The upstream mount: `/wp-admin/new/<route>` is wp-admin's `admin.php?page=spacepress-admin`.
-define( 'SP_ADMIN_REWRITE_REGEX', 'wp-admin/new(/.*)?$' );
+// The admin mount: `/wp-admin/new/<route>` routes through WordPress to `admin.php?page=spacepress-admin`.
+define( 'SP_ADMIN_REWRITE_REGEX', '^wp-admin/new(?:/(.*))?$' );
 define( 'SP_ADMIN_REWRITE_OPTION', 'sp_admin_rewrite' );
 
 register_activation_hook( __FILE__, 'sp_admin_activate' );
@@ -44,8 +44,7 @@ function sp_admin_boot() {
 	require_once __DIR__ . '/lib/load-libs.php';
 
 	add_action( 'init', 'sp_admin_add_rewrite_rule' );
-	add_filter( 'mod_rewrite_rules', 'sp_admin_remove_qsa_flag' );
-	add_action( 'wp_loaded', 'sp_admin_persist_rewrite_rule' );
+	add_filter( 'query_vars', 'sp_admin_query_vars' );
 	add_filter( 'do_parse_request', 'sp_admin_front_request', -10 );
 	add_action( 'admin_menu', 'sp_admin_menu_page' );
 	add_action( 'admin_init', 'sp_admin_render_page' );
@@ -56,40 +55,24 @@ function sp_admin_boot() {
 }
 
 /**
- * The upstream rule. It points outside index.php, so WordPress writes it to `.htaccess` (Apache);
- * a server that never reads it sends the URL to index.php, where sp_admin_front_request() answers.
+ * Register `/wp-admin/new/*` as a standard WordPress rewrite rule routed through `index.php`.
+ *
+ * Unlike `non_wp_rules`, this never writes `.htaccess` or patches `mod_rewrite_rules`, so it
+ * works identically on nginx (Pressable/Spacefast), Apache, and read-only containers.
  */
 function sp_admin_add_rewrite_rule() {
-	add_rewrite_rule( SP_ADMIN_REWRITE_REGEX, 'wp-admin/admin.php?page=spacepress-admin', 'top' );
+	add_rewrite_rule( SP_ADMIN_REWRITE_REGEX, 'index.php?sp_admin_route=$matches[1]', 'top' );
 }
 
 /**
- * The route is in the path; the substitution's own query must not be merged with the request's.
+ * Expose the `sp_admin_route` query variable for the standard WordPress rewrite rule.
  *
- * @param string $rules The rewrite rules.
- * @return string
+ * @param string[] $vars Public query variables.
+ * @return string[]
  */
-function sp_admin_remove_qsa_flag( $rules ) {
-	return preg_replace( '/^(RewriteRule.*wp-admin\/new.*)\[QSA,L\]$/m', '$1[L]', $rules );
-}
-
-/**
- * Write the rule into the server's rewrite file, once per version, on the first web request after
- * activation or an update. WP-CLI never writes `.htaccess`, so it leaves this to that request.
- * WordPress writes the file when it runs under Apache with mod_rewrite and the file is writable;
- * elsewhere the pretty URL takes the redirect in sp_admin_front_request().
- */
-function sp_admin_persist_rewrite_rule() {
-	// A build mounted from the store writes the rule when the host initializes it, never on a request.
-	if ( ( defined( 'WP_CLI' ) && WP_CLI ) || \SpacePress\Wp\Runtime::managed() || get_option( SP_ADMIN_REWRITE_OPTION ) === SP_ADMIN_VERSION ) {
-		return;
-	}
-	require_once ABSPATH . 'wp-admin/includes/file.php';
-	require_once ABSPATH . 'wp-admin/includes/misc.php';
-	sp_admin_add_rewrite_rule();
-	flush_rewrite_rules( true );
-	update_option( SP_ADMIN_REWRITE_OPTION, SP_ADMIN_VERSION, true );
-	$GLOBALS['sp_admin_rule_written'] = true;
+function sp_admin_query_vars( $vars ) {
+	$vars[] = 'sp_admin_route';
+	return $vars;
 }
 
 /**
@@ -109,29 +92,28 @@ function sp_admin_record_rewrite() {
 }
 
 /**
- * Activation from wp-admin is a web request: write the rule now. From WP-CLI, the next web request does.
+ * Register and soft-flush WordPress rewrite rules on plugin activation (database only, never `.htaccess`).
  */
 function sp_admin_activate() {
 	if ( ! sp_admin_has_app() ) {
 		return;
 	}
-	// Activating from the Plugins screen includes this file after plugins_loaded, so
-	// sp_admin_boot() has not run in this request: the rule's filter must be added here too.
-	add_filter( 'mod_rewrite_rules', 'sp_admin_remove_qsa_flag' );
-	delete_option( SP_ADMIN_REWRITE_OPTION );
-	sp_admin_persist_rewrite_rule();
+	sp_admin_add_rewrite_rule();
+	flush_rewrite_rules( false );
+	sp_admin_record_rewrite();
 }
 
 /**
- * Deactivation runs with the rule registered in this request: remove it, then rewrite the file.
+ * Remove the rewrite rule and recorded rewrite state and soft-flush WordPress rewrite rules on deactivation.
  */
 function sp_admin_deactivate() {
 	global $wp_rewrite;
+	remove_action( 'init', 'sp_admin_add_rewrite_rule' );
 	if ( $wp_rewrite instanceof WP_Rewrite ) {
-		unset( $wp_rewrite->non_wp_rules[ SP_ADMIN_REWRITE_REGEX ] );
+		unset( $wp_rewrite->extra_rules_top[ SP_ADMIN_REWRITE_REGEX ] );
 	}
-	flush_rewrite_rules( true );
 	delete_option( SP_ADMIN_REWRITE_OPTION );
+	flush_rewrite_rules( false );
 }
 
 /**
@@ -179,7 +161,8 @@ function sp_admin_route_below( $path, $mount ) {
 }
 
 /**
- * Requests for `/wp-admin/new/<route>` that reached index.php use wp-admin's query form.
+ * Requests for `/wp-admin/new/<route>` reach WordPress via `index.php` on every web server
+ * (nginx/Pressable/Spacefast, Apache, built-in PHP) and redirect to login or wp-admin's query form.
  *
  * @param bool $parse Whether WordPress should parse the request.
  * @return bool
@@ -193,14 +176,14 @@ function sp_admin_front_request( $parse ) {
 		return $parse;
 	}
 	nocache_headers();
-	// This request wrote the rule: the server serves the pretty URL from now on.
-	if ( ! empty( $GLOBALS['sp_admin_rule_written'] ) && got_mod_rewrite() ) {
-		wp_safe_redirect( sp_admin_url( $route ) . ( '' !== $query ? '?' . $query : '' ), 302 );
+	$target = $route . ( '' !== $query ? '?' . $query : '' );
+	if ( ! is_user_logged_in() ) {
+		wp_safe_redirect( wp_login_url( sp_admin_url( $target ) ), 302 );
 		exit;
 	}
 	// The route's own query travels inside `p`, as the router reads it: beside it, its `page` would
 	// replace wp-admin's `page=spacepress-admin`.
-	wp_safe_redirect( sp_admin_query_url( $route . ( '' !== $query ? '?' . $query : '' ) ), 302 );
+	wp_safe_redirect( sp_admin_query_url( $target ), 302 );
 	exit;
 }
 

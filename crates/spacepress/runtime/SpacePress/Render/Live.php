@@ -32,6 +32,9 @@ final class Live {
 	 */
 	public static function region( string $id, \Closure $render ): Html {
 		if ( null !== self::$capture ) {
+			if ( self::$capture['found'] ) {
+				return Html::raw( '' );
+			}
 			$html = Html::child( $render() );
 			if ( self::$capture['id'] === $id ) {
 				self::$capture['html']  = $html;
@@ -114,10 +117,17 @@ final class Live {
 		return array() !== self::$rendered;
 	}
 
+	/** Whether an active {@see capture()} has already located and rendered its target region. */
+	public static function captured_found(): bool {
+		return null !== self::$capture && true === ( self::$capture['found'] ?? false );
+	}
+
 	/**
 	 * On a page with a `<Live>` region: the browser module, which imports the app's typed client
-	 * (`@spacepress/client`) and loads the Interactivity router when an answer changed. The client
-	 * reads the REST root and a signed-in visitor's nonce the page prints for it; a signed-out page
+	 * (`@spacepress/client`) and patches only the targeted `[data-sp-live]` element in place when
+	 * an answer changes, dynamically loading `@wordpress/interactivity-router` only when an update
+	 * inserts a new interactive island or changes an island's `data-wp-context`. The client reads
+	 * the REST root and a signed-in visitor's nonce the page prints for it; a signed-out page
 	 * carries none and stays cacheable ({@see \SpacePress\Islands::clientData()}).
 	 */
 	public static function enqueue(): void {
@@ -133,19 +143,16 @@ final class Live {
 					'import' => 'static',
 				),
 				array(
-					'id'     => '@wordpress/interactivity',
-					'import' => 'static',
-				),
-				array(
 					'id'     => '@wordpress/interactivity-router',
 					'import' => 'dynamic',
 				),
 			),
-			null
+			\SpacePress\Islands::runtimeVersion()
 		);
 		wp_enqueue_script_module( 'spacepress-live-region' );
 		\SpacePress\Islands::useClient();
-		// The region the router swaps: the page's main region, processed as Navigation does.
+		// Ensure the page's router region is present if a live update inserts or re-contextualizes
+		// an interactive island and needs `@wordpress/interactivity-router` to hydrate it.
 		Navigation::used();
 	}
 

@@ -91,7 +91,7 @@ final class Staged {
 	public static function get( string $collection, int|string $pk, ?Viewer $viewer ): array {
 		[$db, $posts, $spec] = self::kind( $collection );
 
-		return $db->transaction(
+		return $db->snapshot(
 			static function () use ( $db, $posts, $spec, $collection, $pk, $viewer ): array {
 				[$live, $state] = self::open( $db, $posts, $spec, $collection, $pk, $viewer );
 
@@ -149,7 +149,7 @@ final class Staged {
 	public static function compare( string $collection, int|string $pk, ?Viewer $viewer ): array {
 		[$db, $posts, $spec] = self::kind( $collection );
 
-		return $db->transaction(
+		return $db->snapshot(
 			static function () use ( $db, $posts, $spec, $collection, $pk, $viewer ): array {
 				[$live, $state] = self::open( $db, $posts, $spec, $collection, $pk, $viewer );
 				$state        ??= throw self::nothing( $collection, $pk );
@@ -287,7 +287,7 @@ final class Staged {
 			throw HttpError::invalidInput( 'ttl is a number of seconds from 60 to ' . self::PREVIEW_MAX_TTL, '/ttl' );
 		}
 
-		return $db->transaction(
+		return $db->reading(
 			static function () use ( $db, $posts, $spec, $collection, $pk, $ttl, $viewer ): array {
 				[, $state] = self::open( $db, $posts, $spec, $collection, $pk, $viewer );
 				$id        = (int) $pk;
@@ -320,7 +320,7 @@ final class Staged {
 		}
 		[$db, $posts, $spec] = self::kind( $collection );
 
-		return $db->transaction(
+		return $db->snapshot(
 			static function () use ( $db, $posts, $spec, $collection, $claim ): ?array {
 				$live  = $db->editorRow( $collection, $claim['id'] );
 				$state = null === $live ? null : self::state( $posts, $spec, $collection, $claim['id'], $claim['revision'] );
@@ -715,7 +715,7 @@ final class Staged {
 				return true; // a rule that needs the write's data to answer: offered, and each run decides
 			}
 			// Offered when the rule allows outright, or its filter covers at least one row now.
-			return true === $r || ( is_array( $r ) && CoreAccess::keys( $collection, 'update', $viewer ) !== array() );
+			return true === $r || ( is_array( $r ) && CoreAccess::hasAny( $collection, 'update', $viewer ) );
 		}
 
 		return true;

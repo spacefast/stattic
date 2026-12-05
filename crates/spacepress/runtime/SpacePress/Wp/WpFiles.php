@@ -237,34 +237,47 @@ final class WpFiles implements FileStorage {
 			array( $this->app, $row['bucket'], $row['filename'], $row['mime'], $row['size'], $row['path'], $row['ownerId'], $row['createdAt'] ),
 		);
 
-		return $this->db->insertId();
+		$id = $this->db->insertId();
+		$this->db->run( 'INSERT INTO `' . $this->state_table() . '` (`id`, `sha256`) VALUES (?, ?)', array( $id, $row['sha256'] ) );
+
+		return $id;
 	}
 
-	public function getMany( array $ids ): array {
+	public function getMany( array $ids, bool $including_retired = false ): array {
 		$ids = array_values( array_unique( array_map( 'intval', $ids ) ) );
 		if ( array() === $ids ) {
 			return array();
 		}
 		$out = array();
 		// Rows belong to one app: another app on the same site (or a replaced one) never resolves them.
-		foreach ( $this->db->run( 'SELECT * FROM `' . $this->table() . '` WHERE `app` = ? AND `id` IN (' . implode( ', ', array_fill( 0, count( $ids ), '?' ) ) . ')', array( $this->app, ...$ids ) ) as $r ) {
-			$out[ (int) $r['id'] ] = Files::normalizeRow( $r );
+		$visible = $including_retired ? '' : ' AND (s.retired = 0 OR s.retired IS NULL)';
+		$sql     = 'SELECT f.*, s.sha256, s.retired FROM `' . $this->table() . '` f LEFT JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.id IN (' . implode( ', ', array_fill( 0, count( $ids ), '?' ) ) . ')' . $visible;
+		foreach ( $this->db->run( $sql, array( $this->app, ...$ids ) ) as $r ) {
+			$out[ (int) $r['id'] ] = Files::normalizeRow( $r ) + array( 'retired' => (bool) $r['retired'] );
 		}
 
 		return $out;
 	}
 
-	public function delete( array $row ): void {
-		$this->db->run( 'DELETE FROM `' . $this->table() . '` WHERE `app` = ? AND `id` = ?', array( $this->app, $row['id'] ) );
+	public function set_retired( int $id, bool $retired ): void {
+		// Rows uploaded before digest tracking acquire a state row on their first unlink.
+		$this->db->run( 'INSERT INTO `' . $this->state_table() . '` (`id`, `retired`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `retired` = VALUES(`retired`)', array( $id, (int) $retired ) );
+	}
+
+	public function intact( array $row ): bool {
 		if ( str_starts_with( $row['path'], 's3:' ) ) {
 			if ( ! Uploads::active() ) {
 				throw \SpacePress\Media\S3::unavailable();
 			}
-			$this->db->afterCommit( static fn () => Uploads::discard( substr( $row['path'], 3 ) ) );
-		} else {
-			$file = $this->absolute( $row['path'] );
-			$this->db->afterCommit( static fn () => @unlink( $file ) );
+			return Uploads::store()->intact( substr( $row['path'], 3 ), $row['size'], $row['sha256'] );
 		}
+		$path = $this->absolute( $row['path'] );
+		return is_readable( $path ) && is_file( $path ) && filesize( $path ) === $row['size']
+			&& ( null === $row['sha256'] || hash_file( 'sha256', $path ) === $row['sha256'] );
+	}
+
+	private function state_table(): string {
+		return $this->db->prefix() . 'sp__file_state';
 	}
 
 	private function absolute( string $rel ): string {

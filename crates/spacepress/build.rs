@@ -1,15 +1,15 @@
-//! Embeds the runtime into the binary: every file under `runtime/` (PHP runtime,
-//! WordPress stores, plugin template, client runtime). New files are picked up
-//! without code changes; `spacepress build` decides which go where.
+//! Embeds the MIT-licensed documentation `spacepress mcp` searches and reads (`docs_files.rs`:
+//! the pages under `www/content/docs/`, so an answer matches the binary that gave it) and the
+//! agent skills under `skills/` (`skills_files.rs`), which `spacepress init` writes into a project.
 //!
-//! Also embeds the documentation `spacepress mcp` searches and reads (`docs_files.rs`): the pages
-//! under `www/content/docs/`, so an answer matches the binary that gave it. And the agent skills
-//! under `skills/`, which `spacepress init` writes into a project.
+//! GPL-2.0-or-later PHP runtime plugins under `runtime/` are intentionally NOT embedded in the
+//! compiled binary. They are packaged as a separate versioned, SHA-256-pinned archive
+//! (`spacepress-runtime-v<version>.tar.gz`) and loaded on demand by `src/runtime_assets.rs`.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
-fn collect(dir: &Path, root: &Path, out: &mut Vec<String>) {
+fn collect_skills(dir: &Path, root: &Path, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
     entries.sort_by_key(|e| e.file_name());
@@ -17,31 +17,13 @@ fn collect(dir: &Path, root: &Path, out: &mut Vec<String>) {
         let path = e.path();
         let name = e.file_name();
         let name = name.to_string_lossy();
-        let rel = path.strip_prefix(root).expect("under runtime/");
-        let vendor = rel.components().any(|part| part.as_os_str() == "vendor-prefixed");
-        if (name.starts_with('.') && name != ".manifest.json")
-            || matches!(
-                name.as_ref(),
-                "vendor"
-                    | "node_modules"
-                    | "apps"
-                    // The admin's retained upstream inputs: provenance in the repository
-                    // (runtime/admin/NOTICE, upstream-inventory.json), never loaded by the plugin.
-                    | "upstream-metadata"
-                    | "composer.json"
-                    | "composer.lock"
-                    | "vendor.sh"
-                    | "vendor-metadata.php"
-            )
-            || (vendor
-                && (name.eq_ignore_ascii_case("tests") || name.eq_ignore_ascii_case("docs") || name.ends_with(".md")))
-        {
+        if name.starts_with('.') {
             continue;
         }
         if path.is_dir() {
-            collect(&path, root, out);
+            collect_skills(&path, root, out);
         } else {
-            let rel = path.strip_prefix(root).expect("under runtime/");
+            let rel = path.strip_prefix(root).expect("under skills/");
             out.push(rel.to_string_lossy().replace('\\', "/"));
         }
     }
@@ -92,7 +74,7 @@ fn embed_docs(manifest: &Path, out_dir: &Path) {
     println!("cargo:rerun-if-changed=skills");
     let root = manifest.join("skills");
     let mut files = Vec::new();
-    collect(&root, &root, &mut files);
+    collect_skills(&root, &root, &mut files);
     let mut src = String::from("/// (path relative to skills/, contents)\npub const SKILLS: &[(&str, &str)] = &[\n");
     for f in &files {
         let abs = root.join(f);
@@ -103,21 +85,45 @@ fn embed_docs(manifest: &Path, out_dir: &Path) {
     std::fs::write(out_dir.join("skills_files.rs"), src).expect("write skills_files.rs");
 }
 
-fn main() {
-    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir");
-    let root = Path::new(&manifest).join("runtime");
-    println!("cargo:rerun-if-changed=runtime");
-    let mut files = Vec::new();
-    collect(&root, &root, &mut files);
-    let mut src = String::from("/// (path relative to runtime/, contents)\npub const FILES: &[(&str, &[u8])] = &[\n");
-    for f in &files {
-        let abs = root.join(f);
-        println!("cargo:rerun-if-changed={}", abs.display());
-        let _ = writeln!(src, "    ({f:?}, include_bytes!({:?})),", abs.display().to_string());
+/// Public TypeScript declarations for projects that use the native binary without npm: the type
+/// checker (`spacepress check`, src/typecheck.rs) serves them from memory.
+fn embed_editor_types(manifest: &Path, out_dir: &Path) {
+    let mut src = String::from("const EDITOR_TYPES: &[(&str, &str)] = &[\n");
+    // The Node declarations type the host globals and `node:` modules handlers use (docs/reference/
+    // language-support.md, "Host globals"); `@types/node` reaches `undici-types` as a package.
+    for (source, target, recurse) in [
+        ("types/spacepress", "types/spacepress", false),
+        ("packages/client/src", "types/client", false),
+        ("types/node", "node_modules/@types/node", true),
+        ("types/undici-types", "node_modules/undici-types", true),
+    ] {
+        let dir = manifest.join(source);
+        println!("cargo:rerun-if-changed={}", dir.display());
+        let mut files = Vec::new();
+        docs(&dir, &dir, recurse, &["ts", "json"], &mut files);
+        for name in files
+            .iter()
+            .filter(|name| name.ends_with(".d.ts") || (recurse && name.as_str() == "package.json"))
+        {
+            let path = dir.join(name);
+            let _ = writeln!(src, "    ({:?}, include_str!({:?})),", format!("{target}/{name}"), path);
+        }
     }
     src.push_str("];\n");
+    std::fs::write(out_dir.join("editor_types.rs"), src).expect("write editor_types.rs");
+}
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=SP_RUNTIME_SHA256");
+    if let Ok(sha) = std::env::var("SP_RUNTIME_SHA256") {
+        assert!(
+            sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "SP_RUNTIME_SHA256 must be a 64-character lowercase hexadecimal SHA-256 digest, got {sha:?}"
+        );
+    }
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir");
     let out_dir = std::env::var("OUT_DIR").expect("out dir");
     let out_dir = Path::new(&out_dir);
-    std::fs::write(out_dir.join("runtime_files.rs"), src).expect("write runtime_files.rs");
     embed_docs(Path::new(&manifest), out_dir);
+    embed_editor_types(Path::new(&manifest), out_dir);
 }

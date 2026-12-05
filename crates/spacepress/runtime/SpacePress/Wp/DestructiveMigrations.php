@@ -139,6 +139,9 @@ final class DestructiveMigrations implements MigrationProvider {
 								$physical_names[ $t ] = $op['physicalTable'];
 							} elseif ( is_string( $def['existingTable'] ?? null ) && '' !== $def['existingTable'] ) {
 								$physical_names[ $t ] = $def['existingTable'];
+							} elseif ( is_array( $def['shadow'] ?? null ) ) {
+								$kind                 = is_string( $def['shadow']['collection'] ?? null ) ? $def['shadow']['collection'] : $t;
+								$physical_names[ $t ] = '{prefix}sp__meta_' . $kind;
 							} elseif ( is_array( $def['join'] ?? null ) ) {
 								$physical_names[ $t ] = '{prefix}sp__join_' . $t;
 							} else {
@@ -379,7 +382,8 @@ final class DestructiveMigrations implements MigrationProvider {
 		}
 		$is_managed = str_starts_with( $phys_table, $conn->prefix() . 'sp_' ) && ! str_starts_with( $phys_table, $conn->prefix() . 'sp__' );
 		$is_join    = str_starts_with( $phys_table, $conn->prefix() . 'sp__join_' );
-		if ( ! $is_managed && ! $is_join ) {
+		$is_shadow  = str_starts_with( $phys_table, $conn->prefix() . 'sp__meta_' );
+		if ( ! $is_managed && ! $is_join && ! $is_shadow ) {
 			throw new HttpError( 403, 'protected_table', "Refusing to drop non-app or system table `$phys_table`." );
 		}
 		if ( ! self::table_exists( $conn, $phys_table ) ) {
@@ -671,7 +675,7 @@ final class DestructiveMigrations implements MigrationProvider {
 
 	private static function is_active_physical_table( Plugin $plugin, string $phys_table ): bool {
 		$prefix = $plugin->connection()->prefix();
-		foreach ( $plugin->schema->collections() as $spec ) {
+		foreach ( $plugin->schema->collections() as $name => $spec ) {
 			$owned = null;
 			if ( is_string( $spec['existingTable'] ?? null ) && '' !== $spec['existingTable'] ) {
 				$owned = $spec['existingTable'];
@@ -679,6 +683,10 @@ final class DestructiveMigrations implements MigrationProvider {
 				$owned = $prefix . $spec['table'];
 			}
 			if ( null !== $owned && strcasecmp( $owned, $phys_table ) === 0 ) {
+				return true;
+			}
+			$shadow = $plugin->schema->meta_table( (string) $name );
+			if ( null !== $shadow && strcasecmp( $prefix . $shadow, $phys_table ) === 0 ) {
 				return true;
 			}
 			foreach ( $spec['columns'] ?? array() as $col ) {
@@ -696,7 +704,20 @@ final class DestructiveMigrations implements MigrationProvider {
 
 	private static function is_active_physical_column( Plugin $plugin, string $phys_table, string $column ): bool {
 		$prefix = $plugin->connection()->prefix();
-		foreach ( $plugin->schema->collections() as $spec ) {
+		foreach ( $plugin->schema->collections() as $name => $spec ) {
+			$shadow = $plugin->schema->meta_table( (string) $name );
+			if ( null !== $shadow && strcasecmp( $prefix . $shadow, $phys_table ) === 0 ) {
+				if ( strcasecmp( $column, 'post_id' ) === 0 || strcasecmp( $column, '_live' ) === 0 ) {
+					return true;
+				}
+				foreach ( \SpacePress\Schema::shadow_columns( $spec ) as $logical => $col ) {
+					$phys = is_string( $col['column'] ?? null ) && '' !== $col['column'] ? $col['column'] : (string) $logical;
+					if ( strcasecmp( $phys, $column ) === 0 ) {
+						return true;
+					}
+				}
+				continue;
+			}
 			$owned = null;
 			if ( is_string( $spec['existingTable'] ?? null ) && '' !== $spec['existingTable'] ) {
 				$owned = $spec['existingTable'];

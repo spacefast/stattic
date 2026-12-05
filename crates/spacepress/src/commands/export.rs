@@ -142,10 +142,18 @@ fn run(flags: Flags) -> Result<(), String> {
         .project
         .canonicalize()
         .map_err(|e| format!("{}: {e}", flags.project.display()))?;
-    let _frontend = crate::frontend::prepare_styles(&project)
-        .map_err(|d| crate::diag::render(&d, &project).trim_end().to_string())?;
-    let built = super::build::build_site(&project, super::build::frozen(false))
-        .map_err(|d| crate::diag::render(&d, &project).trim_end().to_string())?;
+    let _frontend = crate::frontend::prepare_styles(&project).map_err(|ds| {
+        ds.iter()
+            .map(|d| crate::diag::render(d, &project).trim_end().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    let built = super::build::build_site(&project, super::build::frozen(false)).map_err(|ds| {
+        ds.iter()
+            .map(|d| crate::diag::render(d, &project).trim_end().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
     if built.schema.output != crate::schema::Output::Static {
         return Err(
             "spacepress export writes a site with no WordPress, and this app renders pages on WordPress: set `output: \"static\"` in spacepress.config.ts. To prebuild some pages on a WordPress site, export `prerender = true` from them instead"

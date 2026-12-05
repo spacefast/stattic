@@ -962,16 +962,34 @@ pub fn register(
     ev: &mut eval::Evaluator,
     ext: &mut extract::Extracted,
     block_modules: &[usize],
-) -> Result<(), Diag> {
+    diagnostics: &mut Vec<Diag>,
+) {
     if program.app.routes.is_empty() && program.app.not_found.is_none() && program.app.login.is_none() {
-        return Ok(());
+        return;
     }
     let mut files = indexmap::IndexMap::new();
     // Explicit route ids (`export const route = { id }`), by route file.
     let mut ids: indexmap::IndexMap<String, (String, Span)> = indexmap::IndexMap::new();
     for (path, module) in &program.app_files {
         let span = at(program, *module);
-        let exports = ev.run_module(*module)?;
+        let exports = match ev.run_module(*module) {
+            Ok(exports) => exports,
+            Err(d) => {
+                diagnostics.extend(
+                    ev.take_diagnostics()
+                        .into_iter()
+                        .map(|e| e.phase(crate::diag::Code::Evaluation)),
+                );
+                diagnostics.push(d.phase(crate::diag::Code::Evaluation));
+                files.insert(path.clone(), AppFile::default());
+                continue;
+            }
+        };
+        diagnostics.extend(
+            ev.take_diagnostics()
+                .into_iter()
+                .map(|e| e.phase(crate::diag::Code::Evaluation)),
+        );
         let allowed = app::allowed_exports(path);
         for name in exports.keys() {
             if !allowed.contains(&name.as_str()) {
@@ -990,7 +1008,7 @@ pub fn register(
                 } else {
                     format!("{path} can't export `{name}`")
                 };
-                return Err(Diag::new(span, msg).help(help));
+                diagnostics.push(Diag::new(span, msg).help(help).phase(crate::diag::Code::Schema));
             }
         }
         let stem = stem(path);
@@ -998,12 +1016,20 @@ pub fn register(
         let handler = path.ends_with("route.ts");
         if let Some(v) = exports.get("route") {
             let span = export_at(program, *module, "route");
-            let id = route_id(v, span)?;
-            if let Some((other, _)) = ids.iter().find(|(_, (i, _))| *i == id) {
-                return Err(Diag::new(span, format!("route id `{id}` is already {other}'s"))
-                    .help("give each page its own id; an id keeps the page's WordPress Page when the file moves"));
+            match route_id(v, span) {
+                Ok(id) => {
+                    if let Some((other, _)) = ids.iter().find(|(_, (i, _))| *i == id) {
+                        diagnostics.push(
+                            Diag::new(span, format!("route id `{id}` is already {other}'s"))
+                                .help("give each page its own id; an id keeps the page's WordPress Page when the file moves")
+                                .phase(crate::diag::Code::Schema),
+                        );
+                    } else {
+                        ids.insert(path.clone(), (id, span));
+                    }
+                }
+                Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
             }
-            ids.insert(path.clone(), (id, span));
         }
         match exports.get("default") {
             Some(Value::Closure(c)) if !handler => {
@@ -1016,15 +1042,21 @@ pub fn register(
                 });
             }
             Some(other) if !handler => {
-                return Err(Diag::new(
-                    span,
-                    format!("{path}'s default export is {}, not a component", other.describe()),
-                )
-                .help("write `export default function Page(props) { return <main>…</main>; }`"));
+                diagnostics.push(
+                    Diag::new(
+                        span,
+                        format!("{path}'s default export is {}, not a component", other.describe()),
+                    )
+                    .help("write `export default function Page(props) { return <main>…</main>; }`")
+                    .phase(crate::diag::Code::Schema),
+                );
             }
             None if !handler => {
-                return Err(Diag::new(span, format!("{path} needs a default-exported component"))
-                    .help("write `export default function Page() { return <main>…</main>; }`"));
+                diagnostics.push(
+                    Diag::new(span, format!("{path} needs a default-exported component"))
+                        .help("write `export default function Page() { return <main>…</main>; }`")
+                        .phase(crate::diag::Code::Schema),
+                );
             }
             _ => {}
         }
@@ -1039,27 +1071,40 @@ pub fn register(
                         plugin: None,
                     });
                 }
-                Value::Object(_) => file.metadata = Some(metadata_literal(meta, span)?),
+                Value::Object(_) => match metadata_literal(meta, span) {
+                    Ok(m) => file.metadata = Some(m),
+                    Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
+                },
                 other => {
-                    return Err(
+                    diagnostics.push(
                         Diag::new(span, format!("`metadata` is {}, not an object", other.describe()))
-                            .help("export `const metadata = { title: \"…\" }`, or a function of the page props"),
+                            .help("export `const metadata = { title: \"…\" }`, or a function of the page props")
+                            .phase(crate::diag::Code::Schema),
                     );
                 }
             }
         }
         if let Some(search) = exports.get("search") {
-            file.search = Some(search_fields(search, span, ev, ext)?);
+            match search_fields(search, span, ev, ext) {
+                Ok(fields) => file.search = Some(fields),
+                Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
+            }
         }
         match exports.get("prerender") {
             None | Some(Value::Undef) => {}
             Some(Value::Bool(b)) => file.prerender = Some(*b),
             Some(other) => {
-                return Err(Diag::new(span, format!("`prerender` is {}, not true or false", other.describe()))
-                    .help("write `export const prerender = true` to prebuild the page, or `false` to render it per request"));
+                diagnostics.push(
+                    Diag::new(span, format!("`prerender` is {}, not true or false", other.describe()))
+                        .help("write `export const prerender = true` to prebuild the page, or `false` to render it per request")
+                        .phase(crate::diag::Code::Schema),
+                );
             }
         }
-        file.template = template(path, exports.get("template"), program, *module, span)?;
+        match template(path, exports.get("template"), program, *module, span) {
+            Ok(t) => file.template = t,
+            Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
+        }
         // A root layout that draws chrome of its own doesn't render under the theme's header and
         // footer (docs/pages.md "Block templates"): say so, once, at build time.
         if file.template.is_none()
@@ -1086,9 +1131,10 @@ pub fn register(
                 });
             }
             Some(other) => {
-                return Err(
+                diagnostics.push(
                     Diag::new(span, format!("`staticParams` is {}, not a function", other.describe()))
-                        .help("write `export async function staticParams() { return [{ slug: \"hello\" }]; }`"),
+                        .help("write `export async function staticParams() { return [{ slug: \"hello\" }]; }`")
+                        .phase(crate::diag::Code::Schema),
                 );
             }
         }
@@ -1107,59 +1153,84 @@ pub fn register(
                     });
                 }
                 Some(other) => {
-                    return Err(
-                        Diag::new(span, format!("`{method}` is {}, not a handler", other.describe())).help(format!(
-                            "write `export async function {method}(req) {{ return {{ status: 200, body: \"…\" }}; }}`"
-                        )),
+                    diagnostics.push(
+                        Diag::new(span, format!("`{method}` is {}, not a handler", other.describe()))
+                            .help(format!(
+                                "write `export async function {method}(req) {{ return {{ status: 200, body: \"…\" }}; }}`"
+                            ))
+                            .phase(crate::diag::Code::Schema),
                     );
                 }
                 None => {}
             }
         }
         if handler && file.methods.is_empty() {
-            return Err(Diag::new(span, format!("{path} exports no HTTP handler"))
-                .help("export `GET`, `POST`, `PUT`, `PATCH` or `DELETE`"));
+            diagnostics.push(
+                Diag::new(span, format!("{path} exports no HTTP handler"))
+                    .help("export `GET`, `POST`, `PUT`, `PATCH` or `DELETE`")
+                    .phase(crate::diag::Code::Schema),
+            );
         }
         match exports.get("canonical") {
             None | Some(Value::Undef) => {}
             Some(Value::Bool(false)) => file.canonical = Some(None),
             Some(Value::Str(s)) => file.canonical = Some(Some(s.to_string())),
             Some(other) => {
-                return Err(Diag::new(
-                    export_at(program, *module, "canonical"),
-                    format!("`canonical` is {}, not a collection name or false", other.describe()),
-                )
-                .help("write `export const canonical = \"posts\"` to claim a kind's canonical URL, or `export const canonical = false` to opt out"));
+                diagnostics.push(
+                    Diag::new(
+                        export_at(program, *module, "canonical"),
+                        format!("`canonical` is {}, not a collection name or false", other.describe()),
+                    )
+                    .help("write `export const canonical = \"posts\"` to claim a kind's canonical URL, or `export const canonical = false` to opt out")
+                    .phase(crate::diag::Code::Schema),
+                );
             }
         }
         // A signed webhook proves its sender with an HMAC over the raw body and runs as the system.
         if let Some(signature) = exports.get("signature") {
             let span = export_at(program, *module, "signature");
             if file.methods.is_empty() {
-                return Err(
-                    Diag::new(span, format!("{path} exports `signature` but no HTTP handler")).help(
-                        "a signature authenticates HTTP handlers such as `POST`; use `access` for the page itself",
-                    ),
+                diagnostics.push(
+                    Diag::new(span, format!("{path} exports `signature` but no HTTP handler"))
+                        .help(
+                            "a signature authenticates HTTP handlers such as `POST`; use `access` for the page itself",
+                        )
+                        .phase(crate::diag::Code::Schema),
                 );
+            } else {
+                match extract::signature_config(signature, span) {
+                    Ok(sig) => file.signature = Some(sig),
+                    Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
+                }
             }
-            file.signature = Some(extract::signature_config(signature, span)?);
         }
         if let Some(value) = exports.get("access") {
-            register_guard(
+            if let Err(d) = register_guard(
                 path,
                 export_at(program, *module, "access"),
                 value,
                 handler,
                 &mut file,
                 &mut ext.roots,
-            )?;
-        } else if !file.methods.is_empty() && file.signature.is_none() {
-            return Err(Diag::new(span, format!("{path} has HTTP handlers but no `access`"))
-                .help("say who may call them: `export const access = \"anyone\"` (or a role), or `export const signature = { secret: env(\"…\"), header, scheme }` for a signed webhook"));
+            ) {
+                diagnostics.push(d.phase(crate::diag::Code::Schema));
+            }
+        } else if !file.methods.is_empty() && file.signature.is_none() && !exports.contains_key("guard") {
+            diagnostics.push(
+                Diag::new(span, format!("{path} has HTTP handlers but no `access`"))
+                    .help("say who may call them: `export const access = \"anyone\"` (or a role), or `export const signature = { secret: env(\"…\"), header, scheme }` for a signed webhook")
+                    .phase(crate::diag::Code::Schema),
+            );
         }
         files.insert(path.clone(), file);
     }
-    bind_canonical_routes(program, &files, ext)?;
+    let canonical_bound = match bind_canonical_routes(program, &files, ext) {
+        Ok(()) => true,
+        Err(d) => {
+            diagnostics.push(d.phase(crate::diag::Code::Schema));
+            false
+        }
+    };
     let kinds: Vec<(String, String)> = ext
         .schema
         .collections
@@ -1169,7 +1240,15 @@ pub fn register(
     // A page's stylesheets: what its layouts (root first) and the page itself import, then the
     // block components content may render on it.
     let module_of = |file: &str| program.app_files.iter().find(|(p, _)| p == file).map(|(_, m)| *m);
-    prebuilt(program, &files, &kinds, ext.schema.output)?;
+    // Which pages serve a kind depends on every kind's `url`, unknown when binding failed.
+    if let Err(d) = prebuilt(
+        program,
+        &files,
+        canonical_bound.then_some(&kinds[..]),
+        ext.schema.output,
+    ) {
+        diagnostics.push(d.phase(crate::diag::Code::Schema));
+    }
     let output = ext.schema.output;
     let route = |r: &app::Route| {
         let roots: Vec<usize> = r
@@ -1218,7 +1297,6 @@ pub fn register(
         files,
         content: indexmap::IndexMap::new(),
     });
-    Ok(())
 }
 
 /// WordPress functions whose answer depends on who is asking: a prebuilt page is one file for every
@@ -1272,7 +1350,9 @@ pub fn viewer_calls(
 fn prebuilt(
     program: &loader::Program,
     files: &indexmap::IndexMap<String, AppFile>,
-    kinds: &[(String, String)],
+    // Each kind and its `url`; `None` when canonical binding failed, which skips the checks that
+    // ask whether a page serves a kind.
+    kinds: Option<&[(String, String)]>,
     output: Output,
 ) -> Result<(), Diag> {
     let span = |file: &str| {
@@ -1295,7 +1375,7 @@ fn prebuilt(
                 .help("remove `export const prerender = false`, or set `output: \"server\"` in spacepress.config.ts to render pages per request"));
         }
         let dynamic = route.segments.iter().any(|s| !matches!(s, app::Segment::Literal(_)));
-        let serves_kind = kinds.iter().any(|(_, url)| app::serves_kind_url(route, url).is_some());
+        let serves_kind = kinds.map(|kinds| kinds.iter().any(|(_, url)| app::serves_kind_url(route, url).is_some()));
         let prerender = file.prerender.unwrap_or(output == Output::Static);
         if file.static_params.is_some() {
             if !dynamic {
@@ -1305,7 +1385,7 @@ fn prebuilt(
                 )
                 .help("staticParams lists the values of a `[name]` folder; remove it from a page at one URL"));
             }
-            if serves_kind {
+            if serves_kind == Some(true) {
                 return Err(Diag::new(at, format!("{path} exports `staticParams`, and it serves a kind's `url`"))
                     .help("a page that serves a kind's url is prebuilt for every published item of that kind; remove staticParams"));
             }
@@ -1330,7 +1410,7 @@ fn prebuilt(
         } else {
             "remove `export const prerender = true` to render it per request"
         };
-        if dynamic && !serves_kind && file.static_params.is_none() {
+        if dynamic && serves_kind == Some(false) && file.static_params.is_none() {
             return Err(Diag::new(at, format!("{path} is prebuilt ({why}), and nothing lists its URLs"))
                 .help(format!("export `async function staticParams() {{ return [{{ {}: \"…\" }}]; }}` with one entry per page to build, or {fix}", app::params_of(path).first().map(|(n, _)| n.as_str()).unwrap_or("slug"))));
         }
@@ -1369,12 +1449,34 @@ fn prebuilt(
 /// A literal `metadata` object, checked: strings for `title`, `description`, `canonical`, and a
 /// layout's `title: { default, template }`; `robots: { index, follow }` booleans;
 /// `openGraph: { title, description, image, type }` and `twitter: { card }` strings; `links`, a
-/// list of `{ rel, href, type? }` for the head; and `scripts`, script modules the page loads.
-const HELP: &str = "metadata takes title, description, canonical, robots: { index, follow }, openGraph, twitter: { card }, links and scripts";
-const OPEN_GRAPH: &[&str] = &["title", "description", "image", "type"];
-const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type? }, each a string";
-const LINK_SHAPE: &str = "a list of { rel: string, href: string, type?: string }";
-const SCRIPTS_SHAPE: &str = "a list of script module URLs: imported self-contained `.js?url` / `.mjs?url` assets, paths on this site (`/playground.js`, a file in public/) or https:// URLs";
+/// list of `{ rel, href, type?, hreflang?, title?, sizes?, as?, crossorigin? }` for the head;
+/// `jsonLd`, JSON-LD documents; and `scripts`, script modules or classic scripts the page loads.
+const HELP: &str = "metadata takes title, description, canonical, robots: { index, follow, maxImagePreview }, openGraph, twitter, viewport, themeColor, links, jsonLd and scripts";
+const OPEN_GRAPH: &[&str] = &[
+    "title",
+    "description",
+    "image",
+    "type",
+    "siteName",
+    "locale",
+    "imageAlt",
+    "imageType",
+    "video",
+    "videoType",
+];
+/// Open Graph's pixel sizes: whole numbers.
+const OPEN_GRAPH_NUMBERS: &[&str] = &["imageWidth", "imageHeight", "videoWidth", "videoHeight"];
+const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type?, siteName?, locale?, imageAlt?, imageType?, video?, videoType? } (strings) and { imageWidth?, imageHeight?, videoWidth?, videoHeight? } (whole numbers)";
+const TWITTER: &[&str] = &["card", "site", "title", "description", "image", "imageAlt"];
+const TWITTER_SHAPE: &str = "{ card?, site?, title?, description?, image?, imageAlt? }, each a string";
+const ROBOTS_SHAPE: &str =
+    "{ index?: boolean, follow?: boolean, maxImagePreview?: \"none\" | \"standard\" | \"large\" }";
+const LINK_KEYS: &[&str] = &["rel", "href", "type", "hreflang", "title", "sizes", "as", "crossorigin"];
+const LINK_SHAPE: &str =
+    "a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin? }, each a string";
+const SCRIPTS_SHAPE: &str = "a list of script module URLs (imported self-contained `.js?url` / `.mjs?url` assets, paths on this site such as `/playground.js` for a file in public/, or https:// URLs), or classic scripts: `{ inline: string }` (runs in <head> before the page paints; no `</script` or `<!--` in it) or `{ src: string, strategy?: \"blocking\" | \"defer\" | \"async\" }`";
+const JSON_LD_SHAPE: &str = "a JSON-LD object (`{ \"@context\": \"https://schema.org\", \"@graph\": [...] }`), or a list of them, holding only strings, numbers, booleans, null, arrays and objects";
+const STRATEGIES: &[&str] = &["blocking", "defer", "async"];
 
 /** A script a page loads: a path on this site, or an https:// URL. */
 fn script_src(src: &str) -> bool {
@@ -1383,6 +1485,72 @@ fn script_src(src: &str) -> bool {
 
 fn asset_ref(file: &str) -> serde_json::Value {
     serde_json::json!({ "$spAsset": file })
+}
+
+/// A JSON-LD document as its JSON text: plain data only, so the head prints what the source wrote.
+fn json_ld(v: &Value) -> Option<serde_json::Value> {
+    /// `path` holds the containers being walked: one that contains itself is no JSON.
+    fn plain(v: &Value, path: &mut Vec<*const ()>) -> bool {
+        let id = match v {
+            Value::Null | Value::Bool(_) | Value::Str(_) => return true,
+            Value::Num(n) => return n.is_finite(),
+            Value::Array(items) => std::rc::Rc::as_ptr(items).cast::<()>(),
+            Value::Object(o) => std::rc::Rc::as_ptr(o).cast::<()>(),
+            _ => return false,
+        };
+        if path.contains(&id) {
+            return false;
+        }
+        path.push(id);
+        let ok = match v {
+            Value::Array(items) => items.borrow().iter().all(|x| plain(x, path)),
+            Value::Object(o) => o.borrow().values().all(|x| matches!(x, Value::Undef) || plain(x, path)),
+            _ => unreachable!(),
+        };
+        path.pop();
+        ok
+    }
+    if plain(v, &mut Vec::new()) {
+        eval::to_json(v).map(|json| serde_json::Value::String(json.to_string()))
+    } else {
+        None
+    }
+}
+
+/// A classic script entry: `{ inline }`, or `{ src, strategy? }` with the default strategy
+/// `"blocking"`, which runs in <head> before the page paints. An inline script always blocks.
+fn classic_script(o: &crate::value::Obj) -> Option<serde_json::Value> {
+    let o = o.borrow();
+    let mut out = serde_json::Map::new();
+    for (k, v) in o.iter() {
+        match (k.as_str(), v) {
+            (_, Value::Undef) => {}
+            // Text a `<script>` element can hold: HTML ends it at `</script` and changes how it
+            // parses after `<!--`.
+            ("inline", Value::Str(text))
+                if !text.to_ascii_lowercase().contains("</script") && !text.contains("<!--") =>
+            {
+                out.insert("inline".into(), serde_json::Value::String(text.to_string()));
+            }
+            ("src", Value::Str(src)) if script_src(src) => {
+                out.insert("src".into(), serde_json::Value::String(src.to_string()));
+            }
+            ("src", Value::Asset(file)) if crate::assets::is_javascript(file) => {
+                out.insert("src".into(), asset_ref(file));
+            }
+            ("strategy", Value::Str(s)) if STRATEGIES.contains(&&**s) => {
+                out.insert("strategy".into(), serde_json::Value::String(s.to_string()));
+            }
+            _ => return None,
+        }
+    }
+    let inline = out.contains_key("inline");
+    if inline == out.contains_key("src") || (inline && out.get("strategy").is_some_and(|s| s != "blocking")) {
+        return None;
+    }
+    out.entry("strategy")
+        .or_insert_with(|| serde_json::Value::String("blocking".into()));
+    Some(serde_json::Value::Object(out))
 }
 
 fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
@@ -1398,6 +1566,15 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                     Value::Str(s) if keys.contains(&ok.as_str()) => {
                         out.insert(ok.clone(), serde_json::Value::String(s.to_string()));
                     }
+                    Value::Num(n)
+                        if OPEN_GRAPH_NUMBERS.contains(&ok.as_str())
+                            && keys == OPEN_GRAPH
+                            && n.fract() == 0.0
+                            && *n > 0.0
+                            && crate::num::is_safe_int(*n) =>
+                    {
+                        out.insert(ok.clone(), serde_json::Value::from(*n as i64));
+                    }
                     Value::Asset(file) if asset_keys.contains(&ok.as_str()) => {
                         out.insert(ok.clone(), asset_ref(file));
                     }
@@ -1411,7 +1588,9 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
         };
         let value = match (k.as_str(), v) {
             (_, Value::Undef) => continue,
-            ("title" | "description" | "canonical", Value::Str(s)) => serde_json::Value::String(s.to_string()),
+            ("title" | "description" | "canonical" | "viewport" | "themeColor", Value::Str(s)) => {
+                serde_json::Value::String(s.to_string())
+            }
             ("title", Value::Object(t)) => {
                 let t = t.borrow();
                 let get = |n: &str| match t.get(n) {
@@ -1429,25 +1608,41 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                 let mut robots = serde_json::Map::new();
                 for (rk, rv) in r.borrow().iter() {
                     match (rk.as_str(), rv) {
+                        (_, Value::Undef) => {}
                         ("index" | "follow", Value::Bool(b)) => {
                             robots.insert(rk.clone(), serde_json::Value::Bool(*b));
                         }
-                        _ => return Err(bad("{ index?: boolean, follow?: boolean }")),
+                        ("maxImagePreview", Value::Str(p)) if matches!(&**p, "none" | "standard" | "large") => {
+                            robots.insert(rk.clone(), serde_json::Value::String(p.to_string()));
+                        }
+                        _ => return Err(bad(ROBOTS_SHAPE)),
                     }
                 }
                 serde_json::Value::Object(robots)
             }
-            ("openGraph", Value::Object(g)) => strings(g, OPEN_GRAPH, &[], &["image"], OPEN_GRAPH_SHAPE)?,
-            ("twitter", Value::Object(t)) => strings(t, &["card"], &["card"], &[], "{ card: string }")?,
+            ("openGraph", Value::Object(g)) => strings(g, OPEN_GRAPH, &[], &["image", "video"], OPEN_GRAPH_SHAPE)?,
+            ("twitter", Value::Object(t)) => strings(t, TWITTER, &[], &["image"], TWITTER_SHAPE)?,
             ("links", Value::Array(items)) => serde_json::Value::Array(
                 items
                     .borrow()
                     .iter()
                     .map(|item| match item {
-                        Value::Object(l) => {
-                            strings(l, &["rel", "href", "type"], &["rel", "href"], &["href"], LINK_SHAPE)
-                        }
+                        Value::Object(l) => strings(l, LINK_KEYS, &["rel", "href"], &["href"], LINK_SHAPE),
                         _ => Err(bad(LINK_SHAPE)),
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            // Stored as JSON text, so the head prints exactly the document written (`{}` stays `{}`).
+            ("jsonLd", Value::Object(_)) => {
+                serde_json::Value::Array(vec![json_ld(v).ok_or_else(|| bad(JSON_LD_SHAPE))?])
+            }
+            ("jsonLd", Value::Array(items)) => serde_json::Value::Array(
+                items
+                    .borrow()
+                    .iter()
+                    .map(|item| match item {
+                        Value::Object(_) => json_ld(item).ok_or_else(|| bad(JSON_LD_SHAPE)),
+                        _ => Err(bad(JSON_LD_SHAPE)),
                     })
                     .collect::<Result<_, _>>()?,
             ),
@@ -1458,16 +1653,18 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                     .map(|item| match item {
                         Value::Str(src) if script_src(src) => Ok(serde_json::Value::String(src.to_string())),
                         Value::Asset(file) if crate::assets::is_javascript(file) => Ok(asset_ref(file)),
+                        Value::Object(o) => classic_script(o).ok_or_else(|| bad(SCRIPTS_SHAPE)),
                         _ => Err(bad(SCRIPTS_SHAPE)),
                     })
                     .collect::<Result<_, _>>()?,
             ),
+            ("jsonLd", _) => return Err(bad(JSON_LD_SHAPE)),
             ("scripts", _) => return Err(bad(SCRIPTS_SHAPE)),
             ("openGraph", _) => return Err(bad(OPEN_GRAPH_SHAPE)),
-            ("twitter", _) => return Err(bad("{ card: string }")),
+            ("twitter", _) => return Err(bad(TWITTER_SHAPE)),
             ("links", _) => return Err(bad(LINK_SHAPE)),
-            ("title" | "description" | "canonical", _) => return Err(bad("a string")),
-            ("robots", _) => return Err(bad("{ index?: boolean, follow?: boolean }")),
+            ("title" | "description" | "canonical" | "viewport" | "themeColor", _) => return Err(bad("a string")),
+            ("robots", _) => return Err(bad(ROBOTS_SHAPE)),
             _ => {
                 return Err(Diag::new(span, format!("`metadata` has no field `{k}`")).help(HELP));
             }

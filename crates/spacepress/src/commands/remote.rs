@@ -163,6 +163,135 @@ pub(crate) fn store(site: &str, rest: &str, user: &str, password: &str) -> Resul
     sites_file()
 }
 
+/// Stored local credential entry for one site in `sites.json`.
+pub(crate) struct StoredSite {
+    pub(crate) rest: String,
+    pub(crate) user: String,
+    pub(crate) password: String,
+}
+
+/// Outcome of attempting to revoke a stored WordPress Application Password remotely.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RevokeStatus {
+    Revoked,
+    AlreadyInvalid,
+    Failed(String),
+}
+
+/// Read the stored credential for `site` without modifying `sites.json`.
+pub(crate) fn stored(site: &str) -> Result<Option<StoredSite>, String> {
+    let sites = read_sites()?;
+    let Some(entry) = sites.get(site) else {
+        return Ok(None);
+    };
+    let (Some(rest), Some(user), Some(password)) = (
+        entry["rest"].as_str(),
+        entry["user"].as_str(),
+        entry["password"].as_str(),
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(StoredSite {
+        rest: rest.to_string(),
+        user: user.to_string(),
+        password: password.to_string(),
+    }))
+}
+
+/// Build a WordPress core REST URL (`<rest><path>`) on either `/wp-json` or `/?rest_route=`.
+fn wp_rest_url(rest: &str, path: &str) -> String {
+    format!("{rest}{path}")
+}
+
+/// Only send reusable application-password credentials over HTTPS or to loopback addresses
+/// (matching WordPress core's own local-development exception).
+fn require_https_or_loopback(url_str: &str) -> Result<(), String> {
+    let url = url::Url::parse(url_str).map_err(|e| format!("invalid stored REST URL: {e}"))?;
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let is_loopback = match url.host() {
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                Some(url::Host::Domain(host)) => {
+                    host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost")
+                }
+                None => false,
+            };
+            if is_loopback {
+                Ok(())
+            } else {
+                Err("refusing to send the application password over unencrypted HTTP".into())
+            }
+        }
+        other => Err(format!("refusing to send the application password over {other}://")),
+    }
+}
+
+/// Attempt to revoke the stored WordPress Application Password on the remote site via core's
+/// `/wp/v2/users/me/application-passwords/introspect` + `DELETE /wp/v2/users/me/application-passwords/<uuid>`.
+pub(crate) fn revoke_app_password(site: &str, stored: &StoredSite) -> RevokeStatus {
+    if let Err(reason) = require_https_or_loopback(&stored.rest) {
+        return RevokeStatus::Failed(reason);
+    }
+    let agent = agent(15);
+    let auth = Credential::AppPassword(format!("{}:{}", stored.user, stored.password)).header();
+    let introspect_url = wp_rest_url(&stored.rest, "/wp/v2/users/me/application-passwords/introspect");
+    let mut introspect = match agent
+        .get(&introspect_url)
+        .header("Authorization", &auth)
+        .header("Accept", "application/json")
+        .call()
+    {
+        Ok(response) => response,
+        Err(e) => return RevokeStatus::Failed(format!("{site} can't be reached: {e}")),
+    };
+    let status = introspect.status().as_u16();
+    let body = introspect.body_mut().read_to_string().unwrap_or_default();
+    if status == 401 {
+        return RevokeStatus::AlreadyInvalid;
+    }
+    if !(200..300).contains(&status) {
+        return RevokeStatus::Failed(format!("introspect answered {status}"));
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(&body) else {
+        return RevokeStatus::Failed("introspect did not return JSON".into());
+    };
+    let Some(uuid) = parsed["uuid"].as_str() else {
+        return RevokeStatus::Failed("introspect response had no uuid".into());
+    };
+    if uuid.is_empty() || !uuid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return RevokeStatus::Failed("introspect returned an invalid uuid".into());
+    }
+    let delete_url = wp_rest_url(&stored.rest, &format!("/wp/v2/users/me/application-passwords/{uuid}"));
+    let mut deleted = match agent
+        .delete(&delete_url)
+        .header("Authorization", &auth)
+        .header("Accept", "application/json")
+        .call()
+    {
+        Ok(response) => response,
+        Err(e) => return RevokeStatus::Failed(format!("{site} can't be reached: {e}")),
+    };
+    let delete_status = deleted.status().as_u16();
+    let delete_body = deleted.body_mut().read_to_string().unwrap_or_default();
+    match delete_status {
+        200..=299 => RevokeStatus::Revoked,
+        401 => RevokeStatus::AlreadyInvalid,
+        404 => {
+            let code = serde_json::from_str::<Value>(&delete_body)
+                .ok()
+                .and_then(|v| v["code"].as_str().map(str::to_owned));
+            if code.as_deref() == Some("rest_no_route") {
+                RevokeStatus::Failed("delete endpoint not found (404 rest_no_route)".into())
+            } else {
+                RevokeStatus::AlreadyInvalid
+            }
+        }
+        _ => RevokeStatus::Failed(format!("delete answered {delete_status}")),
+    }
+}
+
 /// Forget `site`'s credential here. True when there was one.
 pub(crate) fn forget(site: &str) -> Result<bool, String> {
     let mut sites = read_sites()?;
@@ -470,6 +599,172 @@ mod tests {
         assert_eq!(
             plain.url("/deployments/1/trees/app", &[("index", "0"), ("total", "2")]),
             "https://example.test/?rest_route=/spacepress-deploy/v1/deployments/1/trees/app&index=0&total=2"
+        );
+    }
+
+    #[test]
+    fn revoke_app_password_introspects_and_deletes_current_uuid() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                }
+                let parts: Vec<&str> = first.split_whitespace().collect();
+                let req = (parts[0].to_string(), parts[1].to_string());
+                let (status, body) = if req.0 == "GET" {
+                    ("200 OK", r#"{"uuid":"123e4567-e89b-12d3-a456-426614174000"}"#)
+                } else {
+                    ("200 OK", r#"{"deleted":true}"#)
+                };
+                seen.push(req);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        let site = format!("http://{addr}");
+        let stored = StoredSite {
+            rest: format!("{site}/wp-json"),
+            user: "admin".into(),
+            password: "app-password".into(),
+        };
+        assert_eq!(revoke_app_password(&site, &stored), RevokeStatus::Revoked);
+        let seen = handle.join().unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                (
+                    "GET".into(),
+                    "/wp-json/wp/v2/users/me/application-passwords/introspect".into()
+                ),
+                (
+                    "DELETE".into(),
+                    "/wp-json/wp/v2/users/me/application-passwords/123e4567-e89b-12d3-a456-426614174000".into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn revoke_app_password_handles_already_revoked_and_server_errors() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::net::TcpListener;
+
+        for (status_line, expected_invalid) in [
+            ("401 Unauthorized", true),
+            ("403 Forbidden", false),
+            ("500 Internal Server Error", false),
+        ] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let status_owned = status_line.to_string();
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                }
+                let body = r#"{"code":"error"}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 {status_owned}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            let site = format!("http://{addr}");
+            let stored = StoredSite {
+                rest: format!("{site}/?rest_route="),
+                user: "admin".into(),
+                password: "app-password".into(),
+            };
+            let result = revoke_app_password(&site, &stored);
+            handle.join().unwrap();
+            if expected_invalid {
+                assert_eq!(result, RevokeStatus::AlreadyInvalid);
+            } else {
+                assert!(matches!(result, RevokeStatus::Failed(_)), "{result:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn revoke_app_password_refuses_non_loopback_http_and_reports_403_delete_as_failed() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::net::TcpListener;
+
+        // Non-loopback HTTP destination is rejected BEFORE making any network call.
+        let unencrypted = StoredSite {
+            rest: "http://example.invalid/wp-json".into(),
+            user: "admin".into(),
+            password: "app-password".into(),
+        };
+        let refused = revoke_app_password("http://example.invalid", &unencrypted);
+        assert!(
+            matches!(&refused, RevokeStatus::Failed(msg) if msg.contains("unencrypted HTTP")),
+            "{refused:?}"
+        );
+
+        // Introspect succeeds (200) but DELETE returns 403 Forbidden -> must report Failed, not AlreadyInvalid.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for i in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                }
+                let (status, body) = if i == 0 {
+                    ("200 OK", r#"{"uuid":"123e4567-e89b-12d3-a456-426614174000"}"#)
+                } else {
+                    ("403 Forbidden", r#"{"code":"rest_cannot_delete_application_password"}"#)
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let site = format!("http://{addr}");
+        let stored = StoredSite {
+            rest: format!("{site}/wp-json"),
+            user: "admin".into(),
+            password: "app-password".into(),
+        };
+        let result = revoke_app_password(&site, &stored);
+        handle.join().unwrap();
+        assert!(
+            matches!(&result, RevokeStatus::Failed(msg) if msg.contains("403")),
+            "{result:?}"
         );
     }
 }

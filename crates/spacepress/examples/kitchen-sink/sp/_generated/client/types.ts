@@ -5,7 +5,7 @@ export type Id<Kind extends string = string> = number & { readonly __sp_kind?: K
 export type Role = "guest" | "subscriber" | "author" | "editor" | "admin";
 export interface User { id: number; name: string; role: Role; member?: Member | null }
 export interface Media { id: number; url: string; mime: string; size: number; width: number | null; height: number | null; alt: string | null; filename: string; createdAt: string; sizes: Record<string, { url: string; width: number; height: number }>; focal: { x: number; y: number } | null; author: number | null; caption: string }
-export interface PrivateFile { id: number; bucket: string; filename: string; mime: string; size: number; ownerId: number | null; createdAt: string; url: string }
+export interface PrivateFile { id: number; bucket: string; filename: string; mime: string; size: number; sha256?: string | null; ownerId: number | null; createdAt: string; url: string }
 export interface RevisionSummary { id: number; version: number; op: "create" | "update" | "delete" | "restore" | "purge"; at: string; user: { id: number; name: string } | null; schemaMigration: string | null; changed: string[] | null }
 export interface RevisionDiff<T = Record<string, unknown>> { from: number; to: number; changes: { field: keyof T & string; from: unknown; to: unknown }[] }
 export type Status = "draft" | "published" | "scheduled";

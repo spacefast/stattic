@@ -143,40 +143,77 @@ final class UserMeta {
 		return $response;
 	}
 
-	/** @var array{\WP_REST_Request, list<int>, bool, bool}|null the ids SpacePress selected for a users list: request, ids, ordered, searched */
+	/** @var array{\WP_REST_Request, array, bool, bool}|null compiled SpacePress clauses (or key list when constraintReadsSafe() is false) for a users list */
 	private static ?array $selected = null;
 
-	/** `where`/`orderBy` on the users list: SpacePress selects the ids, core keeps its pagination. */
+	/** `where`/`orderBy` on the users list: SpacePress pushes SQL clauses into WP_User_Query; core keeps its pagination. */
 	public static function query( mixed $args, mixed $request ): mixed {
 		if ( ! is_array( $args ) || null === self::$selected || self::$selected[0] !== $request ) {
 			return $args;
 		}
-		[, $keys, $ordered, $searched] = self::$selected;
-		$include                       = empty( $args['include'] ) ? $keys : array_values( array_intersect( $keys, array_map( 'intval', (array) $args['include'] ) ) );
+		[, $selection, $searched, $by_keys] = self::$selected;
+		self::$selected                     = null;
 		if ( $searched ) {
 			// SpacePress's search picked the users, as this viewer reads them; core's own search over
 			// login, email and name would match fields the viewer can't read.
 			unset( $args['search'], $args['search_columns'] );
 		}
 		// One named elevation: core limits a list to authors of published posts for a viewer without
-		// `list_users`, which drops a member's own row. When the ids come from SpacePress's read rule
-		// (`self`, a filter), each one is a user this viewer may read on core's own item route
-		// (one's own row) or by SpacePress's rule, so core's authors-only default is replaced by them.
-		// Without a `where`/`orderBy`/read rule selection, core's default stays.
+		// `list_users`, which drops a member's own row. When the query runs under SpacePress's read rule
+		// (`self`, a filter), core's authors-only default is replaced by the rule's SQL clauses.
 		unset( $args['has_published_posts'] );
+		if ( $by_keys ) {
+			[$keys, $ordered] = $selection;
+			$include          = empty( $args['include'] ) ? $keys : array_values( array_intersect( $keys, array_map( 'intval', (array) $args['include'] ) ) );
 
-		return array( 'include' => array() === $include ? array( 0 ) : $include ) + ( $ordered ? array( 'orderby' => 'include' ) : array() ) + $args;
+			return array( 'include' => array() === $include ? array( 0 ) : $include ) + ( $ordered ? array( 'orderby' => 'include' ) : array() ) + $args;
+		}
+		$clauses                 = $selection;
+		$token                   = SpacePressQuery::token();
+		$args['sp_clause_token'] = $token;
+		$conn                    = self::plugin()->connection();
+		$apply                   = static function ( \WP_User_Query $query ) use ( $token, $clauses, $conn ): void {
+			if ( ( $query->query_vars['sp_clause_token'] ?? null ) !== $token ) {
+				return;
+			}
+			SpacePressQuery::applyUserQuery( $query, $clauses, $conn );
+		};
+		$cleanup                 = static function ( mixed $response, mixed $server = null, mixed $req = null ) use ( $request, $apply, &$cleanup ): mixed {
+			if ( null !== $req && $req !== $request ) {
+				return $response;
+			}
+			remove_action( 'pre_user_query', $apply, PHP_INT_MAX );
+			remove_filter( 'rest_post_dispatch', $cleanup, PHP_INT_MAX );
+
+			return $response;
+		};
+		add_action( 'pre_user_query', $apply, PHP_INT_MAX );
+		add_filter( 'rest_post_dispatch', $cleanup, PHP_INT_MAX, 3 );
+
+		return $args;
 	}
 
-	/** A users list with `where`/`orderBy`/`search`: run it through SpacePress as the viewer before core's query. */
+	/** A users list with `where`/`orderBy`/`search`: compile SpacePress SQL clauses before core's query. */
 	private static function select( \WP_REST_Request $request ): ?\WP_Error {
 		$collection = self::collection() ?? throw new \LogicException( 'No users kind' );
+		$viewer     = CoreAccess::viewer() ?? new Viewer( null );
+		if ( ! \SpacePress\Extensions::constraintReadsSafe() ) {
+			try {
+				$keys = SpacePressQuery::keys( $collection, $request, $viewer, searched: $searched, force: true, has_sp_params: $has_sp_params );
+			} catch ( HttpError $e ) {
+				return CoreAccess::error( $e );
+			}
+			self::$selected = null === $keys ? null : array( $request, array( $keys, $has_sp_params && null !== $request['orderBy'] ), $searched, true );
+
+			return null;
+		}
+		$conn = self::plugin()->connection();
 		try {
-			$keys = SpacePressQuery::keys( $collection, $request, CoreAccess::viewer() ?? new Viewer( null ), searched: $searched );
+			$clauses = SpacePressQuery::clauses( $collection, $request, $viewer, $conn->wpdb()->users, searched: $searched );
 		} catch ( HttpError $e ) {
 			return CoreAccess::error( $e );
 		}
-		self::$selected = null === $keys ? null : array( $request, $keys, null !== $request['orderBy'], $searched );
+		self::$selected = null === $clauses ? null : array( $request, $clauses, $searched, false );
 
 		return null;
 	}

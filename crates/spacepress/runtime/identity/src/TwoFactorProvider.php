@@ -56,7 +56,7 @@ final class TwoFactorProvider extends \Two_Factor_Provider {
 		}
 		try {
 			// Identity's own limit on second-factor attempts per address, besides Two Factor's per account.
-			Plugin::$security->limit( 'mfa:' . ( $_SERVER['REMOTE_ADDR'] ?? '' ) );
+			Plugin::$security->limit( 'mfa:' . Security::clientIp() );
 			return ( new Mfa( Plugin::$db, Plugin::$security ) )->verify( (int) $user->ID, $code );
 		} catch ( Failure ) {
 			return false;

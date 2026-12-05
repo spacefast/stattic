@@ -194,7 +194,7 @@ fn kind(c: &Collection, schema: &Schema) -> Value {
 }
 
 /// `<dir>/app/`: each page and HTTP route by its URL pattern, most specific first.
-fn routes(app: &App, schema: &Schema, dir: &str) -> Vec<Value> {
+fn routes(app: &App, schema: &Schema, layout: &crate::layout::Layout) -> Vec<Value> {
     app.routes
         .iter()
         .chain(&app.not_found)
@@ -207,7 +207,7 @@ fn routes(app: &App, schema: &Schema, dir: &str) -> Vec<Value> {
                 "type": if route.page.is_some() { "page" } else { "route" },
             });
             if let Some(file) = file {
-                out["file"] = json!(format!("{dir}/{file}"));
+                out["file"] = json!(layout.rel(file));
             }
             if let Some(compiled) = compiled {
                 if !compiled.methods.is_empty() {
@@ -232,7 +232,7 @@ fn routes(app: &App, schema: &Schema, dir: &str) -> Vec<Value> {
                     route
                         .layouts
                         .iter()
-                        .map(|layout| format!("{dir}/{layout}"))
+                        .map(|route_layout| layout.rel(route_layout))
                         .collect::<Vec<_>>()
                 );
             }
@@ -318,7 +318,7 @@ pub(super) fn project_with_layout(schema: &Schema, layout: &crate::layout::Layou
         "globals": globals,
         "actions": actions,
         "jobs": jobs,
-        "routes": schema.app.as_ref().map(|app| routes(app, schema, dir)).unwrap_or_default(),
+        "routes": schema.app.as_ref().map(|app| routes(app, schema, layout)).unwrap_or_default(),
         "files": files,
         // Lowest to highest: an access rule naming a role admits that role and every one after it.
         "roles": crate::schema::ROLES,

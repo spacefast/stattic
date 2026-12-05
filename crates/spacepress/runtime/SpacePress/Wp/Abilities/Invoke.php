@@ -82,11 +82,23 @@ final class Invoke {
 			[$method, $path, $query, $body] = ( $op['call'] )( $input );
 			if ( null !== $body ) {
 				$body = \SpacePress\Seam::inputToJs( $body, $op['bodyShape'] ); }
-			$dispatch = static fn () => $app->invokeResponse( $method, $path, $query, $body, self::viewer(), Register::headers( $op['name'] ) );
-			$response = ( $op['guard'] ?? false ) && in_array( $op['op'], array( 'update', 'delete' ), true )
-				? \SpacePress\Wp\Rev::guarded( $collection, $input['id'] ?? '', $rev, $takeover, self::viewer(), $dispatch, 'update' === $op['op'] ? ( self::object( $input['patch'] ?? null ) ?? array() ) : null )
-				: $dispatch();
-			Register::responded( $response->headers );
+			$previous_bumps = \SpacePress\Live\Versions::request_bumps();
+			\SpacePress\Live\Versions::reset_request_bumps();
+			try {
+				$viewer   = self::viewer();
+				$dispatch = static fn () => $app->invokeResponse( $method, $path, $query, $body, $viewer, Register::headers( $op['name'] ) );
+				$response = ( $op['guard'] ?? false ) && in_array( $op['op'], array( 'update', 'delete' ), true )
+					? \SpacePress\Wp\Rev::guarded( $collection, $input['id'] ?? '', $rev, $takeover, $viewer, $dispatch, 'update' === $op['op'] ? ( self::object( $input['patch'] ?? null ) ?? array() ) : null )
+					: $dispatch();
+				$headers  = $response->headers;
+				$bumped   = \SpacePress\Wp\SyncTransport::viewer_bumps_header( $app->db, $viewer );
+				if ( null !== $bumped ) {
+					$headers[ \SpacePress\Wp\SyncTransport::HEADER_REVISIONS ] = $bumped;
+				}
+				Register::responded( $headers );
+			} finally {
+				\SpacePress\Live\Versions::merge_request_bumps( $previous_bumps );
+			}
 			$data = $response->data;
 			if ( $op['guard'] ?? false ) {
 				// Each row an agent reads or writes carries its `_rev`, as on the API.

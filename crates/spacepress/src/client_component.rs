@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-/// Standard React hooks supported in `"use client"` components (imported from `"react"`).
+/// Standard React hooks supported in Interactivity API `"use client"` components (imported from `"react"`).
 pub const REACT_HOOKS: &[&str] = &["useState", "useEffect", "useRef"];
 
 /// SpacePress-specific client hooks (imported from `"spacepress/react"` or `"@spacepress/client/react"`).
@@ -28,6 +28,21 @@ pub const CLIENT_HOOKS: &[&str] = &[
     "useMount",
     "useEvent",
     "sharedState",
+    "useQuery",
+    "useLive",
+    "useMutation",
+    "uploadFile",
+];
+
+/// Honest signal hooks for `"use interactive"` components (imported from `"spacepress/interactive"`).
+pub const INTERACTIVE_HOOKS: &[&str] = &[
+    "useSignal",
+    "useWatch",
+    "useMount",
+    "useEvent",
+    "useRef",
+    "sharedState",
+    "useQuery",
     "useLive",
     "useMutation",
     "uploadFile",
@@ -36,15 +51,28 @@ pub const CLIENT_HOOKS: &[&str] = &[
 /// All hooks supported by the Interactivity API client component compiler.
 pub const HOOKS: &[&str] = &[
     "useState",
+    "useSignal",
     "useEffect",
+    "useWatch",
     "useMount",
     "useEvent",
     "useRef",
     "sharedState",
+    "useQuery",
     "useLive",
     "useMutation",
     "uploadFile",
 ];
+
+/// A reactive watch callback (`useWatch(fn)` or `useEffect(fn, deps)`).
+#[derive(Debug)]
+pub struct WatchEffect {
+    pub name: String,
+    pub func: Rc<Func>,
+    /// `None` for `useWatch(fn)` or `useEffect(fn)` (auto-tracking reactive watch).
+    /// `Some(exprs)` for `useEffect(fn, [dep1, ...])` (shallow `Object.is` dependency tracking).
+    pub deps: Option<Vec<Expr>>,
+}
 
 /// What a reference in a client component's markup or code reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +106,26 @@ pub enum Binding {
     Item,
 }
 
+/// One `useQuery(...)` / `useLive(...)` subscription in a client component.
+#[derive(Debug, Clone)]
+pub struct LiveQuery {
+    pub field: String,
+    pub kind: String,
+    pub op: String,
+    pub id: Option<Expr>,
+    pub query: Expr,
+    pub enabled: Expr,
+    pub reactive: bool,
+}
+
+/// One `useMutation(api.<action>, { optimistic? })` binding in a client component.
+#[derive(Debug, Clone)]
+pub struct MutationSpec {
+    pub field: String,
+    pub action: String,
+    pub optimistic: Option<Rc<Func>>,
+}
+
 #[derive(Debug, Default)]
 pub struct Analysis {
     /// `<app>/<Component>`.
@@ -93,8 +141,8 @@ pub struct Analysis {
     pub actions: Vec<(String, Rc<Func>)>,
     /// Inline handlers in JSX get a generated name: span → name.
     pub inline: BTreeMap<(u32, u32), String>,
-    /// `useEffect(fn, deps)` (watch) and `useMount(fn)` (init) callbacks.
-    pub watch: Vec<(String, Rc<Func>)>,
+    /// `useEffect(fn, deps)` / `useWatch(fn)` (watch) and `useMount(fn)` / `useEffect(fn, [])` (init) callbacks.
+    pub watch: Vec<WatchEffect>,
     pub init: Vec<(String, Rc<Func>)>,
     /// `useEvent("resize", fn)` / `useEvent("keydown", fn, "document")`: (target, event, callback name).
     pub events: Vec<(String, String, String)>,
@@ -108,12 +156,12 @@ pub struct Analysis {
     pub shared: Vec<(String, Expr)>,
     /// The props the component destructures, in order.
     pub props: Vec<String>,
-    /// `const todos = useLive(api.todos.list({ where, limit }))`: (field, kind, args, enabled).
+    /// `const todos = useQuery(api.todos.list, reactiveArgs)` / `useLive(api.todos.list({ ... }))`.
     /// The field is a context value `{ data, error, loading }` the server seeds and the browser keeps current.
-    pub live: Vec<(String, String, Expr, Expr)>,
-    /// `const add = useMutation(api.actions.addNote)`: (field, action name).
+    pub live: Vec<LiveQuery>,
+    /// `const add = useMutation(api.addNote, { optimistic? })`.
     /// The field is a reactive context object `{ pending, error }`.
-    pub mutations: Vec<(String, String)>,
+    pub mutations: Vec<MutationSpec>,
     /// Each `useRef()` an element's `ref={name}` attached, with that attribute's place in the
     /// source (generator A records them; a conditional's element compiles twice).
     pub refs: BTreeMap<String, (u32, u32)>,
@@ -128,6 +176,7 @@ pub struct Analysis {
 enum IslandLoading {
     Visible,
     Idle,
+    Interaction,
     Media(String),
 }
 
@@ -139,6 +188,7 @@ impl IslandLoading {
                 "eager" => return Ok(None),
                 "visible" => return Ok(Some(Self::Visible)),
                 "idle" => return Ok(Some(Self::Idle)),
+                "interaction" => return Ok(Some(Self::Interaction)),
                 _ => {}
             },
             ExprKind::Object(props) => {
@@ -155,9 +205,24 @@ impl IslandLoading {
         Err(refuse(
             expr.span,
             "invalid islandLoading policy",
-            "export a literal \"visible\", \"idle\", \"eager\", or { media: \"(min-width: 60rem)\" }",
+            "export a literal \"visible\", \"idle\", \"interaction\", \"eager\", or { media: \"(min-width: 60rem)\" }",
         ))
     }
+
+    fn as_loading_str(&self) -> String {
+        match self {
+            Self::Visible => "visible".to_string(),
+            Self::Idle => "idle".to_string(),
+            Self::Interaction => "interaction".to_string(),
+            Self::Media(q) => format!("media:{q}"),
+        }
+    }
+}
+
+/// Parses and validates an `export const islandLoading = ...` initializer into the wire policy
+/// string (`"visible"`, `"idle"`, or `"media:<query>"`; `None` for `"eager"`).
+pub(crate) fn parse_island_loading(expr: &Expr) -> Result<Option<String>> {
+    Ok(IslandLoading::parse(expr)?.map(|policy| policy.as_loading_str()))
 }
 
 pub(crate) fn refuse(span: Span, message: impl Into<String>, help: impl Into<String>) -> Diag {
@@ -194,6 +259,12 @@ pub fn imports(module: &Module, program: &crate::loader::Program) -> ClientImpor
                 if source == crate::loader::REACT_MODULE {
                     if let ImportName::Named(n) = &spec.imported
                         && let Some(h) = REACT_HOOKS.iter().find(|h| **h == n.as_str())
+                    {
+                        hooks.insert(spec.local.clone(), *h);
+                    }
+                } else if crate::loader::is_interactive_module(source) {
+                    if let ImportName::Named(n) = &spec.imported
+                        && let Some(h) = INTERACTIVE_HOOKS.iter().find(|h| **h == n.as_str())
                     {
                         hooks.insert(spec.local.clone(), *h);
                     }
@@ -417,12 +488,12 @@ pub fn analyse(
                     && let Some(h) = hook(callee, &hooks)
                 {
                     match h {
-                        "useState" => {
+                        "useState" | "useSignal" => {
                             let Pat::Arr { elems, rest: None, .. } = pat else {
                                 return Err(refuse(
                                     *span,
-                                    "`useState` returns a pair",
-                                    "write `const [count, setCount] = useState(0)`",
+                                    format!("`{h}` returns a pair"),
+                                    format!("write `const [count, setCount] = {h}(0)`"),
                                 ));
                             };
                             let name = match elems.first() {
@@ -430,8 +501,8 @@ pub fn analyse(
                                 _ => {
                                     return Err(refuse(
                                         *span,
-                                        "`useState` needs a value name",
-                                        "write `const [count, setCount] = useState(0)`",
+                                        format!("`{h}` needs a value name"),
+                                        format!("write `const [count, setCount] = {h}(0)`"),
                                     ));
                                 }
                             };
@@ -442,7 +513,7 @@ pub fn analyse(
                                     return Err(refuse(
                                         *span,
                                         "the setter is a plain name",
-                                        "write `const [count, setCount] = useState(0)`",
+                                        format!("write `const [count, setCount] = {h}(0)`"),
                                     ));
                                 }
                             };
@@ -455,7 +526,7 @@ pub fn analyse(
                                 _ => {
                                     return Err(refuse(
                                         init.span,
-                                        "`useState` takes one initial value",
+                                        format!("`{h}` takes one initial value"),
                                         "pass the value, not a function",
                                     ));
                                 }
@@ -463,7 +534,7 @@ pub fn analyse(
                             if matches!(initial.kind, ExprKind::Func(_)) {
                                 return Err(refuse(
                                     initial.span,
-                                    "lazy `useState(() => …)` isn't supported",
+                                    format!("lazy `{h}(() => …)` isn't supported"),
                                     "pass the initial value itself",
                                 ));
                             }
@@ -474,22 +545,25 @@ pub fn analyse(
                                 a.bindings.insert(s, Binding::Setter { field: name });
                             }
                         }
-                        "useLive" => {
+                        hook_name @ ("useLive" | "useQuery") => {
                             let Pat::Id(name, _) = pat else {
                                 return Err(refuse(
                                     *span,
-                                    "`useLive` is assigned to a name",
-                                    "write `const todos = useLive(api.todos.list({ where: { done: false } }))`",
+                                    format!("`{hook_name}` is assigned to a name"),
+                                    format!(
+                                        "write `const todos = {hook_name}(api.todos.list, {{ where: {{ done: false }} }})`"
+                                    ),
                                 ));
                             };
-                            let help = "import `{ api }` from \"../_generated/api\" and write `useLive(api.todos.list({ where: { done: false }, limit: 20 }))`";
-                            let (first_arg, opt_arg) = match args.as_slice() {
-                                [ArrEl::Item(first)] => (first, None),
-                                [ArrEl::Item(first), opt] => (first, Some(opt)),
+                            let help = format!(
+                                "import `{{ api }}` from \"../_generated/api\" and write `{hook_name}(api.todos.list, {{ where: {{ done: false }}, limit: 20 }})`"
+                            );
+                            let first_arg = match args.first() {
+                                Some(ArrEl::Item(first)) if args.len() <= 3 => first,
                                 _ => {
                                     return Err(refuse(
                                         init.span,
-                                        "`useLive` takes a typed query from `_generated/api` and optional `{ enabled }`",
+                                        format!("`{hook_name}` takes a typed query from `_generated/api`"),
                                         help,
                                     ));
                                 }
@@ -497,63 +571,89 @@ pub fn analyse(
                             if let ExprKind::Str(k) = &first_arg.kind {
                                 return Err(refuse(
                                     first_arg.span,
-                                    "`useLive` takes a typed query from `_generated/api`, not a string",
+                                    format!("`{hook_name}` takes a typed query from `_generated/api`, not a string"),
                                     format!(
-                                        "import `{{ api }}` from \"../_generated/api\" and write `useLive(api.{k}.list({{ limit: 20 }}))`"
+                                        "import `{{ api }}` from \"../_generated/api\" and write `{hook_name}(api.{k}.list({{ limit: 20 }}))`"
                                     ),
                                 ));
                             }
-                            let (kind, query) = match &first_arg.kind {
+                            let parse_options = |opt: Option<&ArrEl>| -> Result<Expr> {
+                                match opt {
+                                    None => Ok(Expr {
+                                        kind: ExprKind::Bool(true),
+                                        span: init.span,
+                                    }),
+                                    Some(ArrEl::Item(Expr {
+                                        kind: ExprKind::Object(props),
+                                        span: ospan,
+                                    })) => {
+                                        let mut enabled = Expr {
+                                            kind: ExprKind::Bool(true),
+                                            span: *ospan,
+                                        };
+                                        for p in props {
+                                            match p {
+                                                Prop::KV(PropKey::Static(k), v) if k == "enabled" => {
+                                                    enabled = v.clone();
+                                                }
+                                                _ => {
+                                                    return Err(refuse(
+                                                        *ospan,
+                                                        format!("`{hook_name}` options are `{{ enabled }}`"),
+                                                        "the server's answer seeds the read, so there is no `seed` option",
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                        Ok(enabled)
+                                    }
+                                    Some(ArrEl::Item(o)) | Some(ArrEl::Spread(o)) => Err(refuse(
+                                        o.span,
+                                        format!("`{hook_name}` options are an object"),
+                                        "write `{ enabled: false }`",
+                                    )),
+                                }
+                            };
+                            let empty_obj = |s: Span| Expr {
+                                kind: ExprKind::Object(Vec::new()),
+                                span: s,
+                            };
+                            let (kind, op, id_expr, query, enabled) = match &first_arg.kind {
+                                // Form 1: `useQuery(api.<kind>.list(args?), { enabled }?)` / `.get(id, args?)` / `.count(args?)`
                                 ExprKind::Call {
                                     callee,
-                                    args: list_args,
+                                    args: call_args,
                                     optional: false,
                                     ..
-                                } => match &callee.kind {
-                                    ExprKind::Member {
-                                        obj,
-                                        prop,
-                                        optional: false,
-                                        ..
-                                    } if prop == "list" => match &obj.kind {
+                                } => {
+                                    if args.len() > 2 {
+                                        return Err(refuse(
+                                            init.span,
+                                            format!(
+                                                "`{hook_name}` takes a typed query from `_generated/api` and optional `{{ enabled }}`"
+                                            ),
+                                            help,
+                                        ));
+                                    }
+                                    let (kind, op) = match &callee.kind {
                                         ExprKind::Member {
-                                            obj: root,
-                                            prop: kind,
+                                            obj,
+                                            prop,
                                             optional: false,
                                             ..
-                                        } => match &root.kind {
-                                            ExprKind::Ident(api_name)
-                                                if a.bindings.get(api_name) == Some(&Binding::GeneratedApi) =>
-                                            {
-                                                let query = match list_args.as_slice() {
-                                                    [] => Expr {
-                                                        kind: ExprKind::Object(Vec::new()),
-                                                        span: first_arg.span,
-                                                    },
-                                                    [ArrEl::Item(q)] => q.clone(),
-                                                    [ArrEl::Spread(x), ..] => {
-                                                        return Err(refuse(
-                                                            x.span,
-                                                            "`useLive` takes its query as an object",
-                                                            help,
-                                                        ));
-                                                    }
-                                                    _ => {
-                                                        return Err(refuse(
-                                                            first_arg.span,
-                                                            format!(
-                                                                "`api.{kind}.list()` takes an optional query object"
-                                                            ),
-                                                            help,
-                                                        ));
-                                                    }
-                                                };
-                                                (kind.clone(), query)
+                                        } if matches!(prop.as_str(), "list" | "get" | "count") => match &obj.kind {
+                                            ExprKind::Member {
+                                                obj: root,
+                                                prop: kind,
+                                                optional: false,
+                                                ..
+                                            } if matches!(&root.kind, ExprKind::Ident(api_name) if a.bindings.get(api_name) == Some(&Binding::GeneratedApi)) => {
+                                                (kind.clone(), prop.clone())
                                             }
                                             _ => {
                                                 return Err(refuse(
                                                     first_arg.span,
-                                                    "`useLive` takes a typed query from `_generated/api`",
+                                                    format!("`{hook_name}` takes a typed query from `_generated/api`"),
                                                     help,
                                                 ));
                                             }
@@ -561,86 +661,153 @@ pub fn analyse(
                                         _ => {
                                             return Err(refuse(
                                                 first_arg.span,
-                                                "`useLive` takes a typed query from `_generated/api`",
+                                                format!(
+                                                    "`{hook_name}` takes an `api.<kind>.list(...)`, `.get(...)`, or `.count(...)` query"
+                                                ),
                                                 help,
                                             ));
                                         }
-                                    },
-                                    _ => {
-                                        return Err(refuse(
-                                            first_arg.span,
-                                            "`useLive` takes an `api.<kind>.list(...)` query",
-                                            help,
-                                        ));
-                                    }
-                                },
+                                    };
+                                    let (id_expr, query) = if op == "get" {
+                                        match call_args.as_slice() {
+                                            [ArrEl::Item(id)] => (Some(id.clone()), empty_obj(first_arg.span)),
+                                            [ArrEl::Item(id), ArrEl::Item(q)] => (Some(id.clone()), q.clone()),
+                                            _ => {
+                                                return Err(refuse(
+                                                    first_arg.span,
+                                                    format!("`api.{kind}.get()` takes an id and optional query object"),
+                                                    help,
+                                                ));
+                                            }
+                                        }
+                                    } else {
+                                        match call_args.as_slice() {
+                                            [] => (None, empty_obj(first_arg.span)),
+                                            [ArrEl::Item(q)] => (None, q.clone()),
+                                            [ArrEl::Spread(x), ..] => {
+                                                return Err(refuse(
+                                                    x.span,
+                                                    format!("`{hook_name}` takes its query as an object"),
+                                                    help,
+                                                ));
+                                            }
+                                            _ => {
+                                                return Err(refuse(
+                                                    first_arg.span,
+                                                    format!("`api.{kind}.{op}()` takes an optional query object"),
+                                                    help,
+                                                ));
+                                            }
+                                        }
+                                    };
+                                    let enabled = parse_options(args.get(1))?;
+                                    (kind, op, id_expr, query, enabled)
+                                }
+                                // Form 2 (Convex-style): `useQuery(api.<kind>.list, reactiveArgs?, { enabled }?)`
+                                ExprKind::Member {
+                                    obj,
+                                    prop,
+                                    optional: false,
+                                    ..
+                                } if matches!(prop.as_str(), "list" | "get" | "count") => {
+                                    let kind = match &obj.kind {
+                                        ExprKind::Member {
+                                            obj: root,
+                                            prop: kind,
+                                            optional: false,
+                                            ..
+                                        } if matches!(&root.kind, ExprKind::Ident(api_name) if a.bindings.get(api_name) == Some(&Binding::GeneratedApi)) => {
+                                            kind.clone()
+                                        }
+                                        _ => {
+                                            return Err(refuse(
+                                                first_arg.span,
+                                                format!("`{hook_name}` takes a typed query from `_generated/api`"),
+                                                help,
+                                            ));
+                                        }
+                                    };
+                                    let op = prop.clone();
+                                    let (id_expr, query, skipped) = match args.get(1) {
+                                        None => {
+                                            if op == "get" {
+                                                return Err(refuse(
+                                                    init.span,
+                                                    format!("`{hook_name}(api.{kind}.get, id)` takes an id argument"),
+                                                    help,
+                                                ));
+                                            }
+                                            (None, empty_obj(first_arg.span), false)
+                                        }
+                                        Some(ArrEl::Item(Expr {
+                                            kind: ExprKind::Str(s), ..
+                                        })) if s == "skip" => (None, empty_obj(first_arg.span), true),
+                                        Some(ArrEl::Item(Expr {
+                                            kind: ExprKind::Null | ExprKind::Undefined | ExprKind::Bool(false),
+                                            ..
+                                        })) => (None, empty_obj(first_arg.span), true),
+                                        Some(ArrEl::Item(arg2)) => {
+                                            if op == "get" {
+                                                (Some(arg2.clone()), empty_obj(first_arg.span), false)
+                                            } else {
+                                                (None, arg2.clone(), false)
+                                            }
+                                        }
+                                        Some(ArrEl::Spread(x)) => {
+                                            return Err(refuse(
+                                                x.span,
+                                                format!("`{hook_name}` takes its query as an object"),
+                                                help,
+                                            ));
+                                        }
+                                    };
+                                    let enabled = if skipped {
+                                        Expr {
+                                            kind: ExprKind::Bool(false),
+                                            span: init.span,
+                                        }
+                                    } else {
+                                        parse_options(args.get(2))?
+                                    };
+                                    (kind, op, id_expr, query, enabled)
+                                }
                                 _ => {
                                     return Err(refuse(
                                         first_arg.span,
-                                        "`useLive` takes a typed query from `_generated/api`",
+                                        format!("`{hook_name}` takes a typed query from `_generated/api`"),
                                         help,
                                     ));
                                 }
                             };
-                            // The browser subscribes to the read the server answered: its arguments
-                            // come from props and literals, which both sides have.
-                            let mut fixed = true;
-                            visit(&query, &mut |x| {
-                                if let ExprKind::Ident(n) = &x.kind
-                                    && !matches!(
-                                        a.bindings.get(n),
-                                        Some(Binding::Prop) | Some(Binding::Static(_)) | None
-                                    )
-                                {
-                                    fixed = false;
-                                }
-                                if matches!(x.kind, ExprKind::Func(_) | ExprKind::Await(_)) {
-                                    fixed = false;
-                                }
-                            });
-                            if !fixed {
+                            // Reactive `useState` / derived / prop / computed arguments are supported!
+                            // Only async awaits and function literals inside query arguments are refused.
+                            let mut invalid_arg: Option<Span> = None;
+                            for expr in [&query, &enabled].into_iter().chain(id_expr.iter()) {
+                                visit(expr, &mut |x| {
+                                    if matches!(x.kind, ExprKind::Func(_) | ExprKind::Await(_)) {
+                                        invalid_arg.get_or_insert(x.span);
+                                    }
+                                });
+                            }
+                            if let Some(bad_span) = invalid_arg {
                                 return Err(refuse(
-                                    query.span,
-                                    "a `useLive` query reads props and literals only",
-                                    "pass what the query depends on as a prop; a query that follows state changes isn't supported yet",
+                                    bad_span,
+                                    format!("`{hook_name}` arguments must be synchronous data values"),
+                                    "pass state, props, derived values, or plain objects/literals as query arguments",
                                 ));
                             }
-                            let enabled = match opt_arg {
-                                None => Expr {
-                                    kind: ExprKind::Bool(true),
-                                    span: init.span,
-                                },
-                                Some(ArrEl::Item(Expr {
-                                    kind: ExprKind::Object(props),
-                                    span: ospan,
-                                })) => {
-                                    let mut enabled = Expr {
-                                        kind: ExprKind::Bool(true),
-                                        span: *ospan,
-                                    };
-                                    for p in props {
-                                        match p {
-                                            Prop::KV(PropKey::Static(k), v) if k == "enabled" => enabled = v.clone(),
-                                            _ => {
-                                                return Err(refuse(
-                                                    *ospan,
-                                                    "`useLive` options are `{ enabled }`",
-                                                    "the server's answer seeds the read, so there is no `seed` option",
-                                                ));
-                                            }
-                                        }
-                                    }
-                                    enabled
-                                }
-                                Some(ArrEl::Item(o)) | Some(ArrEl::Spread(o)) => {
-                                    return Err(refuse(
-                                        o.span,
-                                        "`useLive` options are an object",
-                                        "write `{ enabled: false }`",
-                                    ));
-                                }
-                            };
-                            a.live.push((name.clone(), kind, query, enabled));
+                            let reactive = a.reactive(&query)
+                                || a.reactive(&enabled)
+                                || id_expr.as_ref().is_some_and(|id| a.reactive(id));
+                            a.live.push(LiveQuery {
+                                field: name.clone(),
+                                kind,
+                                op,
+                                id: id_expr,
+                                query,
+                                enabled,
+                                reactive,
+                            });
                             a.bindings.insert(name.clone(), Binding::State { setter: None });
                         }
                         "useMutation" => {
@@ -653,12 +820,16 @@ pub fn analyse(
                             };
                             let help =
                                 "import `{ api }` from \"#sp/api\" and write `const save = useMutation(api.saveNote)`";
-                            let [ArrEl::Item(arg)] = args.as_slice() else {
-                                return Err(refuse(
-                                    init.span,
-                                    "`useMutation` takes an action reference from `#sp/api`",
-                                    help,
-                                ));
+                            let (arg, opt_arg) = match args.as_slice() {
+                                [ArrEl::Item(arg)] => (arg, None),
+                                [ArrEl::Item(arg), opt] => (arg, Some(opt)),
+                                _ => {
+                                    return Err(refuse(
+                                        init.span,
+                                        "`useMutation` takes an action reference from `#sp/api` and optional `{ optimistic }`",
+                                        help,
+                                    ));
+                                }
                             };
                             let action_name = match &arg.kind {
                                 ExprKind::Member {
@@ -713,7 +884,58 @@ pub fn analyse(
                                 }
                                 return Err(d);
                             }
-                            a.mutations.push((name.clone(), action_name.clone()));
+                            let optimistic = match opt_arg {
+                                None => None,
+                                Some(ArrEl::Item(Expr {
+                                    kind: ExprKind::Object(props),
+                                    span: ospan,
+                                })) => {
+                                    let mut found = None;
+                                    for p in props {
+                                        match p {
+                                            Prop::KV(PropKey::Static(k), v) if k == "optimistic" => match &v.kind {
+                                                ExprKind::Func(f) => {
+                                                    if f.is_async || f.is_generator {
+                                                        return Err(refuse(
+                                                            f.span,
+                                                            "`optimistic` must be synchronous",
+                                                            "apply optimistic cache updates synchronously so the UI updates with 0 ms latency",
+                                                        ));
+                                                    }
+                                                    found = Some(f.clone());
+                                                }
+                                                _ => {
+                                                    return Err(refuse(
+                                                        v.span,
+                                                        "`optimistic` must be a function `(store, args) => { ... }`",
+                                                        "write `{ optimistic(store, args) { store.setQuery(...); } }`",
+                                                    ));
+                                                }
+                                            },
+                                            _ => {
+                                                return Err(refuse(
+                                                    *ospan,
+                                                    "`useMutation` options are `{ optimistic }`",
+                                                    "write `useMutation(api.saveNote, { optimistic(store, args) { ... } })`",
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    found
+                                }
+                                Some(ArrEl::Item(o)) | Some(ArrEl::Spread(o)) => {
+                                    return Err(refuse(
+                                        o.span,
+                                        "`useMutation` options are an object `{ optimistic }`",
+                                        "write `useMutation(api.saveNote, { optimistic(store, args) { ... } })`",
+                                    ));
+                                }
+                            };
+                            a.mutations.push(MutationSpec {
+                                field: name.clone(),
+                                action: action_name.clone(),
+                                optimistic,
+                            });
                             a.bindings.insert(name.clone(), Binding::Mutation(action_name));
                         }
                         "useRef" => {
@@ -781,6 +1003,21 @@ pub fn analyse(
                     }
                 };
                 match hook(callee, &hooks) {
+                    Some("useWatch") => {
+                        if args.len() != 1 {
+                            return Err(refuse(
+                                e.span,
+                                "`useWatch` takes one callback function",
+                                "write `useWatch(() => { … })` — it tracks every signal it reads automatically",
+                            ));
+                        }
+                        n += 1;
+                        a.watch.push(WatchEffect {
+                            name: format!("watch{n}"),
+                            func: callback(0)?,
+                            deps: None,
+                        });
+                    }
                     Some("useEffect") => {
                         if args.len() > 2 {
                             return Err(refuse(
@@ -790,7 +1027,51 @@ pub fn analyse(
                             ));
                         }
                         n += 1;
-                        a.watch.push((format!("effect{n}"), callback(0)?));
+                        let func = callback(0)?;
+                        match args.get(1) {
+                            None => {
+                                a.watch.push(WatchEffect {
+                                    name: format!("effect{n}"),
+                                    func,
+                                    deps: None,
+                                });
+                            }
+                            Some(ArrEl::Item(Expr {
+                                kind: ExprKind::Array(elems),
+                                ..
+                            })) => {
+                                if elems.is_empty() {
+                                    // `useEffect(fn, [])` runs once on mount with cleanup on unmount.
+                                    a.init.push((format!("effect{n}"), func));
+                                } else {
+                                    let mut deps = Vec::with_capacity(elems.len());
+                                    for el in elems {
+                                        match el {
+                                            ArrEl::Item(expr) => deps.push(expr.clone()),
+                                            ArrEl::Spread(expr) => {
+                                                return Err(refuse(
+                                                    expr.span,
+                                                    "`useEffect` dependency list can't use spread syntax",
+                                                    "list each dependency explicitly: `useEffect(() => { … }, [a, b])`",
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    a.watch.push(WatchEffect {
+                                        name: format!("effect{n}"),
+                                        func,
+                                        deps: Some(deps),
+                                    });
+                                }
+                            }
+                            Some(ArrEl::Item(other)) | Some(ArrEl::Spread(other)) => {
+                                return Err(refuse(
+                                    other.span,
+                                    "`useEffect` dependencies must be an array literal",
+                                    "write `useEffect(() => { … }, [count])` or `useWatch(() => { … })`",
+                                ));
+                            }
+                        }
                     }
                     Some("useMount") => {
                         n += 1;
@@ -938,8 +1219,8 @@ pub fn analyse(
     if let Some(err) = upload_err {
         return Err(err);
     }
-    for (_, action) in &a.mutations {
-        called.insert(action.clone());
+    for m in &a.mutations {
+        called.insert(m.action.clone());
     }
     if a.loading.is_some() && a.needs_eager_bindings(f) {
         a.loading = None;
@@ -1084,6 +1365,11 @@ impl Analysis {
         self.loading.is_some()
     }
 
+    /// Whether any `useEffect(fn, [deps...])` uses shallow dependency equality tracking.
+    pub fn has_dep_effects(&self) -> bool {
+        self.watch.iter().any(|w| w.deps.is_some())
+    }
+
     fn state_source(&self) -> Result<String> {
         let mut out = String::from("{\n");
         for (name, init) in &self.shared {
@@ -1103,31 +1389,46 @@ impl Analysis {
         let Some(policy) = &self.loading else { return Ok(None) };
         let policy = serde_json::to_string(policy).expect("loading policy");
         let names = |items: &[(String, Rc<Func>)]| items.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        let mut watches: Vec<String> = self.watch.iter().map(|w| w.name.clone()).collect();
         let mut mounts = names(&self.init);
-        mounts.extend(self.live.iter().map(|(field, ..)| format!("live_{field}")));
+        if self.has_dep_effects() {
+            mounts.push("__spCleanup".to_string());
+        }
+        for q in &self.live {
+            if q.reactive {
+                watches.push(format!("live_{}", q.field));
+            } else {
+                mounts.push(format!("live_{}", q.field));
+            }
+        }
         Ok(Some(format!(
             "import {{ store, getContext, getConfig, withScope }} from '@wordpress/interactivity';\nimport {{ deferredIsland }} from '@spacepress/defer';\nconst ns = {};\nconst {{ state }} = store(ns, {{ state: {} }});\ndeferredIsland(ns, {policy}, () => import({}), {}, {}, {});\n",
             js_str(&self.namespace),
             self.state_source()?,
             js_str(implementation),
             serde_json::to_string(&names(&self.actions)).unwrap(),
-            serde_json::to_string(&names(&self.watch)).unwrap(),
+            serde_json::to_string(&watches).unwrap(),
             serde_json::to_string(&mounts).unwrap(),
         )))
     }
 
     /// The store module (plain JavaScript).
     pub fn store(&self) -> Result<String> {
-        let mut out =
-            String::from("// Generated by `spacepress build` from a \"use client\" component. Do not edit.\n");
+        let mut out = String::from("// Generated by `spacepress build` from an interactive component. Do not edit.\n");
         out.push_str(
             "import { store, getContext, getElement, getConfig, withScope, withSyncEvent } from \"@wordpress/interactivity\";\n\n",
         );
         if !self.live.is_empty() {
-            out.push_str("import { live } from \"@spacepress/live\";\n");
+            let has_reactive = self.live.iter().any(|q| q.reactive);
+            let has_static = self.live.iter().any(|q| !q.reactive);
+            match (has_static, has_reactive) {
+                (true, true) => out.push_str("import { live, liveWatch } from \"@spacepress/live\";\n"),
+                (false, true) => out.push_str("import { liveWatch } from \"@spacepress/live\";\n"),
+                _ => out.push_str("import { live } from \"@spacepress/live\";\n"),
+            }
         }
-        // Server actions and file uploads run through the app's typed client, with the REST root
-        // and nonce the page prints for `@spacepress/client`.
+        // Server actions and file uploads run through the app's single per-page typed client, with
+        // the REST root and nonce the page prints for `@spacepress/client`.
         let uses_client = !self.server_actions.is_empty() || !self.file_uploads.is_empty();
         if uses_client {
             out.push_str("import { createClient } from \"@spacepress/client\";\n");
@@ -1139,19 +1440,24 @@ impl Analysis {
             // nested client component (its own root) is never this component's ref.
             out.push_str("const attached = (name) => {\n  const root = getElement().ref?.closest(\"[data-wp-interactive]\");\n  if (!root) return null;\n  const selector = `[data-sp-ref=\"${name}\"]`;\n  if (root.matches(selector)) return root;\n  for (const element of root.querySelectorAll(selector)) {\n    if (element.closest(\"[data-wp-interactive]\") === root) return element;\n  }\n  return null;\n};\n");
         }
+        if self.has_dep_effects() {
+            out.push_str(
+                "const __spEffects = new WeakMap();\nconst __spDepBegin = (key, deps) => {\n  const el = getElement().ref ?? getContext();\n  if (!el) return null;\n  let map = __spEffects.get(el);\n  if (!map) { map = new Map(); __spEffects.set(el, map); }\n  const prev = map.get(key);\n  if (prev && prev.deps.length === deps.length && deps.every((v, i) => Object.is(v, prev.deps[i]))) return null;\n  if (typeof prev?.cleanup === \"function\") { const fn = prev.cleanup; prev.cleanup = undefined; fn(); }\n  const entry = { deps, cleanup: undefined };\n  map.set(key, entry);\n  return entry;\n};\nconst __spDepEffect = (key, deps, run) => {\n  const entry = __spDepBegin(key, deps);\n  if (!entry) return;\n  entry.cleanup = run();\n};\n",
+            );
+        }
         if uses_client {
-            out.push_str("let client;\n");
+            out.push_str("const __spClient = () => (globalThis[Symbol.for(\"sp/pageClient\")] ??= createClient());\n");
             if !self.server_actions.is_empty() {
-                out.push_str("const call = (name, input) => (client ??= createClient()).actions[name](input);\n");
+                out.push_str("const call = (name, input) => __spClient().actions[name](input);\n");
             }
             if !self.mutations.is_empty() {
                 out.push_str(
-                    "const __spMutate = async (state, name, input) => {\n  state.pending = true;\n  state.error = undefined;\n  try {\n    return await call(name, input);\n  } catch (e) {\n    state.error = { code: e?.code ?? \"error\", message: e?.message ?? String(e) };\n    throw e;\n  } finally {\n    state.pending = false;\n  }\n};\n",
+                    "const __spMutate = async (state, name, input, optimistic) => {\n  state.pending = true;\n  state.error = undefined;\n  const client = __spClient();\n  const updates = [];\n  if (typeof optimistic === \"function\") {\n    const apply = (query, updater) => updates.push(client.cache.optimistic(query, updater));\n    const store = Object.assign(apply, {\n      getQuery: (query) => client.cache.get(query),\n      setQuery: (query, valueOrUpdater) => updates.push(client.cache.set(query, valueOrUpdater)),\n      update: apply,\n      updateKind: (kind, updater) => updates.push(client.cache.updateKind(kind, updater)),\n      invalidate: (topics) => client.cache.invalidate(topics),\n    });\n    try {\n      optimistic(store, input);\n    } catch (e) {\n      for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();\n      state.pending = false;\n      throw e;\n    }\n  }\n  try {\n    const result = await client.actions[name](input);\n    for (const u of updates) u.settle();\n    return result;\n  } catch (e) {\n    for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();\n    state.error = { code: e?.code ?? \"error\", message: e?.message ?? String(e) };\n    throw e;\n  } finally {\n    state.pending = false;\n  }\n};\n",
                 );
             }
             if !self.file_uploads.is_empty() {
                 out.push_str(
-                    "const __spUpload = (bucket, file, opts) => (client ??= createClient()).files[bucket].upload(file, opts);\n",
+                    "const __spUpload = (bucket, file, opts) => __spClient().files[bucket].upload(file, opts);\n",
                 );
             }
             out.push('\n');
@@ -1165,20 +1471,88 @@ impl Analysis {
             out.push_str(&self.function(name, f, "    ")?);
         }
         out.push_str("  },\n  callbacks: {\n");
-        for (name, f) in self.watch.iter().chain(&self.init) {
+        for effect in &self.watch {
+            match &effect.deps {
+                None => out.push_str(&self.function(&effect.name, &effect.func, "    ")?),
+                Some(deps) => out.push_str(&self.dep_effect_function(&effect.name, &effect.func, deps, "    ")?),
+            }
+        }
+        for (name, f) in &self.init {
             out.push_str(&self.function(name, f, "    ")?);
         }
-        // Each `useLive` field subscribes when its element hydrates, to the read whose answer the
-        // server put in context (its descriptor and token beside it), and stops when it goes.
-        for (field, _, _, _) in &self.live {
-            let _ = writeln!(
-                out,
-                "    live_{field}() {{\n      const context = getContext();\n      return live(context, {});\n    }},",
-                js_str(field)
+        if self.has_dep_effects() {
+            out.push_str(
+                "    __spCleanup() {\n      const el = getElement().ref ?? getContext();\n      if (!el) return;\n      return () => {\n        const map = __spEffects.get(el);\n        if (!map) return;\n        for (const entry of map.values()) {\n          if (typeof entry.cleanup === \"function\") entry.cleanup();\n        }\n        __spEffects.delete(el);\n      };\n    },\n",
             );
+        }
+        // Each `useQuery` / `useLive` field subscribes when its element hydrates (and re-subscribes
+        // automatically whenever reactive arguments change, cancelling stale in-flight requests).
+        for q in &self.live {
+            if q.reactive {
+                let query_js = self.js(&q.query, &Scope::default())?;
+                let enabled_js = self.js(&q.enabled, &Scope::default())?;
+                let id_js = match &q.id {
+                    Some(id) => self.js(id, &Scope::default())?,
+                    None => "undefined".to_string(),
+                };
+                let _ = writeln!(
+                    out,
+                    "    live_{}() {{\n      const context = getContext();\n      const {{ ref }} = getElement();\n      return liveWatch(context, ref, {}, {}, {}, {query_js}, {enabled_js}, {id_js});\n    }},",
+                    q.field,
+                    js_str(&q.field),
+                    js_str(&q.kind),
+                    js_str(&q.op),
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    live_{}() {{\n      const context = getContext();\n      return live(context, {});\n    }},",
+                    q.field,
+                    js_str(&q.field)
+                );
+            }
         }
         out.push_str("  },\n});\n");
         Ok(out)
+    }
+
+    /// A dependency-tracked `useEffect(fn, [dep1, ...])` callback: reads all dependencies synchronously
+    /// inside `data-wp-watch` so Preact Signals subscribes to them, then runs the effect only when
+    /// `Object.is` detects a change in any dependency. Async effects compile to generator callbacks
+    /// (`yield`) so `@wordpress/interactivity` restores component scope across every suspension.
+    fn dep_effect_function(&self, name: &str, f: &Func, deps: &[Expr], pad: &str) -> Result<String> {
+        let mut scope = Scope::default();
+        let params = self.params(f, &mut scope)?.join(", ");
+        scope.awaits = if f.is_async { Awaits::Yield } else { Awaits::Refuse };
+        let inner = format!("{pad}  ");
+        let dep_list = deps
+            .iter()
+            .map(|d| self.js(d, &Scope::default()))
+            .collect::<Result<Vec<_>>>()?
+            .join(", ");
+        if f.is_async {
+            let body = match &f.body {
+                FnBody::Expr(e) => format!("{inner}{};\n", self.js(e, &scope)?),
+                FnBody::Block(stmts) => self.stmts(stmts, &mut scope, &inner)?,
+            };
+            let source = format!("{dep_list}\n{params}\n{body}");
+            let prologue = prologue(&source, &inner);
+            return Ok(format!(
+                "{pad}*{name}({params}) {{\n{prologue}{inner}const __spNext = [{dep_list}];\n{inner}if (!__spDepBegin({}, __spNext)) return;\n{body}{pad}}},\n",
+                js_str(name),
+            ));
+        }
+        let body_indent = format!("{inner}  ");
+        let body = match &f.body {
+            FnBody::Expr(e) => format!("{body_indent}return {};\n", self.js(e, &scope)?),
+            FnBody::Block(stmts) => self.stmts(stmts, &mut scope, &body_indent)?,
+        };
+        let source = format!("{dep_list}\n{params}\n{body}");
+        let prologue = prologue(&source, &inner);
+        Ok(format!(
+            "{pad}{name}() {{\n{prologue}{inner}const __spNext = [{dep_list}];\n{inner}__spDepEffect({}, __spNext, ({params}) => {{\n{body}{inner}}});\n{pad}}},\n",
+            js_str(name),
+        ))
     }
 
     /// One action or callback: an async handler is a generator (each `await` a `yield`), and a
@@ -1818,6 +2192,67 @@ impl Analysis {
                         prop,
                         optional: false,
                         ..
+                    } if matches!(prop.as_str(), "list" | "get" | "count")
+                        && matches!(
+                            &obj.kind,
+                            ExprKind::Member {
+                                obj: root,
+                                optional: false,
+                                ..
+                            } if matches!(&root.kind, ExprKind::Ident(api_name) if !scope.locals.contains(api_name) && self.bindings.get(api_name) == Some(&Binding::GeneratedApi))
+                        ) =>
+                    {
+                        let ExprKind::Member { prop: kind, .. } = &obj.kind else {
+                            unreachable!()
+                        };
+                        match prop.as_str() {
+                            "get" => match args.as_slice() {
+                                [ArrEl::Item(id)] => format!(
+                                    "({{ __sp: \"query\", kind: {}, op: \"get\", id: {}, args: {{}} }})",
+                                    js_str(kind),
+                                    js(id)?
+                                ),
+                                [ArrEl::Item(id), ArrEl::Item(q)] => format!(
+                                    "({{ __sp: \"query\", kind: {}, op: \"get\", id: {}, args: {} }})",
+                                    js_str(kind),
+                                    js(id)?,
+                                    js(q)?
+                                ),
+                                _ => {
+                                    return Err(refuse(
+                                        e.span,
+                                        format!("`api.{kind}.get()` takes an id and optional query object"),
+                                        format!("write `api.{kind}.get(id)`"),
+                                    ));
+                                }
+                            },
+                            op => match args.as_slice() {
+                                [] => format!(
+                                    "({{ __sp: \"query\", kind: {}, op: {}, args: {{}} }})",
+                                    js_str(kind),
+                                    js_str(op)
+                                ),
+                                [ArrEl::Item(q)] => format!(
+                                    "({{ __sp: \"query\", kind: {}, op: {}, args: {} }})",
+                                    js_str(kind),
+                                    js_str(op),
+                                    js(q)?
+                                ),
+                                _ => {
+                                    return Err(refuse(
+                                        e.span,
+                                        format!("`api.{kind}.{op}()` takes an optional query object"),
+                                        format!("write `api.{kind}.{op}({{ ... }})`"),
+                                    ));
+                                }
+                            },
+                        }
+                    }
+                    ExprKind::Member {
+                        obj,
+                        prop,
+                        optional: false,
+                        ..
                     } if matches!(&obj.kind, ExprKind::Ident(n) if !scope.locals.contains(n) && matches!(self.bindings.get(n), Some(Binding::Mutation(_)))) =>
                     {
                         let ExprKind::Ident(n) = &obj.kind else { unreachable!() };
@@ -1837,7 +2272,19 @@ impl Analysis {
                                         ));
                                     }
                                 };
-                                format!("__spMutate(context.{n}, {}, {input})", js_str(action))
+                                let optimistic_js = self
+                                    .mutations
+                                    .iter()
+                                    .find(|m| m.field == *n)
+                                    .and_then(|m| m.optimistic.as_ref())
+                                    .map(|f| self.callback(f, scope, "      "))
+                                    .transpose()?;
+                                match optimistic_js {
+                                    Some(opt) => {
+                                        format!("__spMutate(context.{n}, {}, {input}, ({opt}))", js_str(action))
+                                    }
+                                    None => format!("__spMutate(context.{n}, {}, {input})", js_str(action)),
+                                }
                             }
                             "reset" => format!("(context.{n}.error = undefined)"),
                             _ => {

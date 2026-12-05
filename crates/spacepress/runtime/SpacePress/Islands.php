@@ -18,6 +18,173 @@ final class Islands {
 	/** @var array<string, true> namespaces rendered by this request */
 	private static array $used = array();
 
+	/** @var array<string, true> Tier 3 React 19 island namespaces rendered by this request */
+	private static array $used_react = array();
+
+	/** @var array<string, array{rel: string, href: string}> link tags queued for React 19 islands */
+	private static array $react_links = array();
+
+	/** Resets per-request island tracking (used by tests). */
+	public static function reset(): void {
+		self::$used        = array();
+		self::$used_react  = array();
+		self::$react_links = array();
+		self::$client_used = false;
+	}
+
+	/** Records that this request needs a Tier 3 React 19 island's frontend hydration bundle. */
+	public static function useReactIsland( string $namespace ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches existing camelCase public API and context() parameter name.
+		self::$used_react[ $namespace ] = true;
+		static $hooked                  = false;
+		if ( ! $hooked && function_exists( 'add_action' ) ) {
+			$hooked = true;
+			add_action( 'wp_footer', array( self::class, 'enqueue' ), 1 );
+		}
+	}
+
+	/** @return list<string> */
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing camelCase public API on Islands.
+	public static function usedReactIslands(): array {
+		return array_keys( self::$used_react );
+	}
+
+	/**
+	 * Deterministic canonical digest for looking up build-time `renderToString` SSR HTML.
+	 * Matches `loader::react_ssr_key` in Rust byte for byte.
+	 */
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing camelCase public API on Islands.
+	public static function reactSsrKey( mixed $props, bool $has_children ): string {
+		$canonical = self::canonicalize_json( $props );
+		if ( array() === $canonical ) {
+			$json = '{}';
+		} else {
+			$json = (string) json_encode( $canonical, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+		}
+
+		return substr( hash( 'sha256', ( $has_children ? '1:' : '0:' ) . $json ), 0, 16 );
+	}
+
+	/** Recursively normalizes associative arrays / JsObjects to key-sorted plain values for JSON hashing. */
+	private static function canonicalize_json( mixed $value ): mixed {
+		$is_object = false;
+		if ( $value instanceof JsObject ) {
+			$value     = $value->p;
+			$is_object = true;
+		} elseif ( $value instanceof JsArray ) {
+			$value = $value->a;
+		} elseif ( $value instanceof \stdClass ) {
+			$value     = (array) $value;
+			$is_object = true;
+		}
+		if ( ! is_array( $value ) ) {
+			return $value;
+		}
+		if ( array() === $value ) {
+			return $is_object ? new \stdClass() : array();
+		}
+		if ( ! $is_object && array_is_list( $value ) ) {
+			return array_map( array( self::class, 'canonicalize_json' ), $value );
+		}
+		ksort( $value );
+		$out = array();
+		foreach ( $value as $k => $v ) {
+			if ( JsUndefined::Value === $v ) {
+				continue;
+			}
+			$out[ (string) $k ] = self::canonicalize_json( $v );
+		}
+
+		return (object) $out;
+	}
+
+	/**
+	 * Renders a Tier 3 React 19 `"use client"` island wrapper on the server:
+	 * - Serializes JSON props (excluding `children`) into `data-sp-props`.
+	 * - Preserves RSC-style server-rendered PHP `children` inside `<sp-slot style="display:contents">`.
+	 * - Uses build-time `renderToString` SSR HTML when present (`data-sp-ssr="1"` -> `hydrateRoot`),
+	 *   splicing live server-rendered `children` into its `<sp-slot>` placeholder.
+	 * - Records the island so `Islands::enqueue()` loads its hashed Vite ES module + CSS.
+	 */
+	public static function react( string $namespace, mixed $props = null, ?string $loading = null, ?string $ssr_html = null ): Html { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches context() parameter name.
+		self::useReactIsland( $namespace );
+		$raw_props = array();
+		if ( $props instanceof JsObject ) {
+			$raw_props = $props->p;
+		} elseif ( is_array( $props ) ) {
+			$raw_props = $props;
+		} elseif ( is_object( $props ) ) {
+			$raw_props = (array) $props;
+		}
+
+		$raw_children    = $raw_props['children'] ?? null;
+		$scalar_children = is_string( $raw_children ) || is_int( $raw_children ) || is_float( $raw_children ) || is_bool( $raw_children );
+		$has_children    = array_key_exists( 'children', $raw_props ) && null !== $raw_children && JsUndefined::Value !== $raw_children && ! $scalar_children;
+		$children_html   = $has_children ? Html::child( $raw_children ) : '';
+		$data_props      = array();
+		foreach ( $raw_props as $key => $value ) {
+			if ( 'key' === $key || JsUndefined::Value === $value ) {
+				continue;
+			}
+			if ( 'children' === $key && ! $scalar_children ) {
+				continue;
+			}
+			$data_props[ (string) $key ] = $value;
+		}
+
+		$props_json = (string) Js::jsonStringify( new JsObject( $data_props ) );
+		$plugin     = Wp\Runtime::plugin();
+		$spec       = $plugin?->schema->reactIslands()[ $namespace ] ?? null;
+		if ( null === $ssr_html && is_array( $spec ) && is_array( $spec['ssr'] ?? null ) ) {
+			$key      = self::reactSsrKey( $data_props, $has_children );
+			$ssr_html = is_string( $spec['ssr'][ $key ] ?? null ) ? $spec['ssr'][ $key ] : null;
+		}
+		$effective_loading = $loading ?? ( is_string( $spec['loading'] ?? null ) ? $spec['loading'] : null );
+
+		$attrs = array(
+			'data-sp-react-island' => $namespace,
+			'data-sp-props'        => $props_json,
+		);
+		if ( $has_children ) {
+			$attrs['data-sp-has-children'] = '1';
+		}
+		if ( null !== $effective_loading && '' !== $effective_loading && 'eager' !== $effective_loading ) {
+			$attrs['data-sp-loading'] = $effective_loading;
+		}
+
+		if ( null !== $ssr_html ) {
+			$body    = $ssr_html;
+			$use_ssr = true;
+			if ( $has_children ) {
+				$spliced = preg_replace(
+					'#<sp-slot\b[^>]*data-sp-slot[^>]*></sp-slot>#',
+					'<sp-slot style="display:contents">' . str_replace( array( '\\', '$' ), array( '\\\\', '\\$' ), $children_html ) . '</sp-slot>',
+					$body,
+					1,
+					$count
+				);
+				if ( is_string( $spliced ) && $count > 0 ) {
+					$body = $spliced;
+				} else {
+					// SSR output omitted the children slot (e.g. closed modal/disclosure); fall back
+					// to the non-SSR slot wrapper so server-rendered children are never dropped.
+					$use_ssr = false;
+				}
+			}
+
+			if ( $use_ssr ) {
+				$attrs['data-sp-ssr'] = '1';
+
+				return Html::element( 'div', $attrs, Html::raw( $body ) );
+			}
+		}
+
+		$inner = $has_children
+			? Html::raw( '<sp-slot style="display:contents">' . $children_html . '</sp-slot>' )
+			: null;
+
+		return Html::element( 'div', $attrs, $inner );
+	}
+
 	/**
 	 * The `data-wp-context` value of a component's root: its state and props as JSON, in the shape
 	 * the store reads with getContext(). Records that the page needs the namespace's store.
@@ -146,6 +313,7 @@ final class Islands {
 		$data    += array(
 			'root' => $relative,
 			'api'  => '/' . Wp\Facade::apiNamespace(),
+			'sse'  => Wp\SyncTransport::sse_enabled(),
 		);
 		if ( is_user_logged_in() ) {
 			$data['nonce'] = wp_create_nonce( 'wp_rest' );
@@ -223,14 +391,14 @@ final class Islands {
 	 * unless something changed since the render. `{ data, error, loading }` with the read beside it
 	 * (`$live`), as context the store reads.
 	 */
-	public static function live( string $kind, mixed $args, bool $enabled ): JsObject {
-		$wire       = Seam::toWire( $args );
-		$descriptor = array(
-			'kind' => $kind,
-			'op'   => 'list',
-			'args' => is_array( $wire ) ? $wire : (array) $wire,
-		);
-		if ( ! $enabled ) {
+	public static function live( string $kind, mixed $args, bool $enabled, string $op = 'list', mixed $id = null ): JsObject {
+		$skipped = ! $enabled
+			|| 'skip' === $args
+			|| false === $args
+			|| null === $args
+			|| $args instanceof JsUndefined
+			|| ( 'get' === $op && ( null === $id || false === $id || 'skip' === $id || $id instanceof JsUndefined ) );
+		if ( $skipped ) {
 			return new JsObject(
 				array(
 					'data'    => JsUndefined::Value,
@@ -239,6 +407,15 @@ final class Islands {
 					'$live'   => null,
 				)
 			);
+		}
+		$wire       = Seam::toWire( $args );
+		$descriptor = array(
+			'kind' => $kind,
+			'op'   => $op,
+			'args' => is_array( $wire ) ? $wire : (array) $wire,
+		);
+		if ( is_int( $id ) || is_string( $id ) ) {
+			$descriptor['id'] = $id;
 		}
 		$plugin = Wp\Runtime::plugin();
 		$viewer = Wp\CoreAccess::viewer();
@@ -250,15 +427,18 @@ final class Islands {
 				),
 			)
 			: Live\Module::evaluate( $plugin->app()->db, $viewer, array( $descriptor ) )[0];
-		// The browser asks for the same read through the typed client (`first.<kind>.list(query)`),
+		// The browser asks for the same read through the typed client (`first.<kind>.<op>(query)`),
 		// which builds the same descriptor from the same query, so the token answers it.
-		$live = new JsObject(
-			array(
-				'kind'  => $kind,
-				'query' => $args,
-				'token' => $result['token'] ?? null,
-			)
+		$live_meta = array(
+			'kind'  => $kind,
+			'op'    => $op,
+			'query' => $args,
+			'token' => $result['token'] ?? null,
 		);
+		if ( null !== $id ) {
+			$live_meta['id'] = $id;
+		}
+		$live = new JsObject( $live_meta );
 		if ( isset( $result['error'] ) ) {
 			return new JsObject(
 				array(
@@ -285,10 +465,10 @@ final class Islands {
 		);
 	}
 
-	/** Registers and enqueues each rendered component's store, and the typed client a store that calls an action runs. */
+	/** Registers and enqueues each rendered component's store, React 19 islands, and the typed client when needed. */
 	public static function enqueue(): void {
 		$plugin = Wp\Runtime::plugin();
-		if ( array() === self::$used || null === $plugin || ! function_exists( 'wp_register_script_module' ) ) {
+		if ( ( array() === self::$used && array() === self::$used_react ) || null === $plugin || ! function_exists( 'wp_register_script_module' ) ) {
 			return;
 		}
 		$islands = $plugin->schema->islands();
@@ -368,6 +548,60 @@ final class Islands {
 			if ( array() !== $config ) {
 				wp_interactivity_config( $namespace, $config );
 			}
+		}
+
+		// Tier 3 React 19 islands bundled under `public/spacepress-islands/`.
+		$react_islands = $plugin->schema->reactIslands();
+		foreach ( array_keys( self::$used_react ) as $namespace ) {
+			$island = $react_islands[ $namespace ] ?? null;
+			if ( ! is_array( $island ) ) {
+				continue;
+			}
+			foreach ( is_array( $island['scripts'] ?? null ) ? $island['scripts'] : array() as $src ) {
+				if ( ! is_string( $src ) || '' === $src ) {
+					continue;
+				}
+				$handle = 'spacepress-react-island-' . substr( md5( $namespace . '|' . $src ), 0, 12 );
+				$url    = str_starts_with( $src, '/' )
+					? ( Wp\PublicFiles::script_url( $plugin, $src ) ?? home_url( $src ) )
+					: $src;
+				wp_register_script_module( $handle, $url, array(), null );
+				wp_enqueue_script_module( $handle );
+				if ( function_exists( 'wp_interactivity' ) ) {
+					wp_interactivity()->add_client_navigation_support_to_script_module( $handle );
+				}
+			}
+			foreach ( is_array( $island['links'] ?? null ) ? $island['links'] : array() as $link ) {
+				if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) ) {
+					continue;
+				}
+				$href = str_starts_with( $link['href'], '/' )
+					? ( Wp\PublicFiles::url( $plugin, $link['href'] ) ?? home_url( $link['href'] ) )
+					: $link['href'];
+				if ( 'stylesheet' === $link['rel'] && function_exists( 'wp_enqueue_style' ) ) {
+					wp_enqueue_style( 'spacepress-react-island-css-' . substr( md5( $href ), 0, 12 ), $href, array(), null );
+				} else {
+					self::$react_links[ $link['rel'] . '|' . $href ] = array(
+						'rel'  => $link['rel'],
+						'href' => $href,
+					);
+				}
+			}
+		}
+		if ( array() !== self::$react_links ) {
+			static $links_hooked = false;
+			if ( ! $links_hooked && function_exists( 'add_action' ) ) {
+				$links_hooked = true;
+				add_action( 'wp_head', array( self::class, 'printReactLinks' ), 5 );
+			}
+		}
+	}
+
+	/** Prints modulepreload `<link>` tags queued for Tier 3 React 19 islands. */
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing camelCase public API on Islands.
+	public static function printReactLinks(): void {
+		foreach ( self::$react_links as $link ) {
+			echo '<link rel="' . esc_attr( $link['rel'] ) . '" href="' . esc_url( $link['href'] ) . "\">\n";
 		}
 	}
 }

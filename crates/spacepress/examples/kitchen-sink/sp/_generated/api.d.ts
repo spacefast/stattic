@@ -5,7 +5,7 @@ import type { Actions, Collections, Globals, Locale, Status } from "./client/typ
 export interface LiveQueryRef<T = unknown> {
   readonly __sp: "query";
   readonly kind: string;
-  readonly op: "list" | "get";
+  readonly op: "list" | "get" | "count";
   readonly id?: string | number;
   readonly args: Record<string, unknown>;
   readonly __type?: T;
@@ -48,8 +48,16 @@ export type LiveListQuery<C extends { row: unknown; filter: unknown; order: unkn
   orderBy?: C["order"];
   limit?: number;
   offset?: number;
+  search?: string;
   with?: C["with"];
   columns?: Partial<Record<keyof C["row"], boolean>>;
+  status?: Status | "any";
+  locale?: Locale;
+};
+
+export type LiveCountQuery<C extends { filter: unknown }> = {
+  where?: C["filter"];
+  search?: string;
   status?: Status | "any";
   locale?: Locale;
 };
@@ -63,50 +71,62 @@ export declare const api: {
   readonly events: {
     readonly list: (query?: LiveListQuery<Collections["events"]>) => LiveQueryRef<Collections["events"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["events"]>) => LiveQueryRef<Collections["events"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["events"]>) => LiveQueryRef<number>;
   };
   readonly posts: {
     readonly list: (query?: LiveListQuery<Collections["posts"]>) => LiveQueryRef<Collections["posts"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["posts"]>) => LiveQueryRef<Collections["posts"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["posts"]>) => LiveQueryRef<number>;
   };
   readonly recipes: {
     readonly list: (query?: LiveListQuery<Collections["recipes"]>) => LiveQueryRef<Collections["recipes"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["recipes"]>) => LiveQueryRef<Collections["recipes"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["recipes"]>) => LiveQueryRef<number>;
   };
   readonly handbook: {
     readonly list: (query?: LiveListQuery<Collections["handbook"]>) => LiveQueryRef<Collections["handbook"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["handbook"]>) => LiveQueryRef<Collections["handbook"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["handbook"]>) => LiveQueryRef<number>;
   };
   readonly registrations: {
     readonly list: (query?: LiveListQuery<Collections["registrations"]>) => LiveQueryRef<Collections["registrations"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["registrations"]>) => LiveQueryRef<Collections["registrations"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["registrations"]>) => LiveQueryRef<number>;
   };
   readonly activity: {
     readonly list: (query?: LiveListQuery<Collections["activity"]>) => LiveQueryRef<Collections["activity"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["activity"]>) => LiveQueryRef<Collections["activity"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["activity"]>) => LiveQueryRef<number>;
   };
   readonly members: {
     readonly list: (query?: LiveListQuery<Collections["members"]>) => LiveQueryRef<Collections["members"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["members"]>) => LiveQueryRef<Collections["members"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["members"]>) => LiveQueryRef<number>;
   };
   readonly topics: {
     readonly list: (query?: LiveListQuery<Collections["topics"]>) => LiveQueryRef<Collections["topics"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["topics"]>) => LiveQueryRef<Collections["topics"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["topics"]>) => LiveQueryRef<number>;
   };
   readonly supplies: {
     readonly list: (query?: LiveListQuery<Collections["supplies"]>) => LiveQueryRef<Collections["supplies"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["supplies"]>) => LiveQueryRef<Collections["supplies"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["supplies"]>) => LiveQueryRef<number>;
   };
   readonly supplyCategories: {
     readonly list: (query?: LiveListQuery<Collections["supplyCategories"]>) => LiveQueryRef<Collections["supplyCategories"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["supplyCategories"]>) => LiveQueryRef<Collections["supplyCategories"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["supplyCategories"]>) => LiveQueryRef<number>;
   };
   readonly supplyTags: {
     readonly list: (query?: LiveListQuery<Collections["supplyTags"]>) => LiveQueryRef<Collections["supplyTags"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["supplyTags"]>) => LiveQueryRef<Collections["supplyTags"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["supplyTags"]>) => LiveQueryRef<number>;
   };
   readonly orders: {
     readonly list: (query?: LiveListQuery<Collections["orders"]>) => LiveQueryRef<Collections["orders"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["orders"]>) => LiveQueryRef<Collections["orders"]["row"]>;
+    readonly count: (query?: LiveCountQuery<Collections["orders"]>) => LiveQueryRef<number>;
   };
   readonly bookSeats: ActionRef<Actions["bookSeats"]["input"], Actions["bookSeats"]["output"], "mutation">;
   readonly contactKitchen: ActionRef<Actions["contactKitchen"]["input"], Actions["contactKitchen"]["output"], "mutation">;

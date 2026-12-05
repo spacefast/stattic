@@ -33,6 +33,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
     pub(super) fn class_shape(&self, id: usize) -> Ty {
         self.classes[&id].statics.clone()
     }
+    pub(super) fn class_has_then_member(&self, id: usize) -> bool {
+        self.classes.get(&id).is_some_and(|c| {
+            c.methods.contains_key(&(false, "then".to_string()))
+                || c.accessors
+                    .get(&(false, "then".to_string()))
+                    .is_some_and(|a| a.getter && may_be_callable(&a.ty))
+        })
+    }
     pub(super) fn constructor_receiver_read(&self, ty: &Ty) -> Ty {
         let Some(fx) = &self.fx else { return ty.clone() };
         let Some(Value::Class(class)) = fx.env.lookup(":class").map(|b| b.value) else {
@@ -1190,7 +1198,7 @@ impl Compiler<'_, '_> {
                 Ty::Instance(identity, fields) => {
                     classes[&identity.id].methods.contains_key(&(false, "toJSON".into())) || custom(classes, fields)
                 }
-                Ty::Obj(fields) => fields.values().any(|(t, _)| custom(classes, t)),
+                Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.values().any(|(t, _)| custom(classes, t)),
                 Ty::Array(t) | Ty::NonEmptyArray(t) | Ty::Map(t) => custom(classes, t),
                 Ty::Tuple(items) | Ty::ArrayLiteral(items) | Ty::Union(items) => {
                     items.iter().any(|t| custom(classes, t))
@@ -1212,7 +1220,7 @@ impl Compiler<'_, '_> {
 pub(super) fn wire_type(ty: &Ty) -> Ty {
     match ty {
         Ty::Instance(_, fields) => wire_type(fields),
-        Ty::Obj(fields) => Ty::Obj(
+        Ty::Obj(fields) | Ty::ObjLiteral(fields) => Ty::Obj(
             fields
                 .iter()
                 .map(|(k, (t, opt))| (k.clone(), (wire_type(t), *opt)))

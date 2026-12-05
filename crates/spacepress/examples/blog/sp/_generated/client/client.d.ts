@@ -36,6 +36,7 @@ export interface PrivateFile {
 	filename: string;
 	mime: string;
 	size: number;
+	sha256?: string | null;
 	ownerId: number | null;
 	createdAt: string;
 	url: string;
@@ -1227,6 +1228,7 @@ export type ListQuery<
 	orderBy?: Collections[K]["order"];
 	limit?: number;
 	offset?: number;
+	search?: string;
 	with?: W;
 	/** Soft-delete filter: `"exclude"` (default), `"include"`, or `"only"`. Non-default modes require `restore` or `delete` access. */
 	deleted?: "exclude" | "include" | "only";
@@ -1442,12 +1444,50 @@ export interface AuthClient {
 	/** The held tokens, for server-side callers that forward them; null when signed out. */
 	session(): Session | null;
 }
+/** Reference to a query accepted by `client.cache` (a `Query`, an `api.<kind>.list(...)` ref, or a cache key). */
+export type CacheTarget<T = unknown> = Query<T> | {
+	readonly __sp: "query";
+	readonly kind: string;
+	readonly op: "list" | "get" | "count" | "paginate";
+	readonly id?: string | number;
+	readonly args?: Record<string, unknown>;
+} | string;
+/** Normalized per-page query cache exposed at `client.cache`. */
+export interface ClientCache {
+	get<T = unknown>(target: CacheTarget<T>): T | undefined;
+	set<T = unknown>(target: CacheTarget<T>, valueOrUpdater: T | ((current: T | undefined) => T)): {
+		settle(): void;
+		rollback(): void;
+	};
+	optimistic<T = unknown>(target: CacheTarget<T>, update: (current: T) => T): {
+		settle(): void;
+		rollback(): void;
+	};
+	updateKind(kind: string, update: (current: unknown, descriptor: {
+		kind?: string;
+		op: string;
+		id?: string | number;
+		args?: Record<string, unknown>;
+	}) => unknown): {
+		settle(): void;
+		rollback(): void;
+	};
+	invalidate(topics?: string | readonly string[]): void;
+	revisions(): Record<string, number>;
+	applyRevisions(revs: Record<string, number>): string[];
+	sync(topics?: Record<string, number>): Promise<{
+		status: number;
+		revisions: Record<string, number>;
+		changed: string[];
+	}>;
+}
 export type Client = { readonly [K in CollectionKey]: CollectionClient<K> } & {
 	readonly media: MediaClient;
 	readonly files: FilesClient;
 	readonly actions: ActionsClient;
 	readonly globals: GlobalsClient;
 	readonly auth: AuthClient;
+	readonly cache: ClientCache;
 	/** `GET /wp-json/spacepress/v1`: the app's description (kinds, fields, globals, actions), as `spacepress pull` reads it. */
 	schema(): Promise<unknown>;
 };
@@ -1488,6 +1528,26 @@ export interface RealtimeOptions {
 	* Default 60000 with up to ±20% jitter per refresh; `false` turns it off.
 	*/
 	livePollMs?: number | false;
+	/** Enable lightweight `GET /_sync?topics=...` 304 revision checks on poll ticks (default: true). */
+	sync?: boolean;
+	/** Enable Spacefast Server-Sent Events (`GET /_events?topics=...`) push invalidation (default: auto from page capability). */
+	sse?: boolean;
+	/** Optional custom `EventSource` constructor (for tests or non-browser runtimes). */
+	EventSource?: new (url: string, init?: {
+		withCredentials?: boolean;
+	}) => EventSourceLike;
+}
+export interface EventSourceLike {
+	readonly readyState: number;
+	addEventListener(type: string, listener: (event: {
+		data?: string;
+		lastEventId?: string;
+	}) => void): void;
+	removeEventListener?(type: string, listener: (event: {
+		data?: string;
+		lastEventId?: string;
+	}) => void): void;
+	close(): void;
 }
 /** For host scripts: every client on this page, created before or after, uses this transport by default. */
 export declare function registerRealtimeTransport(transport: RealtimeTransport): void;

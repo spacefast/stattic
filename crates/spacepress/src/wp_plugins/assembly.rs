@@ -21,6 +21,11 @@ struct Lock {
     plugins: Vec<Dependency>,
 }
 
+/// Lock version 2 guarantees every `treeSha256` reflects the unpatched upstream archive.
+/// Version 1 locks may carry tree digests written under removed build-time archive patches,
+/// so they are accepted on read and re-extracted once on upgrade.
+const LOCK_VERSION: u32 = 2;
+
 /// Owns temporary plugin trees. Keep alive until the canonical assembler finishes.
 /// A3 consumes `trees()` and `dependencies()`, and persists `lock_bytes()` only on success.
 pub struct Prepared {
@@ -39,10 +44,9 @@ pub struct StagedPlugin {
     plugin: Plugin,
 }
 
-/// Extracts `zip` into `directory`, applies the build patches, and returns the tree's digest.
-fn unpack(plugin: &Plugin, zip: &Path, sha256: &str, directory: &Path) -> Result<String> {
+/// Extracts `zip` into `directory` and returns the tree's digest.
+fn unpack(plugin: &Plugin, zip: &Path, directory: &Path) -> Result<String> {
     archive::extract(zip, directory, plugin)?;
-    super::patches::apply(plugin, sha256, directory)?;
     archive::tree_digest(directory)
 }
 
@@ -59,11 +63,11 @@ impl Prepared {
         cache: &Path,
         resource_url: impl Fn(&Resource) -> String,
     ) -> Result<Self> {
-        let previous = match std::fs::read(lock_path) {
+        let (lock_version, previous) = match std::fs::read(lock_path) {
             Ok(bytes) => {
                 let lock: Lock = serde_json::from_slice(&bytes)
                     .map_err(|e| invalid(format!("invalid WordPress plugin lock: {e}")))?;
-                if lock.version != 1 {
+                if !matches!(lock.version, 1 | LOCK_VERSION) {
                     return Err(invalid("unsupported WordPress plugin lock version"));
                 }
                 let mut previous = BTreeMap::new();
@@ -84,9 +88,9 @@ impl Prepared {
                         return Err(invalid("invalid or duplicate plugin lock entry"));
                     }
                 }
-                previous
+                (Some(lock.version), previous)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, BTreeMap::new()),
             Err(e) => return Err(e),
         };
         let stage = tempfile::tempdir()?;
@@ -105,15 +109,16 @@ impl Prepared {
             }
             let pin = plugin.sha256.as_deref().or_else(|| locked.map(|p| p.sha256.as_str()));
             let (zip, sha256) = acquire(plugin, pin, cache, &resource_url(&plugin.resource()))?;
-            // The locked archive, unpatched: its tree is the locked tree, so extraction waits
-            // until `install_into` finds no output folder holding it.
+            // When a current-version lock already names this archive, its tree is the locked tree,
+            // so extraction waits until `install_into` finds no output folder holding it. Legacy
+            // version 1 locks may hold a patched tree digest, so always extract and verify.
             let (directory, tree_sha256) = match locked {
-                Some(locked) if locked.sha256 == sha256 && !super::patches::applies(plugin, &sha256) => {
+                Some(locked) if lock_version == Some(LOCK_VERSION) && locked.sha256 == sha256 => {
                     (None, locked.tree_sha256.clone())
                 }
                 _ => {
                     let directory = stage.path().join(&plugin.slug);
-                    let digest = unpack(plugin, &zip, &sha256, &directory)?;
+                    let digest = unpack(plugin, &zip, &directory)?;
                     (Some(directory), digest)
                 }
             };
@@ -150,7 +155,7 @@ impl Prepared {
 
     pub fn lock_bytes(&self) -> Result<Vec<u8>> {
         let mut bytes = serde_json::to_vec_pretty(&Lock {
-            version: 1,
+            version: LOCK_VERSION,
             plugins: self.dependencies().cloned().collect(),
         })?;
         bytes.push(b'\n');
@@ -205,8 +210,7 @@ impl Prepared {
                 Some(directory) => directory.clone(),
                 None => {
                     let directory = self._stage.path().join(&tree.dependency.slug);
-                    tree.dependency.tree_sha256 =
-                        unpack(&tree.plugin, &tree.archive, &tree.dependency.sha256, &directory)?;
+                    tree.dependency.tree_sha256 = unpack(&tree.plugin, &tree.archive, &directory)?;
                     tree.directory = Some(directory.clone());
                     directory
                 }
@@ -302,5 +306,90 @@ mod tests {
         std::fs::write(cache.join(format!("{expected_sha}.zip")), b"changed bytes").unwrap();
         let failure = Prepared::acquire_using(&plan, &lock, &cache, |_| url.clone());
         assert!(failure.err().unwrap().to_string().contains("corrupt or unsafe cache"));
+    }
+
+    #[test]
+    fn legacy_v1_patched_lock_replaces_patched_output_with_unpatched_archive() {
+        let temp = tempfile::tempdir().unwrap();
+        let unpatched_php = b"<?php\n/*\nPlugin Name: MCP Adapter\nVersion: 0.7.1\n*/\n// unpatched\n";
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer
+            .start_file("mcp-adapter/mcp-adapter.php", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(unpatched_php).unwrap();
+        let zip_bytes = writer.finish().unwrap().into_inner();
+        let archive_sha = crate::wp_plugins::digest(&zip_bytes);
+
+        let cache = temp.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join(format!("{archive_sha}.zip")), &zip_bytes).unwrap();
+
+        // Simulate an existing output directory holding a previously patched mcp-adapter tree
+        // alongside a legacy version 1 lock recording that patched tree digest.
+        let output = temp.path().join("plugins");
+        let existing = output.join("mcp-adapter");
+        std::fs::create_dir_all(&existing).unwrap();
+        std::fs::write(
+            existing.join("mcp-adapter.php"),
+            b"<?php\n/*\nPlugin Name: MCP Adapter\nVersion: 0.7.1\n*/\n// legacy patched\n",
+        )
+        .unwrap();
+        let patched_tree_sha = archive::tree_digest(&existing).unwrap();
+
+        let lock = temp.path().join("wp-plugins.lock.json");
+        let v1_lock = serde_json::to_vec_pretty(&Lock {
+            version: 1,
+            plugins: vec![Dependency {
+                slug: "mcp-adapter".into(),
+                version: "0.7.1".into(),
+                plugin_data: Resource::WordPress {
+                    slug: "mcp-adapter.0.7.1.zip".into(),
+                },
+                sha256: archive_sha.clone(),
+                requires: vec![],
+                tree_sha256: patched_tree_sha.clone(),
+            }],
+        })
+        .unwrap();
+        std::fs::write(&lock, &v1_lock).unwrap();
+
+        let config = crate::wp_plugins::parse(serde_json::json!({"mcp-adapter": "0.7.1"})).unwrap();
+        let plan = crate::wp_plugins::resolve(&config, &[]).unwrap();
+
+        let unreachable_url = |_: &Resource| "http://127.0.0.1:1/unreachable.zip".to_string();
+        let mut upgraded = Prepared::acquire_using(&plan, &lock, &cache, unreachable_url).unwrap();
+        assert!(
+            upgraded.trees()[0].directory.is_some(),
+            "v1 lock must re-extract rather than trusting legacy treeSha256"
+        );
+        let unpatched_tree_sha = upgraded.trees()[0].dependency.tree_sha256.clone();
+        assert_ne!(unpatched_tree_sha, patched_tree_sha);
+
+        // Local edits on top of the legacy patched output must still be refused.
+        let local_edit = existing.join("local.txt");
+        std::fs::write(&local_edit, "user change").unwrap();
+        let refused = upgraded.install_into(&output).unwrap_err();
+        assert!(refused.to_string().contains("locally modified"), "{refused}");
+        std::fs::remove_file(&local_edit).unwrap();
+
+        upgraded.install_into(&output).unwrap();
+        assert_eq!(
+            std::fs::read(existing.join("mcp-adapter.php")).unwrap(),
+            unpatched_php,
+            "existing patched output directory must be replaced with the unpatched archive"
+        );
+        assert_eq!(archive::tree_digest(&existing).unwrap(), unpatched_tree_sha);
+
+        let v2_bytes = upgraded.lock_bytes().unwrap();
+        let v2_lock: Lock = serde_json::from_slice(&v2_bytes).unwrap();
+        assert_eq!(v2_lock.version, LOCK_VERSION);
+        assert_eq!(v2_lock.plugins[0].tree_sha256, unpatched_tree_sha);
+        std::fs::write(&lock, &v2_bytes).unwrap();
+
+        // Once upgraded to version 2, subsequent builds keep the unpatched tree without extracting.
+        let mut next = Prepared::acquire_using(&plan, &lock, &cache, unreachable_url).unwrap();
+        assert!(next.trees()[0].directory.is_none());
+        next.install_into(&output).unwrap();
+        assert_eq!(next.lock_bytes().unwrap(), v2_bytes);
     }
 }

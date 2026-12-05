@@ -37,6 +37,8 @@ pub struct Block {
     pub required: Vec<String>,
     /// Whether the component places `children`: a block with inner content.
     pub children: bool,
+    /// If the component is a Tier 3 React 19 island, its island namespace (`<app>/<Export>`).
+    pub react_island: Option<String>,
 }
 
 /// `Callout` → `callout`, `CodeGroup` → `code-group`.
@@ -92,6 +94,7 @@ pub fn block(app: &str, component: &str, props: &Ty, span: Span) -> Result<Block
         fields: editor,
         required,
         children,
+        react_island: None,
     })
 }
 
@@ -273,8 +276,13 @@ pub fn schema_php(blocks: &[Block]) -> String {
     use crate::compile::{php_json, php_str};
     let mut out = String::from("    ],\n    'blocks' => [\n");
     for b in blocks {
+        let react_island = b
+            .react_island
+            .as_ref()
+            .map(|ns| format!(", 'reactIsland' => {}", php_str(ns)))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "        {} => ['tag' => {}, 'component' => {}, 'attributes' => {}, 'fields' => {}, 'required' => {}, 'children' => {}],\n",
+            "        {} => ['tag' => {}, 'component' => {}, 'attributes' => {}, 'fields' => {}, 'required' => {}, 'children' => {}{react_island}],\n",
             php_str(&b.name),
             php_str(&b.tag),
             php_str(&b.component),

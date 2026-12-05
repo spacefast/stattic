@@ -192,7 +192,10 @@ final class Wire {
 			$same = null !== $current && array_key_exists( $content, $current )
 				&& ( '' === $body ? null : $body ) === self::body_or_null( $spec, $current );
 			if ( ! $same ) {
-				$data[ $content ] = null === $body ? null : self::body_in( $spec, $body );
+				// The wire spells an empty body null; a content column that can't be null (a term's
+				// description) stores that as the empty text it read back as.
+				$empty            = ( $spec['columns'][ $content ]['notNull'] ?? false ) ? '' : null;
+				$data[ $content ] = null === $body ? $empty : self::body_in( $spec, $body );
 			}
 		}
 

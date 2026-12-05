@@ -17,7 +17,8 @@ namespace SpacePress;
  */
 final class Schema {
 
-	public const SERIES = '0.3';
+	public const SERIES            = '1.0';
+	public const COMPATIBLE_SERIES = array( self::SERIES, '0.3' );
 
 	/** The role ladder, lowest first; guests (§6.2) sit below subscribers. */
 	public const ROLES         = array( 'guest', 'subscriber', 'author', 'editor', 'admin' );
@@ -39,7 +40,7 @@ final class Schema {
 			throw new \RuntimeException( 'schema.php version 5 required; rebuild with this SpacePress version' );
 		}
 
-		if ( ( $raw['runtime'] ?? null ) !== self::SERIES ) {
+		if ( ! in_array( $raw['runtime'] ?? null, self::COMPATIBLE_SERIES, true ) ) {
 			$series = $raw['runtime'] ?? '(missing)';
 			throw new \RuntimeException( "schema.php built for runtime $series; this runtime is " . self::SERIES . '; rebuild with this SpacePress version' );
 		}
@@ -230,9 +231,9 @@ final class Schema {
 		return ( $this->raw['publicAuthors'] ?? false ) === true;
 	}
 
-	/** `xmlrpc`: XML-RPC as WordPress ships it, unless the config turns it off (spec §6). */
+	/** `xmlrpc`: XML-RPC is turned off by default, unless the config explicitly enables it (spec §6). */
 	public function xmlrpc(): bool {
-		return ( $this->raw['xmlrpc'] ?? true ) !== false;
+		return ( $this->raw['xmlrpc'] ?? false ) === true;
 	}
 
 	/** `pings`: pingbacks and trackbacks as WordPress ships them, unless the config turns them off (spec §6). */
@@ -272,6 +273,16 @@ final class Schema {
 	 */
 	public function islands(): array {
 		return $this->raw['islands'] ?? array();
+	}
+
+	/**
+	 * Bundled Tier 3 React 19 `"use client"` islands: namespace => scripts, links,
+	 * optional Gutenberg editor bundle, and optional build-time SSR HTML map.
+	 *
+	 * @return array<string, array{scripts: list<string>, links: list<array{rel: string, href: string}>, blockScripts?: list<string>, blockLinks?: list<array{rel: string, href: string}>, ssr?: array<string, string>, loading?: string}>
+	 */
+	public function reactIslands(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches schema camelCase getter convention.
+		return $this->raw['reactIslands'] ?? array();
 	}
 
 	/**
@@ -326,6 +337,73 @@ final class Schema {
 	}
 
 	/**
+	 * The 1:1 shadow index table name (without `$wpdb->prefix`) for a post-backed collection's
+	 * declared custom meta columns (`sp__meta_<kind>`), or null when the collection has none.
+	 * Requires an explicit compiled `metaTable` and at least one eligible shadow column so
+	 * collections without compiled shadow columns (including runtime-added collections and
+	 * collections whose compiled fields were all removed) never write to a stale or missing table.
+	 */
+	public function meta_table( string $collection ): ?string {
+		$spec = $this->collection( $collection );
+		if ( ! isset( $spec['metaTable'] ) || ! is_string( $spec['metaTable'] ) || '' === $spec['metaTable'] ) {
+			return null;
+		}
+		if ( ! ( $spec['editor'] ?? false ) || ( $spec['wp'] ?? null ) === null || isset( $spec['commerce'] ) || ( $spec['taxonomy'] ?? false ) ) {
+			return null;
+		}
+
+		return self::shadow_columns( $spec ) !== array() ? $spec['metaTable'] : null;
+	}
+
+	/**
+	 * Declared custom meta columns of a post-backed collection indexed in `{prefix}sp__meta_<kind>`,
+	 * keyed by logical column name. Excludes core `wp_posts` columns, system/derived columns,
+	 * `refList` join-table columns, internal shadow columns (`post_id`, `_live`), and runtime-added
+	 * columns outside `metaColumns`.
+	 *
+	 * @return array<string, array>
+	 */
+	public static function shadow_columns( array $spec ): array {
+		if ( ! isset( $spec['metaTable'] ) || ! is_string( $spec['metaTable'] ) || '' === $spec['metaTable'] ) {
+			return array();
+		}
+		if ( ! ( $spec['editor'] ?? false ) || ( $spec['wp'] ?? null ) === null || isset( $spec['commerce'] ) || ( $spec['taxonomy'] ?? false ) ) {
+			return array();
+		}
+		$core     = array_flip(
+			array_filter(
+				array(
+					$spec['primaryKey'] ?? 'id',
+					$spec['title'] ?? null,
+					$spec['content'] ?? null,
+					$spec['slug'] ?? null,
+					$spec['excerpt'] ?? null,
+				)
+			)
+		);
+		$compiled = isset( $spec['metaColumns'] ) && is_array( $spec['metaColumns'] )
+			? array_flip( array_map( 'strval', $spec['metaColumns'] ) )
+			: null;
+		$out      = array();
+		foreach ( $spec['columns'] ?? array() as $col => $def ) {
+			$col  = (string) $col;
+			$phys = is_string( $def['column'] ?? null ) && '' !== $def['column'] ? $def['column'] : $col;
+			if ( isset( $core[ $col ] ) || ( $def['system'] ?? false ) || ( $def['derived'] ?? false ) || ( $def['type'] ?? null ) === 'refList' ) {
+				continue;
+			}
+			if ( strcasecmp( $phys, 'post_id' ) === 0 || strcasecmp( $phys, '_live' ) === 0 ) {
+				continue;
+			}
+			if ( null !== $compiled && ! isset( $compiled[ $col ] ) ) {
+				continue;
+			}
+			$out[ $col ] = $def;
+		}
+
+		return $out;
+	}
+
+	/**
 	 * How comments behave on a collection (spec §2.3): `guests` (bool), `moderation` ("none",
 	 * "first-time" or "all"), `threaded` (reply depth, 1 is flat), `closeAfterDays` (int, or null for
 	 * never, counted from the item's publish date) and `types` (comment types allowed besides normal
@@ -353,8 +431,12 @@ final class Schema {
 			?? throw HttpError::notFound( "Unknown action '$name'" );
 	}
 
-	/** Public description (§2): no function names, hooks, beforeCreateFills or WP identifiers. */
-	public function describe(): array {
+	/**
+	 * Pure in-memory collection and global metadata (no runtime diagnostics, DB queries, or extensions).
+	 *
+	 * @return array{collections: array<string, array>, globals: array<string, array>}
+	 */
+	public function describe_model(): array {
 		$collections = array();
 		foreach ( $this->kinds() as $name => $c ) {
 			$collections[ $name ] = array(
@@ -392,7 +474,19 @@ final class Schema {
 				'access' => array_map( self::access_summary( ... ), Access::globalRules( $g ) ),
 			) + ( isset( $g['ui'] ) ? array( 'ui' => $g['ui'] ) : array() );
 		}
-		$actions = array();
+
+		return array(
+			'collections' => $collections,
+			'globals'     => $globals,
+		);
+	}
+
+	/** Public description (§2): no function names, hooks, beforeCreateFills or WP identifiers. */
+	public function describe(): array {
+		$model       = $this->describe_model();
+		$collections = $model['collections'];
+		$globals     = $model['globals'];
+		$actions     = array();
 		foreach ( $this->actions() as $name => $a ) {
 			$actions[ $name ] = array(
 				'input'      => array_map( self::public_column( ... ), $a['input'] ?? array() ),

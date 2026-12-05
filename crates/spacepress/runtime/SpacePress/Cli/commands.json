@@ -5,6 +5,7 @@
     { "name": "dev status", "args": "[dir] [--json]", "summary": "report the local site" },
     { "name": "build", "args": "[dir] [--out dir] [--quiet] [--preserve-data snapshot.json] [--frozen]", "summary": "write the WordPress plugins to sp/dist/wp-content" },
     { "name": "export", "args": "[dir] [--out dir] [--site url] [--base /path] [--site-url https://example.com] [--subset-fonts]", "summary": "write sp/app/ as a static site to sp/dist/static (output: \"static\"); --site renders a hosted site's content, signed in as an editor" },
+    { "name": "frontend", "args": "[dir]", "summary": "build the browser entries and Tailwind stylesheets (`browser` in spacepress.config.ts) into public/ with the bundled Vite; build, dev, push and export run it first" },
     { "name": "check", "args": "[dir] [--json] [--frozen] [--fix]", "summary": "compile and report problems; --fix applies lint auto-fixes" },
     { "name": "add", "args": "<module> [dir]", "summary": "add a module to the project as files you own; never overwrites one. Modules: shop (WooCommerce storefront), db (SQL tables), api-reference (pages at /api documenting the HTTP API)" },
     { "name": "doctor", "args": "[dir] [--out dir] [--site url [--links]] [--json]", "summary": "check a build, and a running site (signed in as an administrator to see what it loads); --links follows every link and #anchor its pages make" },

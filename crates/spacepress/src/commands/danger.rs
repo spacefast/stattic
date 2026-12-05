@@ -184,7 +184,8 @@ pub(crate) fn inspect_project(project: &Path) -> Result<Json, String> {
 
 fn compile_project(project: &Path) -> Result<crate::pipeline::Built, String> {
     let program = crate::loader::load(&project.join("spacepress.config.ts")).map_err(|d| d.message)?;
-    crate::pipeline::build(project, &program, || Ok(crate::pipeline::Previous::none()), |_| None).map_err(|d| d.message)
+    crate::pipeline::build(project, &program, || Ok(crate::pipeline::Previous::none()), |_| None)
+        .map_err(|ds| ds.into_iter().map(|d| d.message).collect::<Vec<_>>().join("\n"))
 }
 
 #[cfg(test)]

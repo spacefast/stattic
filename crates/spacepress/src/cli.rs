@@ -285,6 +285,7 @@ pub fn main() -> ExitCode {
         "login" | "logout" => crate::commands::login::cli(&command, &rest),
         "push" => crate::commands::push::cli(&rest),
         "export" => crate::commands::export::cli(&rest),
+        "frontend" => crate::frontend::cli(&rest),
         "mcp" => crate::commands::mcp::cli(&rest),
         "init" => crate::commands::init::cli(&rest),
         "wp" => {

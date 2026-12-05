@@ -26,6 +26,17 @@ pub enum Ctl {
     Short,
 }
 
+impl Ctl {
+    /// The same control result again, for a later import of a module that ended with it.
+    fn replay(&self) -> Ctl {
+        match self {
+            Ctl::Err(d) => Ctl::Err(d.clone()),
+            Ctl::Throw(v, span) => Ctl::Throw(v.clone(), *span),
+            Ctl::Short => Ctl::Short,
+        }
+    }
+}
+
 impl From<Diag> for Ctl {
     fn from(d: Diag) -> Self {
         Ctl::Err(d)
@@ -156,8 +167,8 @@ fn err_help<T>(span: Span, msg: impl Into<String>, help: impl Into<String>) -> R
     Err(Ctl::Err(Diag::new(span, msg).help(help)))
 }
 
-fn supported_power(a: f64, b: f64, span: Span) -> R<f64> {
-    crate::num::pow(a, b).ok_or_else(|| Ctl::Err(crate::builtins::power_diagnostic(span)))
+fn supported_power(a: f64, b: f64, _span: Span) -> R<f64> {
+    Ok(crate::num::pow(a, b).unwrap_or(f64::NAN))
 }
 
 fn require_callable(value: &Value, span: Span) -> R<()> {
@@ -170,6 +181,8 @@ fn require_callable(value: &Value, span: Span) -> R<()> {
             Value::Array(_) => accepted("array", name),
             Value::Str(_) => accepted("string", name),
             Value::Num(_) => accepted("number", name),
+            Value::BigInt(_) => accepted("bigint", name),
+            Value::Error(_) => &**name == "toString",
             _ => false,
         },
         _ => false,
@@ -212,40 +225,38 @@ fn native_value(constructor: &'static str, method: Option<Rc<str>>, args: Vec<Va
 
 /// Runtime tokens may be carried through config composition, but never consumed as build-time data.
 fn require_static_data(value: &Value, span: Span) -> R<()> {
-    fn visit(value: &Value, span: Span, seen: &mut HashSet<usize>) -> R<()> {
-        match value {
-            Value::Env(_) => err_help(
-                span,
-                "env() is only allowed in webhooks/signature",
-                "pass the token directly as a webhook URL/secret or signature secret; it cannot be evaluated at build time",
-            ),
-            Value::Array(a) if seen.insert(Rc::as_ptr(a) as usize) => {
-                for value in a.borrow().iter() {
-                    visit(value, span, seen)?;
-                }
-                Ok(())
+    let mut seen = HashSet::new();
+    let mut stack = vec![value.clone()];
+    while let Some(current) = stack.pop() {
+        match current {
+            Value::Env(_) => {
+                return err_help(
+                    span,
+                    "env() is only allowed in webhooks/signature",
+                    "pass the token directly as a webhook URL/secret or signature secret; it cannot be evaluated at build time",
+                );
             }
-            Value::Object(o) | Value::Arguments(o) if seen.insert(Rc::as_ptr(o) as usize) => {
-                for value in o.borrow().values() {
-                    visit(value, span, seen)?;
-                }
-                Ok(())
+            Value::Array(a) if seen.insert(Rc::as_ptr(&a) as usize) => {
+                stack.extend(a.borrow().iter().cloned());
             }
-            _ => Ok(()),
+            Value::Object(o) | Value::Arguments(o) if seen.insert(Rc::as_ptr(&o) as usize) => {
+                stack.extend(o.borrow().values().cloned());
+            }
+            _ => {}
         }
     }
-    visit(value, span, &mut HashSet::new())
+    Ok(())
 }
 
 /// Pure conversions do not execute user-defined ToPrimitive hooks.
 fn require_static_coercion(value: &Value, span: Span) -> R<()> {
     require_static_data(value, span)?;
-    fn visit(value: &Value, span: Span, seen: &mut HashSet<usize>) -> R<()> {
-        match value {
-            Value::Array(a) if seen.insert(Rc::as_ptr(a) as usize) => {
-                for value in a.borrow().iter() {
-                    visit(value, span, seen)?;
-                }
+    let mut seen = HashSet::new();
+    let mut stack = vec![value.clone()];
+    while let Some(current) = stack.pop() {
+        match current {
+            Value::Array(a) if seen.insert(Rc::as_ptr(&a) as usize) => {
+                stack.extend(a.borrow().iter().cloned());
             }
             Value::Object(o) if o.null_prototype() => {
                 return err_help(
@@ -272,9 +283,8 @@ fn require_static_coercion(value: &Value, span: Span) -> R<()> {
             }
             _ => {}
         }
-        Ok(())
     }
-    visit(value, span, &mut HashSet::new())
+    Ok(())
 }
 
 /// The fields every `extend("posts" | "pages")` kind has: the post row's own columns.
@@ -442,6 +452,7 @@ const GLOBALS: &[&str] = &[
     "Map",
     "RegExp",
     "JSON",
+    "Intl",
     "String",
     "structuredClone",
     "Number",
@@ -534,9 +545,9 @@ pub const BINARY_GLOBALS: &[&str] = &[
 ];
 
 /// The byte globals typed TypeScript may use, as checked JavaScript values (with the global
-/// `Buffer`, compile/host.rs). The other typed arrays, DataView, Blob and File stay in imported
+/// `Buffer`, compile/host.rs). The other typed arrays, DataView and File stay in imported
 /// JavaScript.
-pub const TYPED_BINARY_GLOBALS: &[&str] = &["ArrayBuffer", "Uint8Array", "TextEncoder", "TextDecoder"];
+pub const TYPED_BINARY_GLOBALS: &[&str] = &["ArrayBuffer", "Uint8Array", "TextEncoder", "TextDecoder", "Blob"];
 
 /// `globalThis` members that host-globals work owns. Detecting them stays refused
 /// until that work defines what SpacePress provides.
@@ -619,7 +630,7 @@ pub(crate) const NAVIGATOR_USER_AGENT: &str = "SpacePress";
 /// `typeof` of a provided global, matching JavaScript.
 pub fn global_type_of(g: &str) -> &'static str {
     match g {
-        "Math" | "JSON" | "console" | "globalThis" | "navigator" | "process" => "object",
+        "Math" | "JSON" | "Intl" | "console" | "globalThis" | "navigator" | "process" => "object",
         "Infinity" | "NaN" => "number",
         // Node defines no FileReader; SpacePress keeps the name so a fallback branch can compile.
         "FileReader" => "undefined",
@@ -654,6 +665,8 @@ pub struct Evaluator<'p> {
     exports: Vec<IndexMap<String, Value>>,
     namespaces: Vec<Option<Value>>,
     evaluating: Vec<bool>,
+    /// How a module's evaluation failed, by id: importing it again ends the same way, not as a cycle.
+    failed_modules: Vec<Option<Ctl>>,
     steps: u64,
     depth: usize,
     /// Span of each property in an object literal: (allocation, key).
@@ -681,6 +694,9 @@ pub struct Evaluator<'p> {
     /// Every kind, global, bucket, action and job value built so far, in call order. Registration
     /// refuses one built in app source that no export names (ruling 37).
     pub built: Vec<Value>,
+    /// Recoverable diagnostics collected while evaluating (e.g. removed 0.3 exports that still map
+    /// cleanly to a 1.0 builtin, so downstream files and handlers are checked in the same pass).
+    pub diagnostics: Vec<Diag>,
 }
 
 pub fn ptr_of(v: &Value) -> Option<usize> {
@@ -704,6 +720,7 @@ impl<'p> Evaluator<'p> {
             exports: vec![IndexMap::new(); n],
             namespaces: vec![None; n],
             evaluating: vec![false; n],
+            failed_modules: (0..n).map(|_| None).collect(),
             steps: 0,
             depth: 0,
             key_spans: HashMap::new(),
@@ -715,7 +732,12 @@ impl<'p> Evaluator<'p> {
             method_homes: HashMap::new(),
             method_home_fields: HashMap::new(),
             built: Vec::new(),
+            diagnostics: Vec::new(),
         }
+    }
+
+    pub fn take_diagnostics(&mut self) -> Vec<Diag> {
+        std::mem::take(&mut self.diagnostics)
     }
 
     /// Evaluates the entry module and returns its default export.
@@ -744,7 +766,11 @@ impl<'p> Evaluator<'p> {
     /// run. An unknown name is refused at its import, with the closest registered name.
     pub fn bind_db(&mut self, kinds: &IndexMap<String, Value>) -> Result<(), Diag> {
         self.db_kinds = Some(kinds.clone());
-        let dir = self.program.layout.root().to_string();
+        let where_str = if self.program.layout.is_root() {
+            "the project root".to_string()
+        } else {
+            format!("a module under {}/", self.program.layout.root())
+        };
         for (scope, local, name, span) in std::mem::take(&mut self.db_imports) {
             let Some(value) = kinds.get(&name) else {
                 let mut d = Diag::new(span, format!("\"spacepress/server/db\" has no kind named `{name}`"));
@@ -752,7 +778,7 @@ impl<'p> Evaluator<'p> {
                     d = d.help(format!("did you mean `{s}`?"));
                 } else {
                     d = d.help(format!(
-                        "export the kind from a module under {dir}/, e.g. `export const posts = collection({{ ... }})`"
+                        "export the kind from {where_str}, e.g. `export const posts = collection({{ ... }})`"
                     ));
                 }
                 return Err(d);
@@ -919,6 +945,22 @@ impl<'p> Evaluator<'p> {
     }
 
     fn eval_module(&mut self, id: usize) -> R<()> {
+        if let Some(ctl) = &self.failed_modules[id] {
+            return Err(ctl.replay());
+        }
+        let fresh = self.module_scopes[id].is_none();
+        match self.eval_module_once(id) {
+            // Any failure, a catchable throw included, ends this evaluation: it is no longer in progress.
+            Err(ctl) if fresh => {
+                self.evaluating[id] = false;
+                self.failed_modules[id] = Some(ctl.replay());
+                Err(ctl)
+            }
+            result => result,
+        }
+    }
+
+    fn eval_module_once(&mut self, id: usize) -> R<()> {
         if self.module_scopes[id].is_some() {
             if self.evaluating[id] {
                 let path = self.program.modules[id].path.display().to_string();
@@ -985,9 +1027,23 @@ impl<'p> Evaluator<'p> {
         }
         hoist(&module.body, &scope);
         hoist_vars(&module.body, &scope);
+        // Imports bind before the body runs, as in ES modules. Every failing statement is
+        // reported; the body then doesn't run, so unbound names add no errors of their own.
+        let mut import_failed = false;
+        for stmt in &module.body {
+            if let Stmt::Import { source, specs, .. } = stmt {
+                self.bind_imports(id, source, specs, &scope, &mut import_failed)?;
+            }
+        }
+        if import_failed {
+            // Each failure is recorded as it happens, in source order. The last diagnostic goes
+            // back as the module's error, which callers report after the recorded ones.
+            let last = self.diagnostics.pop().expect("a failed import records its error");
+            return Err(Ctl::Err(last));
+        }
         for stmt in &module.body {
             match stmt {
-                Stmt::Import { source, specs, .. } => self.bind_imports(id, source, specs, &scope)?,
+                Stmt::Import { .. } => {}
                 Stmt::Exported(inner) => {
                     self.exec(inner, &scope)?;
                     let mut names = Vec::new();
@@ -1239,7 +1295,7 @@ impl<'p> Evaluator<'p> {
 
     fn import_value(&mut self, from: usize, source: &str, name: &str, span: Span) -> R<Value> {
         if source == SP_MODULE {
-            return sp_export(name, span);
+            return self.sp_export(name, span);
         }
         if source == SERVER_MODULE {
             return server_export(name, span);
@@ -1273,8 +1329,24 @@ impl<'p> Evaluator<'p> {
                 )),
             };
         }
+        if self.program.modules[from].react_island {
+            // Tier 3 React islands only run their stub metadata exports at build time;
+            // browser imports are bundled directly by Vite/Rolldown.
+            if let Some(&target) = self.program.resolved.get(&(from, source.to_string()))
+                && let Some(v) = self.exports[target].get(name)
+            {
+                return Ok(v.clone());
+            }
+            return Ok(Value::Undef);
+        }
         if source == crate::loader::REACT_MODULE && self.program.modules[from].use_client {
             return react_client_export(name, span);
+        }
+        if crate::loader::is_interactive_module(source) {
+            return interactive_export(name, span);
+        }
+        if crate::loader::is_ui_module(source) {
+            return ui_export(source, name, span);
         }
         if crate::loader::is_client_react_module(source) {
             return client_react_export(source, name, span);
@@ -1353,7 +1425,7 @@ impl<'p> Evaluator<'p> {
         if source == SP_MODULE {
             let mut map = IndexMap::new();
             for n in SP_EXPORTS {
-                map.insert(n.to_string(), sp_export(n, span)?);
+                map.insert(n.to_string(), self.sp_export(n, span)?);
             }
             return Ok(Value::object(map));
         }
@@ -1382,7 +1454,16 @@ impl<'p> Evaluator<'p> {
         Ok(namespace)
     }
 
-    fn bind_imports(&mut self, id: usize, source: &str, specs: &[ImportSpec], scope: &Rc<Scope>) -> R<()> {
+    /// Binds one import statement's names. Each name that fails is recorded at once, with the
+    /// diagnostics resolving a name records, and sets `failed`; the others still bind.
+    fn bind_imports(
+        &mut self,
+        id: usize,
+        source: &str,
+        specs: &[ImportSpec],
+        scope: &Rc<Scope>,
+        failed: &mut bool,
+    ) -> R<()> {
         for spec in specs {
             if spec.type_only {
                 continue;
@@ -1396,19 +1477,29 @@ impl<'p> Evaluator<'p> {
                 continue;
             }
             let value = match &spec.imported {
-                ImportName::Named(n) => self.import_value(id, source, n, spec.span)?,
-                ImportName::Default if let Some(module) = crate::builtins::module(source) => node_default(module),
+                ImportName::Named(n) => self.import_value(id, source, n, spec.span),
+                ImportName::Default if let Some(module) = crate::builtins::module(source) => Ok(node_default(module)),
                 ImportName::Default => {
                     if crate::loader::builtin_module(source) {
-                        return err_help(
+                        err_help(
                             spec.span,
                             format!("\"{source}\" has no default export"),
                             format!("import names: `import {{ ... }} from \"{source}\"`"),
-                        );
+                        )
+                    } else {
+                        self.import_value(id, source, "default", spec.span)
                     }
-                    self.import_value(id, source, "default", spec.span)?
                 }
-                ImportName::Namespace => self.import_namespace(id, source, spec.span)?,
+                ImportName::Namespace => self.import_namespace(id, source, spec.span),
+            };
+            let value = match value {
+                Ok(v) => v,
+                Err(Ctl::Err(d)) => {
+                    self.diagnostics.push(d.phase(crate::diag::Code::Evaluation));
+                    *failed = true;
+                    continue;
+                }
+                Err(ctl) => return Err(ctl),
             };
             let ann = match &spec.imported {
                 ImportName::Named(n) => self.import_ann(id, source, n),
@@ -2067,15 +2158,26 @@ impl<'p> Evaluator<'p> {
                     prototype_symbols: Default::default(),
                 }))
             }
-            ExprKind::Instanceof(_, _) => return err(e.span, "instanceof is only available inside compiled callbacks"),
-            // Evaluator arrays carry no named properties, so the strings array's `raw` can't be
-            // modeled during configuration evaluation; handlers compile tagged templates.
-            ExprKind::BigInt(_) => {
-                return err_help(
-                    e.span,
-                    "BigInt is only available inside compiled callbacks",
-                    "compute it inside a handler, or use a number in configuration",
-                );
+            ExprKind::Instanceof(left, right) => {
+                let lhs = self.eval(left, scope)?;
+                let rhs = self.eval(right, scope)?;
+                match (&lhs, &rhs) {
+                    (Value::Error(error), Value::Builtin(Builtin::Global(g)))
+                        if crate::builtins::ERROR_CONSTRUCTORS.contains(g) =>
+                    {
+                        Value::Bool(*g == "Error" || &*error.name == *g)
+                    }
+                    (_, Value::Builtin(Builtin::Global(g))) if crate::builtins::ERROR_CONSTRUCTORS.contains(g) => {
+                        Value::Bool(false)
+                    }
+                    _ => return err(e.span, "instanceof is only available inside compiled callbacks"),
+                }
+            }
+            ExprKind::BigInt(raw) => {
+                let Some(n) = crate::num::JsBigInt::parse_literal(raw) else {
+                    return err(e.span, format!("invalid BigInt literal `{raw}`"));
+                };
+                Value::BigInt(Rc::new(n))
             }
             ExprKind::TemplateStrings { .. } => {
                 return err_help(
@@ -2331,9 +2433,27 @@ impl<'p> Evaluator<'p> {
                 }
                 match op {
                     UnOp::Not => Value::Bool(!v.truthy()),
-                    UnOp::Neg => Value::Num(-to_number(&v)),
-                    UnOp::Plus => Value::Num(to_number(&v)),
-                    UnOp::BitNot => Value::Num(f64::from(!crate::num::to_int32(to_number(&v)))),
+                    UnOp::Neg => match &v {
+                        Value::BigInt(n) => Value::BigInt(Rc::new(n.neg())),
+                        _ => Value::Num(-to_number(&v)),
+                    },
+                    UnOp::Plus => match &v {
+                        Value::BigInt(_) => {
+                            return Err(Ctl::Throw(
+                                Value::Error(Rc::new(crate::value::ErrorVal::new(
+                                    "TypeError",
+                                    "Cannot convert a BigInt value to a number",
+                                    true,
+                                ))),
+                                e.span,
+                            ));
+                        }
+                        _ => Value::Num(to_number(&v)),
+                    },
+                    UnOp::BitNot => match &v {
+                        Value::BigInt(n) => Value::BigInt(Rc::new(n.bit_not())),
+                        _ => Value::Num(f64::from(!crate::num::to_int32(to_number(&v)))),
+                    },
                     UnOp::TypeOf => {
                         if let Value::Builtin(Builtin::Global(name @ ("require" | "crypto"))) = &v {
                             return err_help(
@@ -2510,6 +2630,9 @@ impl<'p> Evaluator<'p> {
                     .map_err(Ctl::Err)?;
                 }
                 match f {
+                    Value::Builtin(Builtin::Global(g)) if crate::builtins::ERROR_CONSTRUCTORS.contains(&g) => {
+                        return construct_error(g, &argv, e.span);
+                    }
                     Value::Builtin(Builtin::Global(g)) if BINARY_GLOBALS.contains(&g) => {
                         return native_value(g, None, argv, e.span);
                     }
@@ -2755,6 +2878,11 @@ impl<'p> Evaluator<'p> {
             if surface == "column"
                 && let Some((message, fix)) = removed_modifier(prop)
             {
+                // Calling `.notNull()` records its diagnostic and returns the column, so the chain
+                // and the rest of the config are still checked (`call_method`).
+                if prop == "notNull" {
+                    return Ok(Value::Bound(Rc::new(v.clone()), Rc::from(prop)));
+                }
                 return err_help(span, message, fix);
             }
             if crate::builtins::contract(surface, prop).is_none() {
@@ -2898,6 +3026,12 @@ impl<'p> Evaluator<'p> {
             Value::Builtin(Builtin::Global(g)) => match (*g, prop) {
                 ("Math", "PI") => Ok(Value::Num(std::f64::consts::PI)),
                 ("Math", "E") => Ok(Value::Num(std::f64::consts::E)),
+                ("Math", "LN2") => Ok(Value::Num(std::f64::consts::LN_2)),
+                ("Math", "LN10") => Ok(Value::Num(std::f64::consts::LN_10)),
+                ("Math", "LOG2E") => Ok(Value::Num(std::f64::consts::LOG2_E)),
+                ("Math", "LOG10E") => Ok(Value::Num(std::f64::consts::LOG10_E)),
+                ("Math", "SQRT1_2") => Ok(Value::Num(std::f64::consts::FRAC_1_SQRT_2)),
+                ("Math", "SQRT2") => Ok(Value::Num(std::f64::consts::SQRT_2)),
                 ("Number", "MAX_SAFE_INTEGER") => Ok(Value::Num(9_007_199_254_740_991.0)),
                 ("Number", "MIN_SAFE_INTEGER") => Ok(Value::Num(-9_007_199_254_740_991.0)),
                 ("Number", "EPSILON") => Ok(Value::Num(f64::EPSILON)),
@@ -2914,6 +3048,17 @@ impl<'p> Evaluator<'p> {
                     "use a property listed in the supported built-in contract",
                 ),
             },
+            Value::Error(error) => match prop {
+                "name" => Ok(Value::Str(error.name.clone())),
+                "message" => Ok(Value::Str(error.message.clone())),
+                "stack" => Ok(Value::str(&error.header())),
+                "cause" => Ok(Value::Undef),
+                "toString" => Ok(Value::Bound(Rc::new(v.clone()), Rc::from(prop))),
+                _ => Ok(Value::Undef),
+            },
+            Value::BigInt(_) if matches!(prop, "toString" | "valueOf") => {
+                Ok(Value::Bound(Rc::new(v.clone()), Rc::from(prop)))
+            }
             Value::Closure(c) => match c.props.borrow().get(prop).cloned() {
                 Some(Value::Accessor(accessor)) => self.call_getter(&accessor, v, span),
                 Some(value) => self.stored_property(value, span),
@@ -3757,6 +3902,11 @@ impl<'p> Evaluator<'p> {
                 format!("`{name}` from \"spacepress/app\" can't run while the config is built"),
                 "call it in a page, layout or component under app/ or components/",
             ),
+            Builtin::Ui(name) => err_help(
+                span,
+                format!("`{name}` from \"spacepress/ui\" can't run while the config is built"),
+                format!("render `<{name} ... />` inside a page, layout or component"),
+            ),
         }
     }
 
@@ -4070,18 +4220,135 @@ impl<'p> Evaluator<'p> {
         Ok(match (g, m) {
             ("Math", "max") => Value::Num(args.iter().map(to_number).fold(f64::NEG_INFINITY, crate::num::max)),
             ("Math", "min") => Value::Num(args.iter().map(to_number).fold(f64::INFINITY, crate::num::min)),
+            ("Math", "hypot") => {
+                let ns: Vec<f64> = args.iter().map(to_number).collect();
+                Value::Num(crate::num::hypot(&ns))
+            }
             ("Math", "floor") => Value::Num(num(0).floor()),
             ("Math", "ceil") => Value::Num(num(0).ceil()),
             ("Math", "round") => Value::Num(crate::num::round(num(0))),
             ("Math", "trunc") => Value::Num(num(0).trunc()),
             ("Math", "abs") => Value::Num(num(0).abs()),
             ("Math", "sqrt") => Value::Num(num(0).sqrt()),
+            ("Math", "sign") => {
+                let x = num(0);
+                Value::Num(if x.is_nan() || x == 0.0 {
+                    x
+                } else if x > 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                })
+            }
             ("Math", "pow") => Value::Num(supported_power(num(0), num(1), span)?),
+            ("Math", "atan2") => Value::Num(crate::num::atan2(num(0), num(1))),
+            ("Math", "imul") => Value::Num(crate::num::imul(num(0), num(1))),
+            ("Math", "clz32") => Value::Num(crate::num::clz32(num(0))),
+            (
+                "Math",
+                "log" | "exp" | "log2" | "log10" | "log1p" | "expm1" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
+                | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "cbrt",
+            ) => Value::Num(crate::num::transcendental(m, num(0)).unwrap_or(f64::NAN)),
             ("Math", "random") => {
                 return err(
                     span,
                     "`Math.random()` isn't available while the config is evaluated (builds must be repeatable)",
                 );
+            }
+            ("BigInt", "asIntN" | "asUintN") => {
+                let bits_arg = arg(0);
+                let bits_f = if matches!(bits_arg, Value::Undef) {
+                    0.0
+                } else {
+                    require_static_coercion(&bits_arg, span)?;
+                    let n = to_number_checked(&bits_arg, span)?;
+                    if n.is_nan() || n == 0.0 { 0.0 } else { n.trunc() }
+                };
+                if !bits_f.is_finite() || bits_f < 0.0 || bits_f > 9_007_199_254_740_991.0 {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "RangeError",
+                            "Invalid bits argument for BigInt",
+                            true,
+                        ))),
+                        span,
+                    ));
+                }
+                let bits = bits_f as usize;
+                let Value::BigInt(val) = arg(1) else {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "TypeError",
+                            "BigInt.asIntN/asUintN requires a BigInt value",
+                            true,
+                        ))),
+                        span,
+                    ));
+                };
+                let res = if m == "asIntN" {
+                    crate::num::JsBigInt::as_int_n(bits, &val)
+                } else {
+                    crate::num::JsBigInt::as_uint_n(bits, &val)
+                };
+                let Some(res) = res else {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "RangeError",
+                            "Maximum BigInt size exceeded",
+                            true,
+                        ))),
+                        span,
+                    ));
+                };
+                Value::BigInt(Rc::new(res))
+            }
+            ("JSON", "parse") => {
+                if !matches!(arg(1), Value::Undef | Value::Null) {
+                    return err(span, "JSON.parse revivers aren't supported");
+                }
+                let raw = arg(0);
+                require_static_coercion(&raw, span)?;
+                let Some(text) = raw.to_js_string() else {
+                    return err(span, format!("JSON.parse needs a string, not {}", raw.describe()));
+                };
+                match serde_json::from_str::<serde_json::Value>(&text) {
+                    Ok(parsed) => from_json(&parsed),
+                    Err(error) => {
+                        return Err(Ctl::Throw(
+                            Value::Error(Rc::new(crate::value::ErrorVal::new(
+                                "SyntaxError",
+                                &format!("Unexpected token in JSON: {error}"),
+                                true,
+                            ))),
+                            span,
+                        ));
+                    }
+                }
+            }
+            ("JSON", "stringify") => {
+                if !matches!(arg(1), Value::Undef | Value::Null) {
+                    return err(span, "JSON.stringify replacers aren't supported");
+                }
+                let gap = match arg(2) {
+                    Value::Num(n) => {
+                        let count = if n.is_nan() || n <= 0.0 {
+                            0
+                        } else if n >= 10.0 {
+                            10
+                        } else {
+                            n.trunc() as usize
+                        };
+                        " ".repeat(count)
+                    }
+                    Value::Str(s) => s.chars().take(10).collect(),
+                    _ => String::new(),
+                };
+                let mut out = String::new();
+                if self.json_stringify_value(&arg(0), &gap, "", &mut HashSet::new(), &mut out, span)? {
+                    Value::str(&out)
+                } else {
+                    Value::Undef
+                }
             }
             ("Object", "keys" | "values" | "entries") => {
                 let object = arg(0);
@@ -4512,6 +4779,13 @@ impl<'p> Evaluator<'p> {
                 };
                 self.object_prototype_method(method, &this, &rest, span)
             }
+            Value::Column(c) if m == "notNull" => {
+                if let Some((message, fix)) = removed_modifier(m) {
+                    self.diagnostics
+                        .push(Diag::new(span, message).help(fix).phase(crate::diag::Code::Evaluation));
+                }
+                Ok(Value::Column(c.clone()))
+            }
             Value::Column(c) => column_method(c, m, &args, span),
             Value::Builtin(Builtin::WpServer) => self.wp_hook(m, args, span),
             // `.on({ beforeCreate, ... })` (spec §2.8, ruling 18): handlers in call order; returns the kind.
@@ -4537,6 +4811,35 @@ impl<'p> Evaluator<'p> {
                 Ok(recv.clone())
             }
             Value::Str(s) => string_method(s, m, &args, span),
+            Value::BigInt(n) => match m {
+                "valueOf" => Ok(Value::BigInt(n.clone())),
+                "toString" => {
+                    let radix = match args.first() {
+                        None | Some(Value::Undef) => 10,
+                        Some(v) => {
+                            require_static_coercion(v, span)?;
+                            let r = to_number_checked(v, span)?;
+                            if !r.is_finite() || r.trunc() < 2.0 || r.trunc() > 36.0 {
+                                return Err(Ctl::Throw(
+                                    Value::Error(Rc::new(crate::value::ErrorVal::new(
+                                        "RangeError",
+                                        "toString() radix must be between 2 and 36",
+                                        true,
+                                    ))),
+                                    span,
+                                ));
+                            }
+                            r.trunc() as u32
+                        }
+                    };
+                    Ok(Value::str(&n.to_radix(radix)))
+                }
+                _ => err(span, format!("bigint has no method `{m}`")),
+            },
+            Value::Error(error) => match m {
+                "toString" => Ok(Value::str(&error.header())),
+                _ => err(span, format!("Error has no method `{m}`")),
+            },
             Value::Num(n) => {
                 crate::builtins::check("number", m, args.len(), crate::builtins::Phase::Evaluator, span)
                     .map_err(Ctl::Err)?;
@@ -4963,118 +5266,137 @@ fn from_json(value: &serde_json::Value) -> Value {
     }
 }
 
-fn sp_export(name: &str, span: Span) -> R<Value> {
-    Ok(Value::Builtin(match name {
-        "collection" => Builtin::Collection(StorageKind::Collection),
-        "table" => Builtin::Collection(StorageKind::Table),
-        "taxonomy" => Builtin::Collection(StorageKind::Taxonomy),
-        "extend" => Builtin::Extend,
-        "f" => Builtin::FieldNamespace,
-        "files" => Builtin::Files,
-        "job" => Builtin::Job,
-        "cron" => Builtin::Cron,
-        "query" => Builtin::Query,
-        "mutation" => Builtin::Mutation,
-        "env" => Builtin::Env,
-        "global" => Builtin::DefineGlobal,
-        "defineConfig" => Builtin::DefineConfig,
-        "definePlugin" => Builtin::DefinePlugin,
-        "defineRelations" => Builtin::DefineRelations,
-        "id" => Builtin::Id,
-        "real" => Builtin::Field("real"),
-        "userProjection" => {
-            return err_help(
-                span,
-                "`userProjection()` is now `extend(\"users\", ...)`",
-                "write `export const users = extend(\"users\", { fields: { ... }, access: { ... } })`",
-            );
-        }
-        "wp" => {
-            return err_help(
-                span,
-                "`wp` moved out of \"spacepress\": use `extend(\"posts\", ...)` for built-in posts, or import `wp` from \"spacepress/server/wp\" for WordPress hooks",
-                "write `import { extend } from \"spacepress\"` and `export const posts = extend(\"posts\", { ... })`",
-            );
-        }
-        n if FIELD_EXPORTS.contains(&n) => {
-            return err_help(
-                span,
-                format!("`{name}()` moved onto the `f` field namespace"),
-                format!("import `{{ f }}` from \"spacepress\" and write `f.{name}(...)`"),
-            );
-        }
-        n if COMMERCE_EXPORTS.contains(&n) => {
-            return err_help(
-                span,
-                format!("`{name}` moved to \"spacepress/commerce\""),
-                format!("import it from \"spacepress/commerce\": `import {{ {name} }} from \"spacepress/commerce\"`"),
-            );
-        }
-        n if ADMIN_EXPORTS.contains(&n) => {
-            return err_help(
-                span,
-                format!("`{name}` moved to \"spacepress/admin\""),
-                format!("import it from \"spacepress/admin\": `import {{ {name} }} from \"spacepress/admin\"`"),
-            );
-        }
-        "jobs" => {
-            return err_help(
-                span,
-                "`jobs` is gone: a job is queued through its own export",
-                "import the job and call `notifyLowStock.enqueue({ itemId }, { delay: 60, key: \"low-1\" })`",
-            );
-        }
-        "db" | "HttpError" | "bytes" | "parseCsv" | "parseMinorUnits" | "formatMinorUnits" => {
-            return err_help(
-                span,
-                format!("`{name}` moved to \"spacepress/server\""),
-                format!("import it from the server runtime module: `import {{ {name} }} from \"spacepress/server\"`"),
-            );
-        }
-        "once" | "mail" | "connectors" => {
-            return err_help(
-                span,
-                format!("`{name}` is now passed on `ctx` instead of imported"),
-                format!("destructure it from the handler's first parameter: `async ({{ db, {name} }}, input) => ...`"),
-            );
-        }
-        "action" => {
-            return err_help(
-                span,
-                "`action()` is gone: a server function is `query()` when it only reads and `mutation()` when it writes",
-                "write `export const like = mutation({ access: \"subscriber\" }, async ({ db }, { id }: { id: number }) => { ... })`",
-            );
-        }
-        n if SP_TYPES.contains(&n) => return Ok(Value::Undef),
-        "route" => {
-            return err_help(
-                span,
-                "\"spacepress\" has no export named `route`",
-                "an HTTP route is a file: sp/app/<path>/route.ts exporting `access` (or `signature`) and GET, POST, … handlers",
-            );
-        }
-        "fetch" | "crypto" => {
-            return err_help(
-                span,
-                format!("\"spacepress\" has no export named `{name}`"),
-                format!(
-                    "`{name}` is the standard global: remove it from this import{}",
-                    if name == "crypto" {
-                        ", or import { createHash, createHmac, randomBytes } from \"node:crypto\""
-                    } else {
-                        ""
-                    }
-                ),
-            );
-        }
-        _ => {
-            let mut d = Diag::new(span, format!("\"spacepress\" has no export named `{name}`"));
-            if let Some(s) = suggest(name, SP_EXPORTS.iter().copied()) {
-                d = d.help(format!("did you mean `{s}`?"));
+impl Evaluator<'_> {
+    fn sp_export(&mut self, name: &str, span: Span) -> R<Value> {
+        Ok(Value::Builtin(match name {
+            "collection" => Builtin::Collection(StorageKind::Collection),
+            "table" => Builtin::Collection(StorageKind::Table),
+            "taxonomy" => Builtin::Collection(StorageKind::Taxonomy),
+            "extend" => Builtin::Extend,
+            "f" => Builtin::FieldNamespace,
+            "files" => Builtin::Files,
+            "job" => Builtin::Job,
+            "cron" => Builtin::Cron,
+            "query" => Builtin::Query,
+            "mutation" => Builtin::Mutation,
+            "env" => Builtin::Env,
+            "global" => Builtin::DefineGlobal,
+            "defineConfig" => Builtin::DefineConfig,
+            "definePlugin" => Builtin::DefinePlugin,
+            "defineRelations" => Builtin::DefineRelations,
+            "id" => Builtin::Id,
+            "real" => Builtin::Field("real"),
+            "userProjection" => {
+                return err_help(
+                    span,
+                    "`userProjection()` is now `extend(\"users\", ...)`",
+                    "write `export const users = extend(\"users\", { fields: { ... }, access: { ... } })`",
+                );
             }
-            return Err(Ctl::Err(d));
-        }
-    }))
+            "wp" => {
+                return err_help(
+                    span,
+                    "`wp` moved out of \"spacepress\": use `extend(\"posts\", ...)` for built-in posts, or import `wp` from \"spacepress/server/wp\" for WordPress hooks",
+                    "write `import { extend } from \"spacepress\"` and `export const posts = extend(\"posts\", { ... })`",
+                );
+            }
+            n if FIELD_EXPORTS.contains(&n) => {
+                self.diagnostics.push(
+                    Diag::new(
+                        span,
+                        format!("`{name}()` moved onto the `f` field namespace: use `f.{name}(...)`"),
+                    )
+                    .code(crate::diag::Code::Evaluation)
+                    .help(format!(
+                        "import `{{ f }}` from \"spacepress\" and write `f.{name}(...)`"
+                    )),
+                );
+                return field_export(name, span);
+            }
+            n if COMMERCE_EXPORTS.contains(&n) => {
+                self.diagnostics.push(
+                    Diag::new(span, format!("`{name}` moved to \"spacepress/commerce\""))
+                        .code(crate::diag::Code::Evaluation)
+                        .help(format!(
+                            "import it from \"spacepress/commerce\": `import {{ {name} }} from \"spacepress/commerce\"`"
+                        )),
+                );
+                return commerce_export(name, span);
+            }
+            n if ADMIN_EXPORTS.contains(&n) => {
+                self.diagnostics.push(
+                    Diag::new(span, format!("`{name}` moved to \"spacepress/admin\""))
+                        .code(crate::diag::Code::Evaluation)
+                        .help(format!(
+                            "import it from \"spacepress/admin\": `import {{ {name} }} from \"spacepress/admin\"`"
+                        )),
+                );
+                return admin_export(name, span);
+            }
+            "jobs" => {
+                return err_help(
+                    span,
+                    "`jobs` is gone: a job is queued through its own export",
+                    "import the job and call `notifyLowStock.enqueue({ itemId }, { delay: 60, key: \"low-1\" })`",
+                );
+            }
+            "db" | "HttpError" | "bytes" | "parseCsv" | "parseMinorUnits" | "formatMinorUnits" => {
+                self.diagnostics.push(
+                    Diag::new(span, format!("`{name}` moved to \"spacepress/server\""))
+                        .code(crate::diag::Code::Evaluation)
+                        .help(format!(
+                            "import it from the server runtime module: `import {{ {name} }} from \"spacepress/server\"`"
+                        )),
+                );
+                return server_export(name, span);
+            }
+            "once" | "mail" | "connectors" => {
+                return err_help(
+                    span,
+                    format!("`{name}` is now passed on `ctx` instead of imported"),
+                    format!(
+                        "destructure it from the handler's first parameter: `async ({{ db, {name} }}, input) => ...`"
+                    ),
+                );
+            }
+            "action" => {
+                return err_help(
+                    span,
+                    "`action()` is gone: a server function is `query()` when it only reads and `mutation()` when it writes",
+                    "write `export const like = mutation({ access: \"subscriber\" }, async ({ db }, { id }: { id: number }) => { ... })`",
+                );
+            }
+            n if SP_TYPES.contains(&n) => return Ok(Value::Undef),
+            "route" => {
+                return err_help(
+                    span,
+                    "\"spacepress\" has no export named `route`",
+                    "an HTTP route is a file: sp/app/<path>/route.ts exporting `access` (or `signature`) and GET, POST, … handlers",
+                );
+            }
+            "fetch" | "crypto" => {
+                return err_help(
+                    span,
+                    format!("\"spacepress\" has no export named `{name}`"),
+                    format!(
+                        "`{name}` is the standard global: remove it from this import{}",
+                        if name == "crypto" {
+                            ", or import { createHash, createHmac, randomBytes } from \"node:crypto\""
+                        } else {
+                            ""
+                        }
+                    ),
+                );
+            }
+            _ => {
+                let mut d = Diag::new(span, format!("\"spacepress\" has no export named `{name}`"));
+                if let Some(s) = suggest(name, SP_EXPORTS.iter().copied()) {
+                    d = d.help(format!("did you mean `{s}`?"));
+                }
+                return Err(Ctl::Err(d));
+            }
+        }))
+    }
 }
 
 fn server_export(name: &str, span: Span) -> R<Value> {
@@ -5169,6 +5491,60 @@ const CLIENT_REACT_TYPES: &[&str] = &[
     "Apply",
 ];
 
+fn interactive_export(name: &str, span: Span) -> R<Value> {
+    if let Some(h) = crate::client_component::INTERACTIVE_HOOKS.iter().find(|h| **h == name) {
+        return Ok(Value::Builtin(Builtin::Client(h)));
+    }
+    if CLIENT_REACT_TYPES.contains(&name) || matches!(name, "SignalSetter" | "WatchCleanup" | "RefObject") {
+        return Ok(Value::Undef);
+    }
+    if name == "useState" {
+        return err_help(
+            span,
+            "`useState` is called `useSignal` in \"spacepress/interactive\"",
+            "write `import { useSignal } from \"spacepress/interactive\"`",
+        );
+    }
+    if name == "useEffect" {
+        return err_help(
+            span,
+            "`useEffect` is called `useWatch` (auto-tracking) or `useMount` (once on mount) in \"spacepress/interactive\"",
+            "write `import { useWatch, useMount } from \"spacepress/interactive\"`",
+        );
+    }
+    let mut d = Diag::new(span, format!("\"spacepress/interactive\" has no export named `{name}`"));
+    if let Some(s) = suggest(name, crate::client_component::INTERACTIVE_HOOKS.iter().copied()) {
+        d = d.help(format!("did you mean `{s}`?"));
+    }
+    Err(Ctl::Err(d))
+}
+
+pub(crate) const UI_COMPONENTS: &[&str] = &["Tabs", "Disclosure", "Modal", "CopyButton", "ThemeToggle"];
+const UI_TYPES: &[&str] = &[
+    "TabsProps",
+    "TabItem",
+    "DisclosureProps",
+    "ModalProps",
+    "CopyButtonProps",
+    "ThemeToggleProps",
+];
+
+fn ui_export(source: &str, name: &str, span: Span) -> R<Value> {
+    if let Some(c) = UI_COMPONENTS.iter().find(|c| **c == name) {
+        return Ok(Value::Builtin(Builtin::Ui(c)));
+    }
+    if UI_TYPES.contains(&name) {
+        return Ok(Value::Undef);
+    }
+    let mut d = Diag::new(span, format!("\"{source}\" has no export named `{name}`"));
+    if let Some(s) = suggest(name, UI_COMPONENTS.iter().copied()) {
+        d = d.help(format!("did you mean `{s}`?"));
+    } else {
+        d = d.help("available UI primitives: Tabs, Disclosure, Modal, CopyButton, ThemeToggle");
+    }
+    Err(Ctl::Err(d))
+}
+
 fn client_react_export(source: &str, name: &str, span: Span) -> R<Value> {
     if let Some(h) = crate::client_component::CLIENT_HOOKS.iter().find(|h| **h == name) {
         return Ok(Value::Builtin(Builtin::Client(h)));
@@ -5183,11 +5559,11 @@ fn client_react_export(source: &str, name: &str, span: Span) -> R<Value> {
             format!("write `import {{ {name} }} from \"react\"`"),
         );
     }
-    if matches!(name, "useQuery" | "createHooks" | "useCart") {
+    if matches!(name, "createHooks" | "useCart") {
         return err_help(
             span,
             format!("`{name}` is for external React frontends or @spacepress/frontend islands"),
-            "in SpacePress Interactivity API \"use client\" components, use `useLive(api.<kind>.list(...))` and `useMutation(api.actions.<name>)` from \"spacepress/react\"",
+            "in SpacePress Interactivity API \"use client\" components, use `useQuery(api.<kind>.list, args)` (or `useLive(...)`) and `useMutation(api.<name>)` from \"spacepress/react\"",
         );
     }
     let mut d = Diag::new(span, format!("\"{source}\" has no export named `{name}`"));
@@ -5508,12 +5884,21 @@ fn call_global(g: &str, args: &[Value], span: Span) -> R<Value> {
             require_static_coercion(value, span)?;
         }
     }
+    if crate::builtins::ERROR_CONSTRUCTORS.contains(&g) {
+        return construct_error(g, args, span);
+    }
+    if g == "BigInt" {
+        return bigint_from_value(args.first().unwrap_or(&Value::Undef), span);
+    }
     let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Undef);
     Ok(match g {
         "String" if args.is_empty() => Value::str(""),
         "Number" if args.is_empty() => Value::Num(0.0),
         "String" => Value::str(&arg(0).to_js_string().unwrap_or_else(|| "[object]".into())),
-        "Number" => Value::Num(to_number(&arg(0))),
+        "Number" => Value::Num(match arg(0) {
+            Value::BigInt(n) => n.to_f64(),
+            other => to_number(&other),
+        }),
         "Boolean" => Value::Bool(arg(0).truthy()),
         "encodeURI" | "encodeURIComponent" => match arg(0) {
             Value::Str(value) => Value::str(&crate::uri::encode(&value, g == "encodeURIComponent")),
@@ -5540,6 +5925,303 @@ fn call_global(g: &str, args: &[Value], span: Span) -> R<Value> {
         "console" => return err(span, "`console` isn't available while the config is evaluated"),
         _ => return err(span, format!("`{g}` isn't available in SpacePress code")),
     })
+}
+
+fn construct_error(name: &str, args: &[Value], span: Span) -> R<Value> {
+    let message = args.first().unwrap_or(&Value::Undef);
+    let has_message = !matches!(message, Value::Undef);
+    let text = if has_message {
+        require_static_coercion(message, span)?;
+        let Some(text) = message.to_js_string() else {
+            return Err(Ctl::Throw(
+                Value::Error(Rc::new(crate::value::ErrorVal::new(
+                    "TypeError",
+                    &format!("Cannot convert {} to a string", message.describe()),
+                    true,
+                ))),
+                span,
+            ));
+        };
+        text
+    } else {
+        String::new()
+    };
+    if let Some(Value::Object(opts)) = args.get(1)
+        && opts.borrow().contains_key("cause")
+    {
+        return err(span, "Error cause isn't supported");
+    }
+    Ok(Value::Error(Rc::new(crate::value::ErrorVal::new(
+        name,
+        &text,
+        has_message,
+    ))))
+}
+
+fn bigint_from_value(value: &Value, span: Span) -> R<Value> {
+    require_static_coercion(value, span)?;
+    match value {
+        Value::BigInt(n) => Ok(Value::BigInt(n.clone())),
+        Value::Bool(b) => Ok(Value::BigInt(Rc::new(crate::num::JsBigInt::from_i128(i128::from(*b))))),
+        Value::Num(n) => match crate::num::JsBigInt::from_f64(*n) {
+            Some(bi) => Ok(Value::BigInt(Rc::new(bi))),
+            None => Err(Ctl::Throw(
+                Value::Error(Rc::new(crate::value::ErrorVal::new(
+                    "RangeError",
+                    &format!(
+                        "The number {} cannot be converted to a BigInt because it is not an integer",
+                        js_number_to_string(*n)
+                    ),
+                    true,
+                ))),
+                span,
+            )),
+        },
+        Value::Str(s) => match crate::num::JsBigInt::parse_str(s) {
+            Some(bi) => Ok(Value::BigInt(Rc::new(bi))),
+            None => Err(Ctl::Throw(
+                Value::Error(Rc::new(crate::value::ErrorVal::new(
+                    "SyntaxError",
+                    &format!("Cannot convert {s} to a BigInt"),
+                    true,
+                ))),
+                span,
+            )),
+        },
+        Value::Array(_) | Value::Object(_) | Value::Arguments(_) => {
+            let s = value.to_js_string().unwrap_or_default();
+            match crate::num::JsBigInt::parse_str(&s) {
+                Some(bi) => Ok(Value::BigInt(Rc::new(bi))),
+                None => Err(Ctl::Throw(
+                    Value::Error(Rc::new(crate::value::ErrorVal::new(
+                        "SyntaxError",
+                        &format!("Cannot convert {s} to a BigInt"),
+                        true,
+                    ))),
+                    span,
+                )),
+            }
+        }
+        other => Err(Ctl::Throw(
+            Value::Error(Rc::new(crate::value::ErrorVal::new(
+                "TypeError",
+                &format!("Cannot convert {} to a BigInt", other.describe()),
+                true,
+            ))),
+            span,
+        )),
+    }
+}
+
+const MAX_JSON_BYTES: usize = 1_048_576;
+const MAX_JSON_DEPTH: usize = 128;
+
+fn push_json(out: &mut String, text: &str, span: Span) -> R<()> {
+    if out.len().saturating_add(text.len()) > MAX_JSON_BYTES {
+        return err(span, "JSON.stringify() output exceeded the build-time size limit");
+    }
+    out.push_str(text);
+    Ok(())
+}
+
+impl Evaluator<'_> {
+    fn json_stringify_value(
+        &mut self,
+        value: &Value,
+        gap: &str,
+        indent: &str,
+        seen: &mut HashSet<usize>,
+        out: &mut String,
+        span: Span,
+    ) -> R<bool> {
+        match value {
+            Value::Undef
+            | Value::Closure(_)
+            | Value::Builtin(_)
+            | Value::Bound(..)
+            | Value::Symbol(_)
+            | Value::Class(_) => Ok(false),
+            Value::BigInt(_) => Err(Ctl::Throw(
+                Value::Error(Rc::new(crate::value::ErrorVal::new(
+                    "TypeError",
+                    "Do not know how to serialize a BigInt",
+                    true,
+                ))),
+                span,
+            )),
+            Value::Null => {
+                push_json(out, "null", span)?;
+                Ok(true)
+            }
+            Value::Bool(b) => {
+                push_json(out, if *b { "true" } else { "false" }, span)?;
+                Ok(true)
+            }
+            Value::Num(n) => {
+                let text = if n.is_finite() {
+                    js_number_to_string(*n)
+                } else {
+                    "null".into()
+                };
+                push_json(out, &text, span)?;
+                Ok(true)
+            }
+            Value::Str(s) => {
+                let encoded = serde_json::to_string(&**s).expect("JSON string");
+                push_json(out, &encoded, span)?;
+                Ok(true)
+            }
+            Value::Regex(..) | Value::Error(_) => {
+                push_json(out, "{}", span)?;
+                Ok(true)
+            }
+            Value::Array(a) => {
+                if seen.len() >= MAX_JSON_DEPTH {
+                    return err(span, "JSON.stringify() exceeded the maximum nesting depth");
+                }
+                let key = Rc::as_ptr(a) as usize;
+                if !seen.insert(key) {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "TypeError",
+                            "Converting circular structure to JSON",
+                            true,
+                        ))),
+                        span,
+                    ));
+                }
+                let result = self.json_stringify_array(a, gap, indent, seen, out, span);
+                seen.remove(&key);
+                result?;
+                Ok(true)
+            }
+            Value::Object(o) | Value::Arguments(o) => {
+                if seen.len() >= MAX_JSON_DEPTH {
+                    return err(span, "JSON.stringify() exceeded the maximum nesting depth");
+                }
+                let to_json = self.get_prop(value, "toJSON", span)?;
+                if matches!(to_json, Value::Closure(..) | Value::Builtin(..) | Value::Bound(..)) {
+                    return err_help(
+                        span,
+                        "JSON.stringify() doesn't support custom toJSON() methods",
+                        "build the plain value before calling JSON.stringify()",
+                    );
+                }
+                let key = Rc::as_ptr(o) as usize;
+                if !seen.insert(key) {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "TypeError",
+                            "Converting circular structure to JSON",
+                            true,
+                        ))),
+                        span,
+                    ));
+                }
+                let result = self.json_stringify_object(value, gap, indent, seen, out, span);
+                seen.remove(&key);
+                result?;
+                Ok(true)
+            }
+            _ => {
+                push_json(out, "{}", span)?;
+                Ok(true)
+            }
+        }
+    }
+
+    fn json_stringify_array(
+        &mut self,
+        a: &Arr,
+        gap: &str,
+        indent: &str,
+        seen: &mut HashSet<usize>,
+        out: &mut String,
+        span: Span,
+    ) -> R<()> {
+        let len = a.borrow().len();
+        if len == 0 {
+            return push_json(out, "[]", span);
+        }
+        let inner = format!("{indent}{gap}");
+        if gap.is_empty() {
+            push_json(out, "[", span)?;
+        } else {
+            push_json(out, "[\n", span)?;
+            push_json(out, &inner, span)?;
+        }
+        for i in 0..len {
+            if i > 0 {
+                if gap.is_empty() {
+                    push_json(out, ",", span)?;
+                } else {
+                    push_json(out, ",\n", span)?;
+                    push_json(out, &inner, span)?;
+                }
+            }
+            let item = a.borrow().get(i).cloned().unwrap_or(Value::Undef);
+            if !self.json_stringify_value(&item, gap, &inner, seen, out, span)? {
+                push_json(out, "null", span)?;
+            }
+        }
+        if gap.is_empty() {
+            push_json(out, "]", span)
+        } else {
+            push_json(out, "\n", span)?;
+            push_json(out, indent, span)?;
+            push_json(out, "]", span)
+        }
+    }
+
+    fn json_stringify_object(
+        &mut self,
+        value: &Value,
+        gap: &str,
+        indent: &str,
+        seen: &mut HashSet<usize>,
+        out: &mut String,
+        span: Span,
+    ) -> R<()> {
+        let keys = enumerable_keys(value, span)?;
+        let inner = format!("{indent}{gap}");
+        let start = out.len();
+        let mut count = 0usize;
+        for k in keys {
+            let prop_val = self.get_prop(value, &k, span)?;
+            let entry_start = out.len();
+            if count == 0 {
+                if gap.is_empty() {
+                    push_json(out, "{", span)?;
+                } else {
+                    push_json(out, "{\n", span)?;
+                    push_json(out, &inner, span)?;
+                }
+            } else if gap.is_empty() {
+                push_json(out, ",", span)?;
+            } else {
+                push_json(out, ",\n", span)?;
+                push_json(out, &inner, span)?;
+            }
+            let k_json = serde_json::to_string(&k).expect("JSON key");
+            push_json(out, &k_json, span)?;
+            push_json(out, if gap.is_empty() { ":" } else { ": " }, span)?;
+            if self.json_stringify_value(&prop_val, gap, &inner, seen, out, span)? {
+                count += 1;
+            } else {
+                out.truncate(entry_start);
+            }
+        }
+        if count == 0 {
+            out.truncate(start);
+            push_json(out, "{}", span)
+        } else if gap.is_empty() {
+            push_json(out, "}", span)
+        } else {
+            push_json(out, "\n", span)?;
+            push_json(out, indent, span)?;
+            push_json(out, "}", span)
+        }
+    }
 }
 
 /// A builder the authoring surface deleted: (message, fix).
@@ -5979,6 +6661,41 @@ fn returns_new_date(f: &Func) -> bool {
     };
     matches!(&body.kind, ExprKind::New { callee, args, .. }
         if args.is_empty() && matches!(&callee.kind, ExprKind::Ident(n) if n == "Date"))
+}
+
+fn to_number_checked(v: &Value, span: Span) -> R<f64> {
+    match v {
+        Value::BigInt(_) => Err(Ctl::Throw(
+            Value::Error(Rc::new(crate::value::ErrorVal::new(
+                "TypeError",
+                "Cannot convert a BigInt value to a number",
+                true,
+            ))),
+            span,
+        )),
+        Value::Symbol(_) => Err(Ctl::Throw(
+            Value::Error(Rc::new(crate::value::ErrorVal::new(
+                "TypeError",
+                "Cannot convert a Symbol value to a number",
+                true,
+            ))),
+            span,
+        )),
+        Value::Array(_) => {
+            let Some(text) = v.to_js_string() else {
+                return Err(Ctl::Throw(
+                    Value::Error(Rc::new(crate::value::ErrorVal::new(
+                        "TypeError",
+                        "Cannot convert value to a number",
+                        true,
+                    ))),
+                    span,
+                ));
+            };
+            Ok(to_number(&Value::str(&text)))
+        }
+        _ => Ok(to_number(v)),
+    }
 }
 
 pub fn to_number(v: &Value) -> f64 {
@@ -6709,13 +7426,17 @@ fn loose_eq(a: &Value, b: &Value, span: Span) -> R<bool> {
     fn primitive(value: &Value) -> bool {
         matches!(
             value,
-            Value::Undef | Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_)
+            Value::Undef | Value::Null | Value::Bool(_) | Value::Num(_) | Value::BigInt(_) | Value::Str(_)
         )
     }
 
     Ok(match (a, b) {
         (Value::Undef | Value::Null, Value::Undef | Value::Null) => true,
         (Value::Undef | Value::Null, _) | (_, Value::Undef | Value::Null) => false,
+        (Value::BigInt(left), Value::Num(right)) => crate::num::JsBigInt::from_f64(*right).is_some_and(|r| **left == r),
+        (Value::Num(left), Value::BigInt(right)) => crate::num::JsBigInt::from_f64(*left).is_some_and(|l| l == **right),
+        (Value::BigInt(left), Value::Str(s)) => crate::num::JsBigInt::parse_str(s).is_some_and(|r| **left == r),
+        (Value::Str(s), Value::BigInt(right)) => crate::num::JsBigInt::parse_str(s).is_some_and(|l| l == **right),
         (Value::Num(left), Value::Str(_)) => *left == to_number(b),
         (Value::Str(_), Value::Num(right)) => to_number(a) == *right,
         (Value::Bool(value), _) => loose_eq(&Value::Num(if *value { 1.0 } else { 0.0 }), b, span)?,
@@ -6740,12 +7461,118 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
     }
     let prim = |v: &Value| -> R<Value> {
         match v {
-            Value::Array(_) | Value::Object(_) | Value::Arguments(_) | Value::Regex(..) => {
+            Value::Array(_) | Value::Object(_) | Value::Arguments(_) | Value::Regex(..) | Value::Error(_) => {
                 Ok(Value::str(&v.to_js_string().unwrap_or_default()))
             }
-            Value::Undef | Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) => Ok(v.clone()),
+            Value::Undef | Value::Null | Value::Bool(_) | Value::Num(_) | Value::BigInt(_) | Value::Str(_) => {
+                Ok(v.clone())
+            }
             other => err(span, format!("can't use {} in an expression", other.describe())),
         }
+    };
+    let bigint_op = |op: BinOp, x: &crate::num::JsBigInt, y: &crate::num::JsBigInt| -> R<Value> {
+        let out = match op {
+            BinOp::Add => x.add(y),
+            BinOp::Sub => x.sub(y),
+            BinOp::Mul => x.mul(y),
+            BinOp::Div => match x.div_rem(y) {
+                Ok((q, _)) => q,
+                Err(crate::num::BigIntDivError::DivisionByZero) => {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "RangeError",
+                            "Division by zero",
+                            true,
+                        ))),
+                        span,
+                    ));
+                }
+                Err(crate::num::BigIntDivError::WorkLimitExceeded) => {
+                    return err(span, "BigInt division exceeded the build-time work limit");
+                }
+            },
+            BinOp::Rem => match x.div_rem(y) {
+                Ok((_, r)) => r,
+                Err(crate::num::BigIntDivError::DivisionByZero) => {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "RangeError",
+                            "Division by zero",
+                            true,
+                        ))),
+                        span,
+                    ));
+                }
+                Err(crate::num::BigIntDivError::WorkLimitExceeded) => {
+                    return err(span, "BigInt remainder exceeded the build-time work limit");
+                }
+            },
+            BinOp::Exp => match x.pow(y) {
+                Some(p) => p,
+                None => {
+                    let msg = if y.is_negative() {
+                        "Exponent must be positive"
+                    } else {
+                        "Maximum BigInt size exceeded"
+                    };
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new("RangeError", msg, true))),
+                        span,
+                    ));
+                }
+            },
+            BinOp::BitAnd => x.bit_and(y),
+            BinOp::BitOr => x.bit_or(y),
+            BinOp::BitXor => x.bit_xor(y),
+            BinOp::Shl => match x.shl(y) {
+                Some(v) => v,
+                None => {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "RangeError",
+                            "BigInt shift out of range",
+                            true,
+                        ))),
+                        span,
+                    ));
+                }
+            },
+            BinOp::Shr => match x.shr(y) {
+                Some(v) => v,
+                None => {
+                    return Err(Ctl::Throw(
+                        Value::Error(Rc::new(crate::value::ErrorVal::new(
+                            "RangeError",
+                            "BigInt shift out of range",
+                            true,
+                        ))),
+                        span,
+                    ));
+                }
+            },
+            BinOp::UShr => {
+                return Err(Ctl::Throw(
+                    Value::Error(Rc::new(crate::value::ErrorVal::new(
+                        "TypeError",
+                        "BigInts have no unsigned right shift, use >> instead",
+                        true,
+                    ))),
+                    span,
+                ));
+            }
+            _ => unreachable!(),
+        };
+        Ok(Value::BigInt(Rc::new(out)))
+    };
+    let reject_mixed_bigint = || -> R<Value> {
+        Err(Ctl::Throw(
+            Value::Error(Rc::new(crate::value::ErrorVal::new(
+                "TypeError",
+                "Cannot mix BigInt and other types, use explicit conversions",
+                true,
+            ))),
+            span,
+        ))
     };
     Ok(match op {
         BinOp::Add => {
@@ -6756,27 +7583,93 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
                     a.to_js_string().unwrap_or_default(),
                     b.to_js_string().unwrap_or_default()
                 ))
+            } else if let (Value::BigInt(x), Value::BigInt(y)) = (&a, &b) {
+                return bigint_op(op, x, y);
+            } else if matches!(a, Value::BigInt(_)) || matches!(b, Value::BigInt(_)) {
+                return reject_mixed_bigint();
             } else {
                 Value::Num(to_number(&a) + to_number(&b))
             }
         }
-        BinOp::Sub => Value::Num(to_number(a) - to_number(b)),
-        BinOp::Mul => Value::Num(to_number(a) * to_number(b)),
-        BinOp::Div => Value::Num(to_number(a) / to_number(b)),
-        BinOp::Rem => Value::Num(to_number(a) % to_number(b)),
-        BinOp::Exp => Value::Num(supported_power(to_number(a), to_number(b), span)?),
+        BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Div
+        | BinOp::Rem
+        | BinOp::Exp
+        | BinOp::BitAnd
+        | BinOp::BitOr
+        | BinOp::BitXor
+        | BinOp::Shl
+        | BinOp::Shr
+        | BinOp::UShr => {
+            let (pa, pb) = (prim(a)?, prim(b)?);
+            if let (Value::BigInt(x), Value::BigInt(y)) = (&pa, &pb) {
+                return bigint_op(op, x, y);
+            }
+            if matches!(pa, Value::BigInt(_)) || matches!(pb, Value::BigInt(_)) {
+                return reject_mixed_bigint();
+            }
+            let (na, nb) = (to_number(&pa), to_number(&pb));
+            match op {
+                BinOp::Sub => Value::Num(na - nb),
+                BinOp::Mul => Value::Num(na * nb),
+                BinOp::Div => Value::Num(na / nb),
+                BinOp::Rem => Value::Num(na % nb),
+                BinOp::Exp => Value::Num(supported_power(na, nb, span)?),
+                _ => Value::Num(crate::num::bitwise(op, na, nb)),
+            }
+        }
         BinOp::Eq => Value::Bool(a.strict_eq(b)),
         BinOp::Ne => Value::Bool(!a.strict_eq(b)),
         BinOp::LooseEq => Value::Bool(loose_eq(a, b, span)?),
         BinOp::LooseNe => Value::Bool(!loose_eq(a, b, span)?),
-        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr | BinOp::UShr => {
-            let (a, b) = (to_number(&prim(a)?), to_number(&prim(b)?));
-            Value::Num(crate::num::bitwise(op, a, b))
-        }
         BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             let (a, b) = (prim(a)?, prim(b)?);
             let ord = match (&a, &b) {
                 (Value::Str(x), Value::Str(y)) => Some(x.encode_utf16().cmp(y.encode_utf16())),
+                (Value::BigInt(x), Value::BigInt(y)) => Some(x.cmp(y)),
+                (Value::BigInt(x), Value::Num(y)) => {
+                    if y.is_nan() {
+                        None
+                    } else if *y == f64::INFINITY {
+                        Some(std::cmp::Ordering::Less)
+                    } else if *y == f64::NEG_INFINITY {
+                        Some(std::cmp::Ordering::Greater)
+                    } else {
+                        let floor = y.floor();
+                        let bi = crate::num::JsBigInt::from_f64(floor).expect("finite floor");
+                        match x.as_ref().cmp(&bi) {
+                            std::cmp::Ordering::Equal if y.fract() != 0.0 => Some(std::cmp::Ordering::Less),
+                            other => Some(other),
+                        }
+                    }
+                }
+                (Value::Num(x), Value::BigInt(y)) => {
+                    if x.is_nan() {
+                        None
+                    } else if *x == f64::INFINITY {
+                        Some(std::cmp::Ordering::Greater)
+                    } else if *x == f64::NEG_INFINITY {
+                        Some(std::cmp::Ordering::Less)
+                    } else {
+                        let floor = x.floor();
+                        let bi = crate::num::JsBigInt::from_f64(floor).expect("finite floor");
+                        match bi.cmp(y.as_ref()) {
+                            std::cmp::Ordering::Equal if x.fract() != 0.0 => Some(std::cmp::Ordering::Greater),
+                            other => Some(other),
+                        }
+                    }
+                }
+                (Value::BigInt(x), Value::Str(s)) => crate::num::JsBigInt::parse_str(s).map(|y| x.as_ref().cmp(&y)),
+                (Value::Str(s), Value::BigInt(y)) => crate::num::JsBigInt::parse_str(s).map(|x| x.cmp(y.as_ref())),
+                (Value::BigInt(x), Value::Bool(y)) => {
+                    Some(x.as_ref().cmp(&crate::num::JsBigInt::from_i128(i128::from(*y))))
+                }
+                (Value::Bool(x), Value::BigInt(y)) => {
+                    Some(crate::num::JsBigInt::from_i128(i128::from(*x)).cmp(y.as_ref()))
+                }
+                (Value::BigInt(x), Value::Null) => Some(x.as_ref().cmp(&crate::num::JsBigInt::zero())),
+                (Value::Null, Value::BigInt(y)) => Some(crate::num::JsBigInt::zero().cmp(y.as_ref())),
                 _ => to_number(&a).partial_cmp(&to_number(&b)),
             };
             Value::Bool(ord.is_some_and(|o| match op {
@@ -6964,11 +7857,215 @@ export default [values.map(truth), applyEach(Boolean, values), values.filter(glo
                 "function"
             ])
         );
-        // The constructors themselves stay runtime-only, like Error.
-        std::fs::write(&entry, "export default new SyntaxError('x');").unwrap();
+        // Error constructors construct build-time Error values with name, message, stack, and instanceof.
+        std::fs::write(
+            &entry,
+            "const err = new SyntaxError('x');\nexport default [err.name, err.message, err.stack, String(err), err instanceof SyntaxError, err instanceof Error, err instanceof TypeError];",
+        )
+        .unwrap();
         let program = crate::loader::load(&entry).unwrap();
-        let error = super::Evaluator::new(&program).run().unwrap_err();
-        assert!(error.message.contains("constructor.SyntaxError"), "{error:?}");
+        let result = super::Evaluator::new(&program).run().unwrap();
+        assert_eq!(
+            super::to_json(&result).unwrap(),
+            serde_json::json!([
+                "SyntaxError",
+                "x",
+                "SyntaxError: x",
+                "SyntaxError: x",
+                true,
+                true,
+                false
+            ])
+        );
+    }
+
+    #[test]
+    fn json_error_and_bigint_work_at_build_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let entry = tmp.path().join("spacepress.config.ts");
+        std::fs::write(
+            &entry,
+            r#"
+const parsed = JSON.parse('{"a": 1, "b": [true, null, "ok"]}');
+const text = JSON.stringify(parsed);
+const pretty = JSON.stringify({ x: 1 }, null, 2);
+let parseErr = "";
+try {
+    JSON.parse("{bad");
+} catch (e) {
+    parseErr = `${e.name}:${e instanceof SyntaxError}`;
+}
+const big = (1n << 64n) + BigInt("12345678901234567890");
+const masked = BigInt.asUintN(32, -1n);
+const signed = BigInt.asIntN(8, 255n);
+const infPretty = JSON.stringify({ x: 1 }, null, Infinity);
+let bigPowErr = "";
+try {
+    void (2n ** 100000000n);
+} catch (e) {
+    bigPowErr = e.name;
+}
+export default {
+    text,
+    pretty,
+    infPretty,
+    parseErr,
+    bigStr: big.toString(),
+    bigHex: (255n).toString(16),
+    masked: masked.toString(),
+    signed: signed.toString(),
+    bigNum: Number(42n),
+    asNEdge: [
+        BigInt.asUintN(NaN, 1n).toString(),
+        BigInt.asUintN(-0.5, 1n).toString(),
+        BigInt.asUintN(Number.MAX_SAFE_INTEGER, 5n).toString(),
+        BigInt.asIntN(Number.MAX_SAFE_INTEGER, -5n).toString(),
+    ],
+    unitPow: [
+        (1n ** (1n << 100n)).toString(),
+        ((-1n) ** ((1n << 100n) + 1n)).toString(),
+        bigPowErr,
+    ],
+    cmp: [10n > 5, 10n == 10, 10n === 10, typeof big, 1n > null, 0n >= null, 0n <= null, -1n < null],
+};
+"#,
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry).unwrap();
+        let result = super::Evaluator::new(&program).run().unwrap();
+        assert_eq!(
+            super::to_json(&result).unwrap(),
+            serde_json::json!({
+                "text": "{\"a\":1,\"b\":[true,null,\"ok\"]}",
+                "pretty": "{\n  \"x\": 1\n}",
+                "infPretty": "{\n          \"x\": 1\n}",
+                "parseErr": "SyntaxError:true",
+                "bigStr": "30792422974944119506",
+                "bigHex": "ff",
+                "masked": "4294967295",
+                "signed": "-1",
+                "bigNum": 42,
+                "asNEdge": ["0", "0", "5", "-5"],
+                "unitPow": ["1", "-1", "RangeError"],
+                "cmp": [true, true, false, "bigint", true, true, true, true],
+            })
+        );
+    }
+
+    #[test]
+    fn json_bigint_and_error_edge_cases_match_spec_and_stay_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let entry = tmp.path().join("spacepress.config.ts");
+        std::fs::write(
+            &entry,
+            r#"
+let radixBigIntErr = "";
+try {
+    (255n).toString(16n as any);
+} catch (e: any) {
+    radixBigIntErr = e.name;
+}
+let radixSymErr = "";
+try {
+    (255n).toString(Symbol("r") as any);
+} catch (e: any) {
+    radixSymErr = e.name;
+}
+let symErrorMsg = "";
+try {
+    new Error(Symbol("x") as any);
+} catch (e: any) {
+    symErrorMsg = e.name;
+}
+const emptyErr = new Error();
+let hugePowErr = "";
+try {
+    void (2n ** ((1n << 128n) + 1n));
+} catch (e: any) {
+    hugePowErr = e.name;
+}
+function argJson(..._args: any[]) {
+    return JSON.stringify(arguments);
+}
+const getterObj = {};
+Object.defineProperty(getterObj, "x", { enumerable: true, get() { return 7; } });
+const alias = [1, 2];
+export default {
+    radixBigIntErr,
+    radixSymErr,
+    hexOk: (255n).toString(16),
+    symErrorMsg,
+    emptyErrMsg: emptyErr.message,
+    hugePowErr,
+    argJson: argJson(7),
+    plainLength: JSON.stringify({ length: 1, a: 2 }),
+    orderedKeys: JSON.stringify({ "2": "b", "1": "a", z: 0 }),
+    getterJson: JSON.stringify(getterObj),
+    aliasJson: JSON.stringify([alias, alias]),
+};
+"#,
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry).unwrap();
+        let result = super::Evaluator::new(&program).run().unwrap();
+        assert_eq!(
+            super::to_json(&result).unwrap(),
+            serde_json::json!({
+                "radixBigIntErr": "TypeError",
+                "radixSymErr": "TypeError",
+                "hexOk": "ff",
+                "symErrorMsg": "TypeError",
+                "emptyErrMsg": "",
+                "hugePowErr": "RangeError",
+                "argJson": "{\"0\":7}",
+                "plainLength": "{\"length\":1,\"a\":2}",
+                "orderedKeys": "{\"1\":\"a\",\"2\":\"b\",\"z\":0}",
+                "getterJson": "{\"x\":7}",
+                "aliasJson": "[[1,2],[1,2]]",
+            })
+        );
+
+        // Deeply nested JSON input returns a build diagnostic without stack overflow.
+        std::fs::write(
+            &entry,
+            r#"
+let deep: any = 1;
+for (let i = 0; i < 600; i++) deep = [deep];
+export default JSON.stringify(deep);
+"#,
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry).unwrap();
+        let err = super::Evaluator::new(&program).run().unwrap_err();
+        assert!(err.message.contains("nesting depth"), "got: {}", err.message);
+
+        // Exponential acyclic alias expansion returns a build diagnostic before OOM.
+        std::fs::write(
+            &entry,
+            r#"
+let v: any = [1];
+for (let i = 0; i < 30; i++) v = [v, v];
+export default JSON.stringify(v);
+"#,
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry).unwrap();
+        let err = super::Evaluator::new(&program).run().unwrap_err();
+        assert!(err.message.contains("size limit"), "got: {}", err.message);
+
+        // Getter-backed toJSON is detected and refused.
+        std::fs::write(
+            &entry,
+            r#"
+const o = {};
+Object.defineProperty(o, "toJSON", { enumerable: true, get() { return () => 1; } });
+export default JSON.stringify(o);
+"#,
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry).unwrap();
+        let err = super::Evaluator::new(&program).run().unwrap_err();
+        assert!(err.message.contains("toJSON"), "got: {}", err.message);
     }
 
     #[test]

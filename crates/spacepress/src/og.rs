@@ -469,7 +469,11 @@ fn member_path(expression: &oxc_ast::ast::Expression<'_>) -> Option<Vec<String>>
 /// `read` returns a project file's source by its project-relative path.
 pub fn card(meta: &Meta, style: &Style, dir: &str, read: impl Fn(&str) -> Option<String>) -> Result<Option<Vec<u8>>> {
     for candidate in OG_SOURCES {
-        let rel = candidate.replace("{dir}", dir);
+        let rel = if dir == "." {
+            candidate.replace("{dir}/", "").replace("{dir}", ".")
+        } else {
+            candidate.replace("{dir}", dir)
+        };
         if let Some(source) = read(&rel) {
             let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
             let images = drawable_logo(meta)

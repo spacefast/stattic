@@ -36,6 +36,7 @@ final class RegExp implements \Stringable {
 	private bool $dotAll; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private bool $multiline;
 	private bool $unicode;
+	private bool $ignore_case;
 	/** These atoms can consume a surrogate half or distinguish it from a UTF-8 stand-in. */
 	private bool $requiresUnicodeOnAstral = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private bool $requiresUnitMatching    = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -56,17 +57,15 @@ final class RegExp implements \Stringable {
 		$order = array_flip( array( 'd', 'g', 'i', 'm', 's', 'u', 'v', 'y' ) );
 		usort( $chars, static fn ( $a, $b ) => $order[ $a ] <=> $order[ $b ] );
 
-		$this->source    = self::escape_source( $source );
-		$this->flags     = implode( '', $chars );
-		$this->global    = in_array( 'g', $chars, true );
-		$this->sticky    = in_array( 'y', $chars, true );
-		$this->dotAll    = in_array( 's', $chars, true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		$this->multiline = in_array( 'm', $chars, true );
-		$this->unicode   = in_array( 'u', $chars, true );
+		$this->source      = self::escape_source( $source );
+		$this->flags       = implode( '', $chars );
+		$this->global      = in_array( 'g', $chars, true );
+		$this->sticky      = in_array( 'y', $chars, true );
+		$this->dotAll      = in_array( 's', $chars, true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$this->multiline   = in_array( 'm', $chars, true );
+		$this->unicode     = in_array( 'u', $chars, true );
+		$this->ignore_case = in_array( 'i', $chars, true );
 
-		if ( str_contains( $flags, 'i' ) && preg_match( '/[^\\x00-\\x7f]/', $source ) === 1 ) {
-			throw new JsError( 'Ignore-case regexes require literal ASCII source', 'SyntaxError' );
-		}
 		if ( ! $this->unicode && preg_match( '/[\\x{10000}-\\x{10FFFF}]/u', $source ) === 1 ) {
 			throw new JsError( 'Astral regex literals require Unicode mode; add the u flag', 'SyntaxError' );
 		}
@@ -170,9 +169,6 @@ final class RegExp implements \Stringable {
 	 * @return ?array{int, int, list<?string>, array<string, ?string>} [start, end, groups, named groups]
 	 */
 	public function matchAt( string $s, int $offset, bool $anchored = false ): ?array {
-		if ( str_contains( $this->flags, 'i' ) && preg_match( '/[^\\x00-\\x7f]/', $s ) === 1 ) {
-			throw new JsError( 'Ignore-case regexes require ASCII input', 'RangeError' );
-		}
 		$r = preg_match( $anchored ? $this->anchoredPattern : $this->pattern, $s, $m, PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL, $offset ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		if ( false === $r ) {
 			throw new JsError( 'RegExp execution failed: ' . preg_last_error_msg() );
@@ -440,9 +436,6 @@ final class RegExp implements \Stringable {
 		if ( $this->pos >= strlen( $this->src ) ) {
 			throw new JsError( 'Trailing regular expression escape', 'SyntaxError' ); }
 		$c = $this->src[ $this->pos++ ];
-		if ( str_contains( $this->flags, 'i' ) && ( 'u' === $c || 'x' === $c ) ) {
-			throw new JsError( 'Ignore-case regexes do not support encoded character escapes', 'SyntaxError' );
-		}
 		if ( in_array( $c, array( 'D', 'W', 'S' ), true ) ) {
 			$this->requiresUnicodeOnAstral = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
@@ -512,7 +505,7 @@ final class RegExp implements \Stringable {
 			case 'p':
 			case 'P':
 				if ( $this->unicode ) {
-					throw new JsError( 'Unicode regex properties are not supported; use an explicit character class', 'SyntaxError' );
+					return $this->unicode_property_escape( $c );
 				}
 				return $c;
 		}
@@ -568,6 +561,241 @@ final class RegExp implements \Stringable {
 		return '\\' . $c;
 	}
 
+	/**
+	 * Translate a JS Unicode property escape (\p{...} / \P{...}) to PCRE2 syntax.
+	 * Validates ECMA-262 General_Category, Script, Script_Extensions, and Binary
+	 * property names so PCRE2-only shorthands (like Xan, L&, or bare scripts) are
+	 * rejected with SyntaxError just like V8/Node.
+	 */
+	private function unicode_property_escape( string $kind ): string {
+		if ( ! preg_match( '/\G\{([^}]+)\}/A', $this->src, $m, 0, $this->pos ) ) {
+			throw new JsError( 'Invalid Unicode property escape', 'SyntaxError' );
+		}
+		$this->pos += strlen( $m[0] );
+		$spec       = $m[1];
+		if ( '' === $spec || ! preg_match( '/^[A-Za-z0-9_=]+$/D', $spec ) ) {
+			throw new JsError( "Invalid Unicode property name '$spec'", 'SyntaxError' );
+		}
+
+		static $gc_map = array(
+			'C'                     => 'C',
+			'Other'                 => 'C',
+			'Cc'                    => 'Cc',
+			'Control'               => 'Cc',
+			'cntrl'                 => 'Cc',
+			'Cf'                    => 'Cf',
+			'Format'                => 'Cf',
+			'Cn'                    => 'Cn',
+			'Unassigned'            => 'Cn',
+			'Co'                    => 'Co',
+			'Private_Use'           => 'Co',
+			'Cs'                    => 'Cs',
+			'Surrogate'             => 'Cs',
+			'L'                     => 'L',
+			'Letter'                => 'L',
+			'LC'                    => 'LC',
+			'Cased_Letter'          => 'LC',
+			'Ll'                    => 'Ll',
+			'Lowercase_Letter'      => 'Ll',
+			'Lm'                    => 'Lm',
+			'Modifier_Letter'       => 'Lm',
+			'Lo'                    => 'Lo',
+			'Other_Letter'          => 'Lo',
+			'Lt'                    => 'Lt',
+			'Titlecase_Letter'      => 'Lt',
+			'Lu'                    => 'Lu',
+			'Uppercase_Letter'      => 'Lu',
+			'M'                     => 'M',
+			'Mark'                  => 'M',
+			'Combining_Mark'        => 'M',
+			'Mc'                    => 'Mc',
+			'Spacing_Mark'          => 'Mc',
+			'Me'                    => 'Me',
+			'Enclosing_Mark'        => 'Me',
+			'Mn'                    => 'Mn',
+			'Nonspacing_Mark'       => 'Mn',
+			'N'                     => 'N',
+			'Number'                => 'N',
+			'Nd'                    => 'Nd',
+			'Decimal_Number'        => 'Nd',
+			'digit'                 => 'Nd',
+			'Nl'                    => 'Nl',
+			'Letter_Number'         => 'Nl',
+			'No'                    => 'No',
+			'Other_Number'          => 'No',
+			'P'                     => 'P',
+			'Punctuation'           => 'P',
+			'punct'                 => 'P',
+			'Pc'                    => 'Pc',
+			'Connector_Punctuation' => 'Pc',
+			'Pd'                    => 'Pd',
+			'Dash_Punctuation'      => 'Pd',
+			'Pe'                    => 'Pe',
+			'Close_Punctuation'     => 'Pe',
+			'Pf'                    => 'Pf',
+			'Final_Punctuation'     => 'Pf',
+			'Pi'                    => 'Pi',
+			'Initial_Punctuation'   => 'Pi',
+			'Po'                    => 'Po',
+			'Other_Punctuation'     => 'Po',
+			'Ps'                    => 'Ps',
+			'Open_Punctuation'      => 'Ps',
+			'S'                     => 'S',
+			'Symbol'                => 'S',
+			'Sc'                    => 'Sc',
+			'Currency_Symbol'       => 'Sc',
+			'Sk'                    => 'Sk',
+			'Modifier_Symbol'       => 'Sk',
+			'Sm'                    => 'Sm',
+			'Math_Symbol'           => 'Sm',
+			'So'                    => 'So',
+			'Other_Symbol'          => 'So',
+			'Z'                     => 'Z',
+			'Separator'             => 'Z',
+			'Zl'                    => 'Zl',
+			'Line_Separator'        => 'Zl',
+			'Zp'                    => 'Zp',
+			'Paragraph_Separator'   => 'Zp',
+			'Zs'                    => 'Zs',
+			'Space_Separator'       => 'Zs',
+		);
+
+		static $binary_props = array(
+			'ASCII'                        => true,
+			'ASCII_Hex_Digit'              => true,
+			'AHex'                         => true,
+			'Alphabetic'                   => true,
+			'Alpha'                        => true,
+			'Any'                          => true,
+			'Bidi_Control'                 => true,
+			'Bidi_C'                       => true,
+			'Bidi_Mirrored'                => true,
+			'Bidi_M'                       => true,
+			'Case_Ignorable'               => true,
+			'CI'                           => true,
+			'Cased'                        => true,
+			'Changes_When_Casefolded'      => true,
+			'CWCF'                         => true,
+			'Changes_When_Casemapped'      => true,
+			'CWCM'                         => true,
+			'Changes_When_Lowercased'      => true,
+			'CWL'                          => true,
+			'Changes_When_Titlecased'      => true,
+			'CWT'                          => true,
+			'Changes_When_Uppercased'      => true,
+			'CWU'                          => true,
+			'Dash'                         => true,
+			'Default_Ignorable_Code_Point' => true,
+			'DI'                           => true,
+			'Deprecated'                   => true,
+			'Dep'                          => true,
+			'Diacritic'                    => true,
+			'Dia'                          => true,
+			'Emoji'                        => true,
+			'Emoji_Component'              => true,
+			'EComp'                        => true,
+			'Emoji_Modifier'               => true,
+			'EMod'                         => true,
+			'Emoji_Modifier_Base'          => true,
+			'EBase'                        => true,
+			'Emoji_Presentation'           => true,
+			'EPres'                        => true,
+			'Extended_Pictographic'        => true,
+			'ExtPict'                      => true,
+			'Extender'                     => true,
+			'Ext'                          => true,
+			'Grapheme_Base'                => true,
+			'Gr_Base'                      => true,
+			'Grapheme_Extend'              => true,
+			'Gr_Ext'                       => true,
+			'Hex_Digit'                    => true,
+			'Hex'                          => true,
+			'IDS_Binary_Operator'          => true,
+			'IDSB'                         => true,
+			'IDS_Trinary_Operator'         => true,
+			'IDST'                         => true,
+			'ID_Continue'                  => true,
+			'IDC'                          => true,
+			'ID_Start'                     => true,
+			'IDS'                          => true,
+			'Ideographic'                  => true,
+			'Ideo'                         => true,
+			'Join_Control'                 => true,
+			'Join_C'                       => true,
+			'Logical_Order_Exception'      => true,
+			'LOE'                          => true,
+			'Lowercase'                    => true,
+			'Lower'                        => true,
+			'Math'                         => true,
+			'Noncharacter_Code_Point'      => true,
+			'NChar'                        => true,
+			'Pattern_Syntax'               => true,
+			'Pat_Syn'                      => true,
+			'Pattern_White_Space'          => true,
+			'Pat_WS'                       => true,
+			'Quotation_Mark'               => true,
+			'QMark'                        => true,
+			'Radical'                      => true,
+			'Regional_Indicator'           => true,
+			'RI'                           => true,
+			'Sentence_Terminal'            => true,
+			'STerm'                        => true,
+			'Soft_Dotted'                  => true,
+			'SD'                           => true,
+			'Terminal_Punctuation'         => true,
+			'Term'                         => true,
+			'Unified_Ideograph'            => true,
+			'UIdeo'                        => true,
+			'Uppercase'                    => true,
+			'Upper'                        => true,
+			'Variation_Selector'           => true,
+			'VS'                           => true,
+			'White_Space'                  => true,
+			'space'                        => true,
+			'XID_Continue'                 => true,
+			'XIDC'                         => true,
+			'XID_Start'                    => true,
+			'XIDS'                         => true,
+		);
+
+		if ( str_contains( $spec, '=' ) ) {
+			[$prop, $val] = explode( '=', $spec, 2 );
+			if ( 'General_Category' === $prop || 'gc' === $prop ) {
+				if ( ! isset( $gc_map[ $val ] ) ) {
+					throw new JsError( "Invalid Unicode property name '$spec'", 'SyntaxError' );
+				}
+				$spec = $gc_map[ $val ];
+			} elseif ( 'Script' === $prop || 'sc' === $prop ) {
+				if ( '' === $val || ! preg_match( '/^(?:SignWriting|[A-Z][a-z]+(?:_[A-Z][a-z]*)*)$/D', $val ) ) {
+					throw new JsError( "Invalid Unicode property name '$spec'", 'SyntaxError' );
+				}
+				$spec = 'sc=' . $val;
+			} elseif ( 'Script_Extensions' === $prop || 'scx' === $prop ) {
+				if ( '' === $val || ! preg_match( '/^(?:SignWriting|[A-Z][a-z]+(?:_[A-Z][a-z]*)*)$/D', $val ) ) {
+					throw new JsError( "Invalid Unicode property name '$spec'", 'SyntaxError' );
+				}
+				$spec = 'scx=' . $val;
+			} else {
+				throw new JsError( "Invalid Unicode property name '$spec'", 'SyntaxError' );
+			}
+		} elseif ( 'Assigned' === $spec ) {
+			$kind = 'p' === $kind ? 'P' : 'p';
+			$spec = 'Cn';
+		} elseif ( isset( $gc_map[ $spec ] ) ) {
+			$spec = $gc_map[ $spec ];
+		} elseif ( 'Changes_When_NFKC_Casefolded' === $spec || 'CWKCF' === $spec ) {
+			throw new JsError( "Unicode property '$spec' is not supported by PCRE2", 'RangeError' );
+		} elseif ( ! isset( $binary_props[ $spec ] ) ) {
+			throw new JsError( "Invalid Unicode property name '$spec'", 'SyntaxError' );
+		}
+
+		if ( $this->ignore_case ) {
+			throw new JsError( "Unicode property escape '\\{$kind}{{$spec}}' with the i flag is not supported by PCRE2", 'RangeError' );
+		}
+
+		return '\\' . $kind . '{' . $spec . '}';
+	}
+
 	private function unicode_escape( bool $in_class ): string {
 		if ( $this->unicode && preg_match( '/\G\{([0-9A-Fa-f]+)\}/A', $this->src, $m, 0, $this->pos ) ) {
 			$this->pos += strlen( $m[0] );
@@ -614,19 +842,30 @@ final class RegExp implements \Stringable {
 		if ( $negated ) {
 			++$this->pos;
 		}
-		$body        = '';
-		$class_dash  = false;
-		$complements = array();
-		$len         = strlen( $this->src );
+		$body         = '';
+		$has_prev     = false;
+		$prev_is_set  = false;
+		$pending_dash = false;
+		$complements  = array();
+		$len          = strlen( $this->src );
 		while ( $this->pos < $len && ']' !== $this->src[ $this->pos ] ) {
 			$c = $this->src[ $this->pos++ ];
 			if ( '\\' === $c ) {
-				$set_escape = in_array( $this->src[ $this->pos ] ?? '', array( 'd', 'D', 'w', 'W', 's', 'S' ), true );
-				if ( $set_escape && ( $class_dash || ( $this->src[ $this->pos + 1 ] ?? '' ) === '-' ) ) {
+				$next   = $this->src[ $this->pos ] ?? '';
+				$is_set = in_array( $next, array( 'd', 'D', 'w', 'W', 's', 'S' ), true )
+					|| ( $this->unicode && ( 'p' === $next || 'P' === $next ) );
+				$frag   = $this->escape( true );
+				if ( $pending_dash && $is_set ) {
 					throw new JsError( 'Character-class escapes adjacent to hyphens are not supported; escape literal hyphens', 'SyntaxError' );
 				}
-				$class_dash = false;
-				$frag       = $this->escape( true );
+				if ( $pending_dash ) {
+					$pending_dash = false;
+					$has_prev     = false;
+					$prev_is_set  = false;
+				} else {
+					$has_prev    = true;
+					$prev_is_set = $is_set;
+				}
 				if ( str_starts_with( $frag, "\0" ) ) {
 					$complements[] = array(
 						'D' => '0-9',
@@ -636,12 +875,51 @@ final class RegExp implements \Stringable {
 					continue;
 				}
 				$body .= $frag;
+			} elseif ( '-' === $c ) {
+				$is_trailing = $this->pos >= $len || ']' === $this->src[ $this->pos ];
+				if ( ! $has_prev || $is_trailing || $pending_dash ) {
+					$body .= '\\-';
+					if ( $pending_dash ) {
+						$pending_dash = false;
+						$has_prev     = false;
+						$prev_is_set  = false;
+					} else {
+						$has_prev    = true;
+						$prev_is_set = false;
+					}
+				} else {
+					if ( $prev_is_set ) {
+						throw new JsError( 'Character-class escapes adjacent to hyphens are not supported; escape literal hyphens', 'SyntaxError' );
+					}
+					$pending_dash = true;
+					$body        .= '-';
+				}
 			} elseif ( '[' === $c || '/' === $c ) {
-				$class_dash = false;
-				$body      .= '\\' . $c;
+				if ( $pending_dash ) {
+					$pending_dash = false;
+					$has_prev     = false;
+					$prev_is_set  = false;
+				} else {
+					$has_prev    = true;
+					$prev_is_set = false;
+				}
+				$body .= '\\' . $c;
 			} else {
-				$class_dash = '-' === $c;
-				$body      .= $c;
+				if ( ord( $c ) >= 0x80 ) {
+					--$this->pos;
+					$char_len   = Js::charLenAt( $this->src, $this->pos );
+					$c          = substr( $this->src, $this->pos, $char_len );
+					$this->pos += $char_len;
+				}
+				if ( $pending_dash ) {
+					$pending_dash = false;
+					$has_prev     = false;
+					$prev_is_set  = false;
+				} else {
+					$has_prev    = true;
+					$prev_is_set = false;
+				}
+				$body .= $c;
 			}
 		}
 		if ( $this->pos >= $len ) {

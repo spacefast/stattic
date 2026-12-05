@@ -60,12 +60,15 @@ export async function startFrontend(project, managed, { site, local, host, liste
   if (managed.owner.frontendMu) await write(state, null);
   if (!watch) return;
 
-  const require = createRequire(join(project, 'package.json'));
-  let module;
-  try { module = require.resolve('@spacepress/frontend'); }
-  catch (error) {
-    if (error.code === 'MODULE_NOT_FOUND') return;
-    throw error;
+  // The compiler ships the frontend build and names where it installed it. Without it (an older
+  // compiler), a project that installs the package itself still gets Fast Refresh.
+  let module = process.env.SP_FRONTEND_MODULE;
+  if (!module) {
+    try { module = pathToFileURL(createRequire(join(project, 'package.json')).resolve('@spacepress/frontend')).href; }
+    catch (error) {
+      if (error.code === 'MODULE_NOT_FOUND') return;
+      throw error;
+    }
   }
   const record = async () => {
     try { return JSON.parse(await readFile(join(project, '.sp/frontend-dev.json'), 'utf8')); }
@@ -88,9 +91,10 @@ export async function startFrontend(project, managed, { site, local, host, liste
   // Vite reads NODE_ENV to choose React's development runtime and enable Refresh. It is set for
   // this process alone: Studio and the compiler are started with the environment dev was given.
   process.env.NODE_ENV = 'development';
-  const { serveFrontend } = await import(pathToFileURL(module));
+  const { serveFrontend } = await import(module);
   const server = await serveFrontend({
-    root: project, host, site, frameworks: settings.frameworks, entries: Object.fromEntries(entries),
+    // The app directory as the compiler resolved it (src/commands/dev.rs).
+    root: project, dir: process.env.SP_FRONTEND_DIR, host, site, frameworks: settings.frameworks, entries: Object.fromEntries(entries),
     // The port of the last start, so a proxy pointed at it stays right; another when it is taken.
     port: managed.owner.frontendPort ?? 0,
     reach: (vite) => viteAddress({ site, local, host, listen, ...vite }),

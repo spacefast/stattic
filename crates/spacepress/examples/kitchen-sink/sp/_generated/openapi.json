@@ -11417,6 +11417,11 @@
                             "maxMs": { "type": "integer" }
                           },
                           "required": ["minMs", "maxMs"]
+                        },
+                        "revisions": {
+                          "type": "object",
+                          "additionalProperties": { "type": "integer", "minimum": 0 },
+                          "description": "Pre-read monotonic revision numbers for subscribed topics the caller may observe via shared counters, omitted when none apply."
                         }
                       },
                       "required": ["results", "poll"]
@@ -11790,6 +11795,7 @@
           "filename": { "type": "string" },
           "mime": { "type": "string" },
           "size": { "type": "integer" },
+          "sha256": { "type": ["string", "null"] },
           "ownerId": { "type": ["integer", "null"] },
           "createdAt": { "type": "string", "format": "date-time" },
           "url": { "type": "string", "description": "A signed link to the file's bytes, valid for a short time." }

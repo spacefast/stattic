@@ -81,32 +81,45 @@ fn section(project: &Value) -> String {
     let api = describe::API;
     let name = project["name"].as_str().unwrap_or_default();
     let dir = project["dir"].as_str().unwrap_or(crate::layout::ROOT);
+    let layout = crate::layout::Layout::new(dir).unwrap_or_default();
+    let app_dir = layout.app();
+    let generated_dir = layout.generated();
+    let dist_dir = layout.dist();
+    let (source_phrase, source_bullet, check_scope) = if layout.is_root() {
+        (
+            "the project root".to_string(),
+            "Project root (`.`)".to_string(),
+            "your app files".to_string(),
+        )
+    } else {
+        (format!("the `{dir}/` folder"), format!("`{dir}/`"), format!("`{dir}/`"))
+    };
     let mut s = format!(
         "{BEGIN}\n## SpacePress\n\n\
          Written by `spacepress init` from this project's config; edit outside this section, and run `spacepress init` again \
          after the config changes.\n\n\
-         This project is the SpacePress app `{name}`. SpacePress compiles `spacepress.config.ts` and the `{dir}/` folder into WordPress \
+         This project is the SpacePress app `{name}`. SpacePress compiles `spacepress.config.ts` and {source_phrase} into WordPress \
          plugins. Server code is TypeScript compiled to PHP: a documented subset, not Node.js.\n\n\
          ### Rules\n\n\
-         - Server TypeScript compiles to PHP — never import Node.js built-ins (`fs`, `path`, `crypto`, `process`) or arbitrary npm packages in `spacepress.config.ts`, `{dir}/app/`, actions, hooks, or jobs.\n\
+         - Server TypeScript compiles to PHP — never import Node.js built-ins (`fs`, `path`, `crypto`, `process`) or arbitrary npm packages in `spacepress.config.ts`, `{app_dir}/`, actions, hooks, or jobs.\n\
          - Keep import boundaries exact (the path says where code runs): schema & DSL builders (`collection`, `table`, `global`, `taxonomy`, `extend`, `f`, `files`, `query`, `mutation`, `job`, `cron`, `env`, `defineConfig`) come from `\"spacepress\"`; commerce builders (`store`, `product`, `productCategory`, `productTag`, `order`) come from `\"spacepress/commerce\"`; admin builders (`adminScreen`, `adminWidget`, `adminDashboard`, `item`) come from `\"spacepress/admin\"`; server runtime values (`db`, `HttpError`) come from `\"spacepress/server\"`; server page helpers (`Link`, `Content`, `Html`, `useFormState`, `notFound`, `redirect`, `headings`, `apiReference`) come from `\"spacepress/app\"`; WordPress core functions & hooks (`wp.action`, `wp.filter`, `home_url`, etc.) come from `\"spacepress/server/wp\"`; standard React hooks (`useState`, `useEffect`, `useRef`) come from `\"react\"`, SpacePress client hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`) come from `\"spacepress/react\"`, and typed client refs (`api`) come from `#sp/api` inside `\"use client\"` components only.\n\
          - Never import `spacepress/server` or `spacepress/server/*` inside a `\"use client\"` component — use `api` from `#sp/api` with `useLive(api.<kind>.list(...))` / `useMutation(api.<name>)` from `\"spacepress/react\"` (or `spacepress/client` in external frontends).\n\
-         - Pages and layouts under `{dir}/app/` receive `{{ params, search, user, db }}` (read-only visitor-scoped `db`); import `type {{ PageProps, LayoutProps, StaticParams }} from \"./$types\"` (generated under `{dir}/_generated/types/` via `tsconfig.json` `rootDirs`) instead of repeating route strings.\n\
-         - Headful WordPress is the default: pages in `{dir}/app/` compile to server-rendered PHP and `\"use client\"` components compile to WordPress Interactivity API islands. Only reach for `{dir}/_generated/client/` or `@spacepress/astro` when building a separate external frontend.\n\
+         - Pages and layouts under `{app_dir}/` receive `{{ params, search, user, db }}` (read-only visitor-scoped `db`); import `type {{ PageProps, LayoutProps, StaticParams }} from \"./$types\"` (generated under `{generated_dir}/types/` via `tsconfig.json` `rootDirs`) instead of repeating route strings.\n\
+         - Headful WordPress is the default: pages in `{app_dir}/` compile to server-rendered PHP and `\"use client\"` components compile to WordPress Interactivity API islands. Only reach for `{generated_dir}/client/` or `@spacepress/astro` when building a separate external frontend.\n\
          - Pick `collection()` for editorial content (Gutenberg, drafts, revisions, comments, `sync: \"content/**/*.md\"`) and `table()` for relational app data in SQL tables.\n\
          - Use `.column(\"old_name\")` when renaming a field and `storageName: \"old_table\"` when renaming a table export to keep its physical SQL name.\n\
          - Set explicit `access` rules on kinds, server functions, pages, and routes (`export const access = ...`). Use `db.<kind>.*` for visitor-scoped queries (`db.system.<kind>.*` only when intentionally bypassing access) and `destructive: true` on mutations that perform destructive work.\n\
-         - Run `spacepress check` after every edit to `spacepress.config.ts` or `{dir}/` (`spacepress check --fix` applies lint fixes such as `capital_P_dangit`).\n\
-         - Never edit `{dir}/_generated/` or `{dir}/dist/`: `spacepress build` writes them. Commit `{dir}/_generated/`.\n\
+         - Run `spacepress check` after every edit to `spacepress.config.ts` or {check_scope} (`spacepress check --fix` applies lint fixes such as `capital_P_dangit`).\n\
+         - Never edit `{generated_dir}/` or `{dist_dir}/`: `spacepress build` writes them. Commit `{generated_dir}/`.\n\
          - Look an API up before using it: the `docs_search` and `docs_read` tools of the `spacepress` MCP server \
          (`.mcp.json`) answer from the documentation this compiler was built with.\n\
          - `spacepress dev` runs the project on a local WordPress site; site commands such as `spacepress find <storage name>` read it (the `API` column below gives each kind's).\n\n\
          ### Layout\n\n\
          - `spacepress.config.ts`: `export default defineConfig({{ ... }})`, the app's name and options (including optional `dir`, currently `\"{dir}\"`). It may export kinds, actions and jobs too.\n\
-         - `{dir}/`: kinds, actions and jobs, in any file. Each registers under its export name (`export const posts = collection({{ ... }})`); `defineConfig` doesn't list them, and a kind's hooks are `.on({{ ... }})` on its declaration.\n\
-         - `{dir}/app/`: pages (`page.tsx`, `layout.tsx`) and HTTP routes (`route.ts`), by folder.\n\
-         - `{dir}/_generated/`: migrations, types and the typed client. Written by `spacepress build`.\n\
-         - `{dir}/dist/` and `.sp/`: build output and the local dev site. Not committed.\n\n"
+         - {source_bullet}: kinds, actions and jobs, in any file. Each registers under its export name (`export const posts = collection({{ ... }})`); `defineConfig` doesn't list them, and a kind's hooks are `.on({{ ... }})` on its declaration.\n\
+         - `{app_dir}/`: pages (`page.tsx`, `layout.tsx`) and HTTP routes (`route.ts`), by folder.\n\
+         - `{generated_dir}/`: migrations, types and the typed client. Written by `spacepress build`.\n\
+         - `{dist_dir}/` and `.sp/`: build output and the local dev site. Not committed.\n\n"
     );
     let kinds = project["kinds"].as_object().filter(|kinds| !kinds.is_empty());
     s.push_str("### Kinds\n\n");
@@ -562,8 +575,10 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
     // The section describes the compiled project, so a project that does not compile has none.
     let built = match build::build(&project, build::frozen(false)) {
         Ok(built) => built,
-        Err(diagnostic) => {
-            eprint!("{}", crate::diag::render(&diagnostic, &project));
+        Err(diagnostics) => {
+            for diagnostic in &diagnostics {
+                eprint!("{}", crate::diag::render(diagnostic, &project));
+            }
             eprintln!("spacepress init describes the compiled project; fix this, then run it again");
             return ExitCode::from(1);
         }

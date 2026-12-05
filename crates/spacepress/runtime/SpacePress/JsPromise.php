@@ -17,8 +17,10 @@ final class JsPromise {
 
 	public int $state    = self::PENDING;
 	public mixed $result = JsUndefined::Value;
-	/** @var list<array{?\Closure, ?\Closure, ?self}> fulfil handler, reject handler, derived promise */
+	/** @var list<array{?\Closure, ?\Closure, ?self, ?Viewer, int}> fulfil handler, reject handler, derived promise, viewer, once scope */
 	private array $reactions = array();
+	/** @var list<\Closure> internal settlement observers that do not mark rejections handled */
+	private array $observers = array();
 	public bool $handled     = false;
 
 	/** `new Promise(executor)`: the executor runs synchronously with fresh resolving functions. */
@@ -111,20 +113,34 @@ final class JsPromise {
 		$this->result    = $value;
 		$reactions       = $this->reactions;
 		$this->reactions = array();
+		$observers       = $this->observers;
+		$this->observers = array();
 		if ( self::REJECTED === $state && array() === $reactions && ! $this->handled ) {
 			JsJobs::trackRejection( $this );
 		}
 		foreach ( $reactions as $reaction ) {
 			$this->enqueue_reaction( $reaction );
 		}
+		foreach ( $observers as $observer ) {
+			JsJobs::enqueue( $observer );
+		}
+	}
+
+	/** Internal hook invoked on settlement without marking a rejection as handled. */
+	public function observe( \Closure $on_settled ): void {
+		if ( self::PENDING === $this->state ) {
+			$this->observers[] = $on_settled;
+		} else {
+			JsJobs::enqueue( $on_settled );
+		}
 	}
 
 	private function enqueue_reaction( array $reaction ): void {
-		[$on_fulfilled, $on_rejected, $derived, $viewer] = $reaction;
+		[$on_fulfilled, $on_rejected, $derived, $viewer, $once_scope] = $reaction;
 		$state = $this->state;
 		$value = $this->result;
 		JsJobs::enqueue(
-			static function () use ( $state, $value, $on_fulfilled, $on_rejected, $derived, $viewer ): void {
+			static function () use ( $state, $value, $on_fulfilled, $on_rejected, $derived, $viewer, $once_scope ): void {
 				$handler = self::FULFILLED === $state ? $on_fulfilled : $on_rejected;
 				if ( null === $handler ) {
 					if ( null === $derived ) {
@@ -133,8 +149,11 @@ final class JsPromise {
 					return;
 				}
 				try {
-					// A reaction reads as the viewer bound where it was registered, whenever it runs.
-					$result = Seam::asViewer( $viewer, static fn () => $handler( $value ) );
+					// A reaction reads as the viewer and once() scope bound where it was registered.
+					$run    = static fn () => Seam::asViewer( $viewer, static fn () => $handler( $value ) );
+					$result = class_exists( Jobs\Receipts::class, false )
+						? Jobs\Receipts::inScope( $once_scope, $run )
+						: $run();
 				} catch ( JsError $error ) {
 					$derived?->reject( Js::thrownValue( $error ) );
 					return;
@@ -146,8 +165,9 @@ final class JsPromise {
 
 	/** PerformPromiseThen. A null derived promise is an internal reaction (await, combinators). */
 	public function then( ?\Closure $onFulfilled = null, ?\Closure $onRejected = null, bool $derive = true ): ?self { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$derived  = $derive ? new self() : null;
-		$reaction = array( $onFulfilled, $onRejected, $derived, Seam::viewer() ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$derived    = $derive ? new self() : null;
+		$once_scope = class_exists( Jobs\Receipts::class, false ) ? Jobs\Receipts::scope() : 0;
+		$reaction   = array( $onFulfilled, $onRejected, $derived, Seam::viewer(), $once_scope ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( self::REJECTED === $this->state && ! $this->handled ) {
 			JsJobs::untrackRejection( $this );
 		}

@@ -423,6 +423,23 @@ fn collection(out: &mut String, c: &Collection) {
         if c.native {
             let _ = writeln!(out, "            'native' => true,");
         }
+        let shadow_cols = c.shadow_meta_columns();
+        if !shadow_cols.is_empty() {
+            let _ = writeln!(
+                out,
+                "            'metaTable' => {},",
+                php_str(&format!("sp__meta_{}", c.table))
+            );
+            let _ = writeln!(
+                out,
+                "            'metaColumns' => [{}],",
+                shadow_cols
+                    .iter()
+                    .map(|col| php_str(&col.name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
         let _ = writeln!(out, "            'table' => null,");
     } else {
         let _ = writeln!(out, "            'wp' => null,");
@@ -466,6 +483,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     if schema.public_authors {
         out.push_str("    'publicAuthors' => true,\n");
     }
+    if let Some(kind) = &schema.agent_skills {
+        let _ = writeln!(out, "    'agentSkills' => {},", php_str(kind));
+    }
     // `defineConfig({ meta })`: the site's public title, description and images (SpacePress\Wp\SiteMeta).
     if let Some(meta) = &schema.meta {
         let _ = writeln!(out, "    'meta' => {},", crate::compile::php_json(&meta.json()));
@@ -478,9 +498,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             crate::compile::php_json(&crate::style::login_fonts(style))
         );
     }
-    // Written only when the config turns them off: absent is WordPress's own behaviour (spec §6).
-    if !schema.xmlrpc {
-        out.push_str("    'xmlrpc' => false,\n");
+    // `xmlrpc` is off by default (written only when enabled); `pings` is WordPress's own unless off.
+    if schema.xmlrpc {
+        out.push_str("    'xmlrpc' => true,\n");
     }
     if !schema.pings {
         out.push_str("    'pings' => false,\n");
@@ -604,6 +624,50 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 } else {
                     ", 'client' => true"
                 }
+            );
+        }
+    }
+    if !schema.react_islands.is_empty() {
+        out.push_str("    ],\n    'reactIslands' => [\n");
+        for (namespace, island) in &schema.react_islands {
+            let fmt_links = |links: &[crate::schema::ReactIslandLink]| -> String {
+                links
+                    .iter()
+                    .map(|l| format!("['rel' => {}, 'href' => {}]", php_str(&l.rel), php_str(&l.href)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let scripts = island.scripts.iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", ");
+            let links = fmt_links(&island.links);
+            let mut extra = String::new();
+            if !island.block_scripts.is_empty() {
+                let bs = island
+                    .block_scripts
+                    .iter()
+                    .map(|s| php_str(s))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                extra.push_str(&format!(", 'blockScripts' => [{bs}]"));
+            }
+            if !island.block_links.is_empty() {
+                extra.push_str(&format!(", 'blockLinks' => [{}]", fmt_links(&island.block_links)));
+            }
+            if !island.ssr.is_empty() {
+                let ssr_entries = island
+                    .ssr
+                    .iter()
+                    .map(|(k, html)| format!("{} => {}", php_str(k), php_str(html)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                extra.push_str(&format!(", 'ssr' => [{ssr_entries}]"));
+            }
+            if let Some(loading) = &island.loading {
+                extra.push_str(&format!(", 'loading' => {}", php_str(loading)));
+            }
+            let _ = writeln!(
+                out,
+                "        {} => ['scripts' => [{scripts}], 'links' => [{links}]{extra}],",
+                php_str(namespace),
             );
         }
     }

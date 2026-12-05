@@ -32,6 +32,11 @@ final class Bearer {
 		if ( null === $raw ) {
 			return $userId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
+		if ( '' === $raw ) {
+			self::$failure = 'invalid_token';
+			// Never fall back to a WordPress login cookie when an explicit Bearer header is malformed.
+			return 0;
+		}
 		try {
 			$token = ( new OAuth( Plugin::$db, Plugin::$accounts ) )->access( $raw );
 			if ( null === $token ) {
@@ -40,7 +45,8 @@ final class Bearer {
 					? Plugin::$accounts->status( (int) $claims['sub'] )
 					: 'none';
 				self::$failure = in_array( $status, array( 'suspended', 'deletion_requested', 'deleted' ), true ) ? 'suspended' : 'invalid_token';
-				return $userId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				// Never fall back to a WordPress login cookie when an explicit Bearer failed.
+				return 0;
 			}
 			self::$failure = null;
 			self::$token   = $token;
@@ -87,11 +93,20 @@ final class Bearer {
 		return self::$token;
 	}
 
+	/**
+	 * Extract the presented Bearer token: null when no Bearer header was sent, '' when an explicit
+	 * Bearer header is malformed, or the raw JWT string when syntactically valid.
+	 */
 	private static function header(): ?string {
 		$header = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
-		if ( ! is_string( $header ) || ! preg_match( '/^Bearer\s+([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\s*$/D', $header, $m ) ) {
+		if ( ! is_string( $header ) ) {
 			return null;
 		}
-		return $m[1];
+		$trimmed = trim( $header );
+		if ( ! preg_match( '/^Bearer(?:\s+(.*))?$/iDs', $trimmed, $m ) ) {
+			return null;
+		}
+		$token = trim( $m[1] ?? '' );
+		return preg_match( '/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/D', $token ) ? $token : '';
 	}
 }

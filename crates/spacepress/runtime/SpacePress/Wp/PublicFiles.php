@@ -25,10 +25,11 @@ use SpacePress\Validator;
 final class PublicFiles {
 
 	public const MANIFEST        = 'sp/app/public-files.json';
+	public const IMMUTABLE_MAP   = 'sp/app/public-immutable.php';
 	public const SYMLINKS_OPTION = 'sp_public_symlinks';
 
 	/** `public/` directories holding generated frontend bundles (served from `wp-content/`, kept out of root symlinks). */
-	private const GENERATED_ASSET_DIRS = array( 'spacepress-assets/', 'spacepress-styles/', 'typedpress-styles/' );
+	private const GENERATED_ASSET_DIRS = array( 'spacepress-assets/', 'spacepress-styles/', 'spacepress-islands/', 'typedpress-styles/' );
 
 	/** By extension; anything else is `application/octet-stream`. */
 	private const TYPES = array(
@@ -291,6 +292,31 @@ final class PublicFiles {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Build-recorded content-hashed `public/` paths safe for 1-year immutable caching.
+	 *
+	 * @return array<string, true>
+	 */
+	private static function immutable_map( Plugin $plugin ): array {
+		static $maps = array();
+		$dir         = $plugin->dir;
+		if ( ! isset( $maps[ $dir ] ) ) {
+			$file = $dir . '/' . self::IMMUTABLE_MAP;
+			$raw  = is_file( $file ) ? include $file : null;
+			$map  = array();
+			if ( is_array( $raw ) ) {
+				foreach ( $raw as $rel => $flag ) {
+					if ( is_string( $rel ) && true === $flag ) {
+						$map[ $rel ] = true;
+					}
+				}
+			}
+			$maps[ $dir ] = $map;
+		}
+
+		return $maps[ $dir ];
 	}
 
 	/** Fingerprint of reserved paths and literal app routes that affect symlink eligibility. */
@@ -658,6 +684,18 @@ final class PublicFiles {
 	 * frontend asset path), or null.
 	 */
 	public static function fallbackFile( Plugin $plugin ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$target = self::fallback_target( $plugin );
+
+		return null === $target ? null : $target['file'];
+	}
+
+	/**
+	 * Resolves the fallback file together with whether it sits under a content-hashed generated
+	 * frontend asset directory (safe for 1-year immutable caching).
+	 *
+	 * @return ?array{file: string, immutable: bool}
+	 */
+	private static function fallback_target( Plugin $plugin ): ?array {
 		$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
 		if ( 'GET' !== $method && 'HEAD' !== $method || MarkdownTwins::negotiating() ) {
 			return null;
@@ -666,23 +704,31 @@ final class PublicFiles {
 		if ( null === $req_path || self::literal_page( $plugin->schema, $req_path ) ) {
 			return null;
 		}
+		$well_known = self::well_known_file( $plugin->dir . '/public', $req_path );
+		if ( null !== $well_known ) {
+			return array(
+				'file'      => $well_known,
+				'immutable' => false,
+			);
+		}
 
-		return self::well_known_file( $plugin->dir . '/public', $req_path ) ?? self::unlinked_public_file( $plugin, $req_path );
+		return self::unlinked_public_target( $plugin, $req_path );
 	}
 
 	/** Serve `/.well-known/*`, route-shadowed `public/` children, `/index.html`, and legacy root generated asset URLs via PHP. */
 	private static function serve_fallback( Plugin $plugin ): void {
-		$file = self::fallbackFile( $plugin );
-		if ( null === $file ) {
+		$target = self::fallback_target( $plugin );
+		if ( null === $target ) {
 			return;
 		}
+		$file      = $target['file'];
 		$method    = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
 		$extension = strtolower( pathinfo( $file, PATHINFO_EXTENSION ) );
 		$size      = (int) filesize( $file );
 		$etag      = '"' . dechex( $size ) . '-' . dechex( (int) filemtime( $file ) ) . '"';
 		$headers   = array(
 			'Content-Type'                => self::TYPES[ $extension ] ?? 'application/octet-stream',
-			'Cache-Control'               => 'public, max-age=300',
+			'Cache-Control'               => $target['immutable'] ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
 			'ETag'                        => $etag,
 			'X-Content-Type-Options'      => 'nosniff',
 			'Access-Control-Allow-Origin' => '*',
@@ -701,8 +747,10 @@ final class PublicFiles {
 	 * Resolves a `public/` file the document root has no link for: the top-level `index.html` (or
 	 * `index.htm`), asked for by name, a shipped generated frontend asset path (for cached HTML or
 	 * saved links to older root URLs), or a file whose parent directory shadows a literal app route.
+	 *
+	 * @return ?array{file: string, immutable: bool}
 	 */
-	private static function unlinked_public_file( Plugin $plugin, string $path ): ?string {
+	private static function unlinked_public_target( Plugin $plugin, string $path ): ?array {
 		$rel = self::relative_path( $path, $plugin->schema->reserved() );
 		if ( null === $rel || ! isset( self::manifest( $plugin )[ $rel ] ) ) {
 			return null;
@@ -710,7 +758,8 @@ final class PublicFiles {
 		// `/` stays WordPress's home page: relativePath() gives no name for it, so only a request
 		// that names the file (`/index.html`) reaches it.
 		$root_index = in_array( strtolower( $rel ), array( 'index.html', 'index.htm' ), true ) && ! str_ends_with( $path, '/' );
-		if ( ! $root_index && ! self::is_generated_asset_path( $rel ) && ! self::parent_shadows_literal_page( $plugin->schema, $rel ) ) {
+		$generated  = self::is_generated_asset_path( $rel );
+		if ( ! $root_index && ! $generated && ! self::parent_shadows_literal_page( $plugin->schema, $rel ) ) {
 			return null;
 		}
 		$public_dir = self::publicDir( $plugin ) ?? ( $plugin->dir . '/public' );
@@ -728,7 +777,10 @@ final class PublicFiles {
 			}
 		}
 
-		return $real;
+		return array(
+			'file'      => $real,
+			'immutable' => $generated && isset( self::immutable_map( $plugin )[ $rel ] ),
+		);
 	}
 
 	/** Whether any parent directory prefix of `$rel` (e.g. `docs` for `docs/guide.pdf`) matches a literal app route. */

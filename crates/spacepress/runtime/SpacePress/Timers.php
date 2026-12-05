@@ -57,6 +57,64 @@ final class Timers {
 	public static function pending(): int {
 		return count( self::$pending ); }
 
+	/** Milliseconds until the earliest pending timer is due, or null when none are pending. */
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match existing Timers camelCase methods.
+	public static function nextWaitMs(): ?float {
+		if ( array() === self::$pending ) {
+			return null;
+		}
+		$due = null;
+		foreach ( self::$pending as $timer ) {
+			if ( null === $due || $timer['due'] < $due ) {
+				$due = $timer['due'];
+			}
+		}
+		return max( 0.0, (float) ( $due - self::clock() ) );
+	}
+
+	/** Milliseconds remaining in this request's timer wait budget. */
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match existing Timers camelCase methods.
+	public static function remainingBudgetMs(): float {
+		return max( 0.0, (float) ( self::budget() - self::$waited ) );
+	}
+
+	/**
+	 * Charge elapsed wait time spent while at least one timer is pending (for example inside
+	 * `Fetch::step()`), enforcing the same request budget as `runNext()`.
+	 */
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match existing Timers camelCase methods.
+	public static function chargeWait( float $ms ): void {
+		if ( $ms <= 0.0 ) {
+			return;
+		}
+		$budget = self::budget();
+		if ( self::$waited + $ms > $budget ) {
+			throw new JsError( 'Timer wait of ' . round( $ms, 2 ) . 'ms exceeds the request budget of ' . $budget . 'ms', 'RangeError' );
+		}
+		self::$waited += $ms;
+	}
+
+	/** Runs the earliest timer if it is already due without sleeping, reporting whether one ran. */
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match existing Timers camelCase methods.
+	public static function runDue(): bool {
+		if ( array() === self::$pending ) {
+			return false;
+		}
+		$id = null;
+		foreach ( self::$pending as $candidate => $timer ) {
+			if ( null === $id || $timer['due'] < self::$pending[ $id ]['due'] ) {
+				$id = $candidate;
+			}
+		}
+		if ( self::$pending[ $id ]['due'] > self::clock() ) {
+			return false;
+		}
+		$timer = self::$pending[ $id ];
+		unset( self::$pending[ $id ] );
+		( $timer['callback'] )( ...$timer['args'] );
+		return true;
+	}
+
 	/** Waits for the earliest timer, runs exactly that callback, and reports whether one ran. */
 	public static function runNext(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( array() === self::$pending ) {

@@ -83,15 +83,46 @@ final class Blocks {
 		add_action(
 			'enqueue_block_editor_assets',
 			static function () use ( $blocks ): void {
-				$specs = array();
+				$plugin        = Runtime::plugin();
+				$react_islands = $plugin?->schema->reactIslands() ?? array();
+				$specs         = array();
 				foreach ( $blocks as $name => $spec ) {
+					$react_ns       = is_string( $spec['reactIsland'] ?? null ) ? $spec['reactIsland'] : null;
 					$specs[ $name ] = array(
-						'tag'        => $spec['tag'],
-						'attributes' => self::attributes( $spec ),
-						'fields'     => $spec['fields'] ?? array(),
-						'required'   => $spec['required'] ?? array(),
-						'children'   => ! empty( $spec['children'] ),
+						'tag'         => $spec['tag'],
+						'attributes'  => self::attributes( $spec ),
+						'fields'      => $spec['fields'] ?? array(),
+						'required'    => $spec['required'] ?? array(),
+						'children'    => ! empty( $spec['children'] ),
+						'reactIsland' => $react_ns,
 					);
+					if ( null !== $react_ns && null !== $plugin && is_array( $react_islands[ $react_ns ] ?? null ) ) {
+						$island = $react_islands[ $react_ns ];
+						if ( function_exists( 'wp_register_script_module' ) ) {
+							foreach ( is_array( $island['blockScripts'] ?? null ) ? $island['blockScripts'] : array() as $src ) {
+								if ( ! is_string( $src ) || '' === $src ) {
+									continue;
+								}
+								$handle = 'spacepress-block-editor-' . substr( md5( $name . '|' . $src ), 0, 12 );
+								$url    = str_starts_with( $src, '/' )
+									? ( \SpacePress\Wp\PublicFiles::script_url( $plugin, $src ) ?? home_url( $src ) )
+									: $src;
+								wp_register_script_module( $handle, $url, array(), null );
+								wp_enqueue_script_module( $handle );
+							}
+						}
+						if ( function_exists( 'wp_enqueue_style' ) ) {
+							foreach ( is_array( $island['blockLinks'] ?? null ) ? $island['blockLinks'] : array() as $link ) {
+								if ( ! is_array( $link ) || 'stylesheet' !== ( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) ) {
+									continue;
+								}
+								$href = str_starts_with( $link['href'], '/' )
+									? ( \SpacePress\Wp\PublicFiles::url( $plugin, $link['href'] ) ?? home_url( $link['href'] ) )
+									: $link['href'];
+								wp_enqueue_style( 'spacepress-block-editor-css-' . substr( md5( $href ), 0, 12 ), $href, array(), null );
+							}
+						}
+					}
 				}
 				wp_enqueue_script( 'spacepress-inline', plugins_url( 'sp/Content/client/inline.js', \SpacePress\Wp\Runtime::file() ), array(), null, true );
 				wp_enqueue_script( 'spacepress-content-blocks', plugins_url( 'sp/Content/client/blocks.js', \SpacePress\Wp\Runtime::file() ), array( 'spacepress-inline', 'wp-api-fetch', 'wp-blocks', 'wp-block-editor', 'wp-components', 'wp-data', 'wp-element', 'wp-i18n', 'wp-url' ), null, true );
@@ -221,8 +252,25 @@ final class Blocks {
 		return $out;
 	}
 
+	/** Whether `$content` starts with Gutenberg's saved top-level wrapper for this exact React island. */
+	private static function is_saved_react_island( string $content, string $island_namespace ): bool {
+		return 1 === preg_match(
+			'/\A\s*<div\b[^>]*\bdata-sp-react-island="' . preg_quote( \SpacePress\Html::escape( $island_namespace ), '/' ) . '"/',
+			$content
+		);
+	}
+
 	/** The component, called with the block's attributes as props and its rendered inner blocks as `children`. */
 	private static function render( array $spec, array $attrs, string $content ): string {
+		// Tier 3 React 19 island block: when Gutenberg's `save()` already serialized static SSR HTML
+		// into `post_content` (`data-sp-react-island="<namespace>"`), serve that HTML directly with
+		// zero Node in production and enqueue the frontend hydration bundle (`hydrateRoot`).
+		if ( is_string( $spec['reactIsland'] ?? null ) ) {
+			\SpacePress\Islands::useReactIsland( $spec['reactIsland'] );
+			if ( ! self::previewing() && self::is_saved_react_island( $content, $spec['reactIsland'] ) ) {
+				return $content;
+			}
+		}
 		$plugin   = Runtime::plugin();
 		$function = $plugin?->schema->components()[ $spec['component'] ] ?? null;
 		if ( null === $function ) {

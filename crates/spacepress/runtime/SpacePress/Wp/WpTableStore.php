@@ -99,8 +99,10 @@ final class WpTableStore implements Store, Links {
 			: ' (' . implode( ', ', array_map( $q, array_keys( $physical ) ) ) . ') VALUES (' . implode( ', ', array_fill( 0, count( $physical ), '?' ) ) . ')' );
 		$this->db->run( $sql, array_values( $physical ) );
 		$pk = $this->schema->collection( $collection )['primaryKey'];
+		$id = $values[ $pk ] ?? $this->db->insertId();
+		$this->schedule_due_promotion( $collection, $values );
 
-		return $values[ $pk ] ?? $this->db->insertId();
+		return $id;
 	}
 
 	public function update( string $collection, int|string $pk, array $values ): void {
@@ -114,6 +116,38 @@ final class WpTableStore implements Store, Links {
 			'UPDATE ' . $q( $this->table( $collection ) ) . " SET $assign WHERE " . $q( $pk_col ) . ' = ?',
 			array( ...array_values( $values ), $pk ),
 		);
+		$spec = $this->schema->collection( $collection );
+		if ( ( $spec['drafts'] ?? false ) && ( array_key_exists( 'status', $values ) || array_key_exists( 'publishedAt', $values ) ) ) {
+			if ( array_key_exists( 'status', $values ) && array_key_exists( 'publishedAt', $values ) ) {
+				$this->schedule_due_promotion( $collection, $values );
+			} else {
+				$status_col = $this->physical_column( $collection, 'status' );
+				$pub_col    = $this->physical_column( $collection, 'publishedAt' );
+				$row        = $this->db->run(
+					'SELECT ' . $q( $status_col ) . ' AS `status`, ' . $q( $pub_col ) . ' AS `publishedAt` FROM ' . $q( $this->table( $collection ) ) . ' WHERE ' . $q( $pk_col ) . ' = ? LIMIT 1',
+					array( $pk ),
+				)[0] ?? null;
+				if ( is_array( $row ) ) {
+					$this->schedule_due_promotion( $collection, $row );
+				}
+			}
+		}
+	}
+
+	/** Schedule stock WP-Cron to promote a scheduled table-backed draft at its `publishedAt` timestamp. */
+	private function schedule_due_promotion( string $collection, array $values ): void {
+		$spec = $this->schema->collection( $collection );
+		if ( ! ( $spec['drafts'] ?? false ) || ( $values['status'] ?? null ) !== 'scheduled' || ! is_string( $values['publishedAt'] ?? null ) || ! function_exists( 'wp_schedule_single_event' ) ) {
+			return;
+		}
+		$at = strtotime( $values['publishedAt'] );
+		if ( false !== $at ) {
+			$target = max( time(), $at );
+			$this->db->touchOption( 'cron' );
+			// Include the target timestamp in the args so distinct promotion times within WordPress's
+			// 10-minute dedup window do not suppress each other while identical times still deduplicate.
+			wp_schedule_single_event( $target, Plugin::PROMOTE_DUE_HOOK, array( $target ) );
+		}
 	}
 
 	public function delete( string $collection, int|string $pk ): void {
@@ -231,9 +265,12 @@ final class WpTableStore implements Store, Links {
 	// ================================================================ revisions (§4.7, custom tables)
 
 	public function hasRevisionsTable(): bool {
-		return $this->db->run(
-			'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
-			array( $this->db->prefix() . 'sp__revisions' ),
+		// On the writer an open transaction uses: a replica may not have the table yet.
+		return $this->db->onTransactionHandle(
+			fn (): array => $this->db->run(
+				'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+				array( $this->db->prefix() . 'sp__revisions' ),
+			)
 		) !== array();
 	}
 

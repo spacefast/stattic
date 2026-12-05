@@ -47,14 +47,10 @@ final class Tick {
 		$now                  = Js::now();
 		[$requeued, $expired] = db()->transaction(
 			static function () use ( $limit, $now ): array {
-				$stuck = Storage::run( 'SELECT "id" FROM {jobs} WHERE "state" = \'running\' AND "lockedAt" < ? ORDER BY "lockedAt", "id" LIMIT ' . $limit . Storage::forUpdate(), array( Js::iso( $now - Runner::STUCK_MS ) ) );
-				foreach ( $stuck as $row ) {
-					Storage::run( 'UPDATE {jobs} SET "state" = \'pending\', "lockedAt" = NULL, "runAt" = ? WHERE "id" = ?', array( Js::iso( $now ), $row['id'] ) );
-					\SpacePress\Wp\Jobs\ActionSchedulerQueue::schedule( (string) $row['id'], Js::iso( $now ) );
-				}
+				$requeued = Runner::requeueStuck( $now, $limit );
 				Storage::run( 'DELETE FROM {receipts} WHERE "createdAt" < ? LIMIT ' . $limit, array( Js::iso( $now - Runner::RECEIPT_TTL_MS ) ) );
 
-				return array( count( $stuck ), Storage::changes() );
+				return array( $requeued, Storage::changes() );
 			}
 		);
 		$remaining            = $remaining || $requeued === $limit || $expired === $limit;

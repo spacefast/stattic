@@ -56,13 +56,13 @@ impl Compiler<'_, '_> {
                         });
                     }
                 }
-                // `useLive`: the server answers the read now, as the visitor, and the browser
-                // starts from that answer (a marker call `useLive(field)` compiles it).
+                // `useQuery` / `useLive`: the server answers the initial read synchronously as the
+                // visitor, and the browser hydrates from that answer without flash.
                 Stmt::Decl {
                     pat: Pat::Id(name, nspan),
                     span,
                     ..
-                } if analysis.live.iter().any(|(f, ..)| f == name) => {
+                } if analysis.live.iter().any(|q| q.field == *name) => {
                     out.push(Stmt::Decl {
                         kind: DeclKind::Const,
                         pat: Pat::Id(name.clone(), *nspan),
@@ -79,7 +79,7 @@ impl Compiler<'_, '_> {
                     pat: Pat::Id(name, nspan),
                     span,
                     ..
-                } if analysis.mutations.iter().any(|(f, _)| f == name) => {
+                } if analysis.mutations.iter().any(|m| m.field == *name) => {
                     out.push(Stmt::Decl {
                         kind: DeclKind::Const,
                         pat: Pat::Id(name.clone(), *nspan),
@@ -116,11 +116,11 @@ impl Compiler<'_, '_> {
             for (name, _) in &ctx.analysis.state {
                 fields.push(name.clone());
             }
-            for (name, ..) in &ctx.analysis.live {
-                fields.push(name.clone());
+            for q in &ctx.analysis.live {
+                fields.push(q.field.clone());
             }
-            for (name, _) in &ctx.analysis.mutations {
-                fields.push(name.clone());
+            for m in &ctx.analysis.mutations {
+                fields.push(m.field.clone());
             }
             for name in &ctx.analysis.props {
                 if !fields.contains(name) {
@@ -143,7 +143,7 @@ impl Compiler<'_, '_> {
             let ctx = self.client.as_ref().expect("client");
             if ctx.analysis.deferred() {
                 extra.push("'data-wp-init---sp-defer' => 'deferred.schedule'".into());
-                if !ctx.analysis.watch.is_empty() {
+                if !ctx.analysis.watch.is_empty() || ctx.analysis.live.iter().any(|q| q.reactive) {
                     extra.push("'data-wp-context---sp-defer' => 'spacepress/defer::{\"ready\":false}'".into());
                 }
             }
@@ -159,12 +159,22 @@ impl Compiler<'_, '_> {
             } else {
                 "callbacks"
             };
-            for (name, _) in &ctx.analysis.watch {
+            for effect in &ctx.analysis.watch {
                 extra.push(format!(
                     "{} => {}",
-                    php_str(&format!("data-wp-watch---{name}")),
-                    php_str(&format!("{watch}.{name}"))
+                    php_str(&format!("data-wp-watch---{}", effect.name)),
+                    php_str(&format!("{watch}.{}", effect.name))
                 ));
+            }
+            for q in &ctx.analysis.live {
+                if q.reactive {
+                    let field = &q.field;
+                    extra.push(format!(
+                        "{} => {}",
+                        php_str(&format!("data-wp-watch---live-{field}")),
+                        php_str(&format!("{watch}.live_{field}"))
+                    ));
+                }
             }
             if !ctx.analysis.deferred() {
                 for (name, _) in &ctx.analysis.init {
@@ -174,12 +184,18 @@ impl Compiler<'_, '_> {
                         php_str(&format!("callbacks.{name}"))
                     ));
                 }
-                for (field, ..) in &ctx.analysis.live {
-                    extra.push(format!(
-                        "{} => {}",
-                        php_str(&format!("data-wp-init---live-{field}")),
-                        php_str(&format!("callbacks.live_{field}"))
-                    ));
+                if ctx.analysis.has_dep_effects() {
+                    extra.push("'data-wp-init---sp-cleanup' => 'callbacks.__spCleanup'".into());
+                }
+                for q in &ctx.analysis.live {
+                    if !q.reactive {
+                        let field = &q.field;
+                        extra.push(format!(
+                            "{} => {}",
+                            php_str(&format!("data-wp-init---live-{field}")),
+                            php_str(&format!("callbacks.live_{field}"))
+                        ));
+                    }
                 }
             }
         }
@@ -607,7 +623,7 @@ impl Compiler<'_, '_> {
                     };
                     let template = self.client_template(branch, None)?;
                     out.push(format!(
-                        "\\SpacePress\\Html::children(({php_test}) ? \\SpacePress\\Islands::eachChild({}, {}) : null, \\SpacePress\\Islands::template({}, {}, {template}, 'context.firstShown'))",
+                        "\\SpacePress\\Html::children(({php_test}) ? \\SpacePress\\Islands::eachChild({}, {}) : null, \\SpacePress\\Islands::template({}, {}, {template}, 'context.spShown'))",
                         rendered,
                         php_str(&format!("{}::{}", self.client.as_ref().expect("client").analysis.namespace, path)),
                         php_str("data-wp-each--sp-shown"),
@@ -706,43 +722,67 @@ impl Compiler<'_, '_> {
     /// descriptor and token beside it for the browser's subscription. Typed `{ data, error,
     /// loading }`, with `data` as the kind query API types the read.
     pub(super) fn client_live_seed(&mut self, field: &str, span: Span) -> Result<Out> {
-        let (kind, query, enabled) = {
+        let live_query = {
             let ctx = self.client.as_ref().expect("client");
-            let (_, kind, query, enabled) = ctx.analysis.live.iter().find(|(f, ..)| f == field).expect("live field");
-            (kind.clone(), query.clone(), enabled.clone())
+            ctx.analysis
+                .live
+                .iter()
+                .find(|q| q.field == field)
+                .expect("live field")
+                .clone()
         };
+        let kind = &live_query.kind;
         let Some((collection, _)) = self
             .schema
             .collections
             .iter()
-            .find(|(name, c)| *name == &kind || c.key == kind)
+            .find(|(name, c)| *name == kind || &c.key == kind)
         else {
             return err_help(
                 span,
-                format!("`useLive` reads a kind; there is no `{kind}`"),
+                format!("`useQuery`/`useLive` reads a kind; there is no `{kind}`"),
                 "name a collection or table the app exports",
             );
         };
         let row = types::row(self.schema, collection);
-        let q = self.expr(&query)?;
-        let q = self.finish_value(q, query.span)?;
-        let on = self.expr(&enabled)?;
-        let on = self.finish_value(on, enabled.span)?;
+        let q = self.expr(&live_query.query)?;
+        let q = self.finish_value(q, live_query.query.span)?;
+        let on = self.expr(&live_query.enabled)?;
+        let on = self.finish_value(on, live_query.enabled.span)?;
         let on = self.truthy(&on);
+        let php_call = match (&live_query.op[..], &live_query.id) {
+            ("list", None) => format!("\\SpacePress\\Islands::live({}, {}, {on})", php_str(kind), q.php),
+            (op, None) => format!(
+                "\\SpacePress\\Islands::live({}, {}, {on}, {})",
+                php_str(kind),
+                q.php,
+                php_str(op)
+            ),
+            (op, Some(id_expr)) => {
+                let id_v = self.expr(id_expr)?;
+                let id_v = self.finish_value(id_v, id_expr.span)?;
+                format!(
+                    "\\SpacePress\\Islands::live({}, {}, {on}, {}, {})",
+                    php_str(kind),
+                    q.php,
+                    php_str(op),
+                    id_v.php
+                )
+            }
+        };
+        let data_ty = match live_query.op.as_str() {
+            "get" => Ty::union([row, Ty::Undefined]),
+            "count" => Ty::union([Ty::Num, Ty::Undefined]),
+            _ => Ty::union([Ty::Array(Box::new(row)), Ty::Undefined]),
+        };
         let mut error = IndexMap::new();
         error.insert("code".to_string(), (Ty::Str, false));
         error.insert("message".to_string(), (Ty::Str, false));
         let mut state = IndexMap::new();
-        state.insert(
-            "data".to_string(),
-            (Ty::union([Ty::Array(Box::new(row)), Ty::Undefined]), false),
-        );
+        state.insert("data".to_string(), (data_ty, false));
         state.insert("error".to_string(), (Ty::union([Ty::Obj(error), Ty::Undefined]), false));
         state.insert("loading".to_string(), (Ty::Bool, false));
-        Ok(Out::atom(
-            format!("\\SpacePress\\Islands::live({}, {}, {on})", php_str(&kind), q.php),
-            Ty::Obj(state),
-        ))
+        Ok(Out::atom(php_call, Ty::Obj(state)))
     }
 
     /// A `useMutation` field's initial state on first server render: `{ pending: false, error: undefined }`.

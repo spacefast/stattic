@@ -94,7 +94,8 @@ pub(super) fn list(options: &Options) -> Vec<Value> {
         tool(
             "dev_status",
             "The local dev site",
-            "Whether this project has a local WordPress dev site, whether it is running, its URL and port, and \
+            "Whether this project has a local WordPress dev site, whether it is running (`starting` until SpacePress \
+             answers, `running`, `stopped`), its URL and port, and \
              whether a `spacepress dev` process is rebuilding it on save (`watching`, `pid`, `log`). `error` is that \
              process's last build when it failed, with the compiler's diagnostics; fix the source and it rebuilds. `spacepress dev --detach` \
              starts it in the background; `spacepress dev stop` stops it and keeps its data.",
@@ -254,11 +255,12 @@ fn dev_site(options: &Options) -> Result<(), String> {
     }
 }
 
-/// `spacepress mcp <dir> --compile`: the project compiled as `spacepress check` compiles it, as one JSON
-/// document: the diagnostics `envelope`, and the `schema` description when there are no
-/// diagnostics. It runs in a process of its own (see [`compile`]).
-pub(super) fn compiled(project: &std::path::Path) -> Value {
-    let (envelope, built) = build::check(project, build::frozen(false));
+/// `spacepress mcp <dir> --compile [--types]`: the project compiled as `spacepress check` compiles it, as
+/// one JSON document: the diagnostics `envelope`, and the `schema` description when there are no
+/// diagnostics. `--types` also type-checks it, as the `check` tool does. It runs in a process of its own
+/// (see [`compile`]).
+pub(super) fn compiled(project: &std::path::Path, types: bool) -> Value {
+    let (envelope, built) = build::check(project, build::frozen(false), types);
     json!({ "envelope": envelope, "schema": built.map(|built| describe::project_with_layout(&built.schema, &built.layout)) })
 }
 
@@ -279,10 +281,13 @@ fn not_run(what: &str, ran: child::Ran, options: &Options) -> Value {
 /// The project compiled in a separate process: the diagnostics envelope, and the description of its
 /// schema when there are no diagnostics. A server that runs for hours then keeps nothing from one
 /// compile to the next, and a compile is bounded and cancellable like the site commands.
-fn compile(options: &Options) -> Result<(Value, Option<Value>), Value> {
+fn compile(options: &Options, types: bool) -> Result<(Value, Option<Value>), Value> {
     let mut command =
         Command::new(std::env::current_exe().map_err(|e| failed(format!("cannot run the compiler: {e}")))?);
     command.arg("mcp").arg(&options.project).arg("--compile");
+    if types {
+        command.arg("--types");
+    }
     match child::run(options, command) {
         child::Ran::Finished(output) => {
             let answer = serde_json::from_slice::<Value>(&output.stdout)
@@ -310,7 +315,7 @@ fn compile(options: &Options) -> Result<(Value, Option<Value>), Value> {
 /// A kind's storage name, which the site commands take, for the name the author gave it. A name the
 /// project does not have (or a project that does not compile) is passed on for the site to judge.
 fn storage_name(options: &Options, kind: &str) -> Result<String, Value> {
-    let (_, schema) = compile(options)?;
+    let (_, schema) = compile(options, false)?;
     Ok(schema
         .and_then(|schema| schema["kinds"][kind]["path"].as_str().map(str::to_string))
         .unwrap_or_else(|| kind.to_string()))
@@ -480,7 +485,7 @@ pub(super) fn call(options: &Options, name: &str, arguments: &Arguments) -> Resu
             Err(unknown)
         }
         "schema" => (|| {
-            let (envelope, schema) = match compile(options) {
+            let (envelope, schema) = match compile(options, false) {
                 Ok(compiled) => compiled,
                 Err(answer) => return Ok(answer),
             };
@@ -508,7 +513,7 @@ pub(super) fn call(options: &Options, name: &str, arguments: &Arguments) -> Resu
             }
             Ok(ok(schema))
         })(),
-        "check" => Ok(compile(options).map_or_else(|answer| answer, |(envelope, _)| ok(envelope))),
+        "check" => Ok(compile(options, true).map_or_else(|answer| answer, |(envelope, _)| ok(envelope))),
         "docs_search" => (|| {
             let query = required(arguments, "query")?;
             let limit = match arguments.get("limit") {

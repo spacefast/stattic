@@ -134,13 +134,15 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
         eprintln!("{message}\n{USAGE}");
         ExitCode::from(2)
     };
-    let (mut project, mut allow_remote_read, mut allow_writes, mut compile) = (None, false, false, false);
+    let (mut project, mut allow_remote_read, mut allow_writes, mut compile, mut types) =
+        (None, false, false, false, false);
     for arg in args {
         match arg.as_str() {
             "--allow-remote-read" => allow_remote_read = true,
             "--allow-writes" => allow_writes = true,
             // The server's own way to compile in a separate process; not an author's option.
             "--compile" => compile = true,
+            "--types" => types = true,
             other if other.starts_with('-') => return usage(format!("unknown option {other} for spacepress mcp")),
             other if project.is_some() => {
                 return usage(format!("spacepress mcp takes one project directory, not also {other}"));
@@ -155,7 +157,7 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
         Err(error) => return usage(format!("{}: {error}", project.display())),
     };
     if compile {
-        println!("{}", tools::compiled(&project));
+        println!("{}", tools::compiled(&project, types));
         return ExitCode::SUCCESS;
     }
     let timeout = match std::env::var("SP_MCP_TIMEOUT") {

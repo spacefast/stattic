@@ -13,38 +13,39 @@ const USAGE: &str = "usage: spacepress plugin [--out <file.zip>]";
 /// The plugin's directory in wp-content/plugins.
 pub(crate) const SLUG: &str = "spacepress";
 
-/// The embedded plugin files by content, with this compiler's version and pins: the same plugin
+/// The plugin files by content, with this compiler's version and pins: the same plugin
 /// has the same hash wherever it is written.
-pub(crate) fn hash() -> String {
+pub(crate) fn hash() -> std::io::Result<String> {
     use sha2::Digest as _;
     let mut hash = sha2::Sha256::new();
-    let mut files: Vec<_> = crate::emit::embedded("spacepress-plugin/").collect();
+    let mut files = crate::emit::runtime_dir_files("spacepress-plugin")?;
     files.sort();
     for (path, bytes) in files {
         hash.update(path.as_bytes());
         hash.update([0]);
         hash.update((bytes.len() as u64).to_be_bytes());
-        hash.update(bytes);
+        hash.update(&bytes);
     }
     hash.update(env!("CARGO_PKG_VERSION").as_bytes());
     hash.update(platform::requirements().to_string().as_bytes());
-    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The plugin's files, as (path below the plugins directory, bytes).
-pub(crate) fn files() -> Vec<(String, Vec<u8>)> {
+pub(crate) fn files() -> std::io::Result<Vec<(String, Vec<u8>)>> {
     let vars = [
         ("spVersion", env!("CARGO_PKG_VERSION").to_string()),
         ("wpVersion", platform::WORDPRESS.to_string()),
         ("phpVersion", platform::PHP.to_string()),
-        ("pluginHash", hash()),
+        ("pluginHash", hash()?),
     ];
-    let mut files: Vec<(String, Vec<u8>)> = crate::emit::embedded("spacepress-plugin/")
+    let mut files: Vec<(String, Vec<u8>)> = crate::emit::runtime_dir_files("spacepress-plugin")?
+        .into_iter()
         .map(|(rest, bytes)| {
-            let bytes = if matches!(rest, "spacepress.php" | "readme.txt") {
-                substitute(&String::from_utf8_lossy(bytes), &vars).into_bytes()
+            let bytes = if matches!(rest.as_str(), "spacepress.php" | "readme.txt") {
+                substitute(&String::from_utf8_lossy(&bytes), &vars).into_bytes()
             } else {
-                bytes.to_vec()
+                bytes
             };
             (format!("{SLUG}/{rest}"), bytes)
         })
@@ -53,19 +54,20 @@ pub(crate) fn files() -> Vec<(String, Vec<u8>)> {
         format!("{SLUG}/requirements.json"),
         (serde_json::to_string_pretty(&platform::requirements()).expect("JSON") + "\n").into_bytes(),
     ));
-    files.push((
-        format!("{SLUG}/LICENSE"),
-        crate::emit::runtime_file("SpacePress/LICENSE")
-            .expect("embedded license")
-            .to_vec(),
-    ));
+    let license = crate::emit::runtime_file("SpacePress/LICENSE")?.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "missing runtime asset: SpacePress/LICENSE",
+        )
+    })?;
+    files.push((format!("{SLUG}/LICENSE"), license));
     files.sort();
-    files
+    Ok(files)
 }
 
 /// The plugin as the ZIP wp-admin's Upload Plugin takes.
 pub(crate) fn archive() -> std::io::Result<Vec<u8>> {
-    let files = files();
+    let files = files()?;
     zip(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())), true)
 }
 
@@ -199,8 +201,8 @@ mod tests {
 
     #[test]
     fn the_plugin_hash_is_the_same_for_the_same_files() {
-        assert_eq!(hash(), hash());
-        assert_eq!(hash().len(), 64);
+        assert_eq!(hash().unwrap(), hash().unwrap());
+        assert_eq!(hash().unwrap().len(), 64);
     }
 
     #[test]

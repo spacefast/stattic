@@ -10,9 +10,10 @@ namespace SpacePress\Wp;
  * through `pre_option_*`/`option_*` filters, so deactivating the app leaves the owner's stored values.
  *
  * Each switch is one named method; the hardening lane (tests/wp/hardening) proves each against real
- * WordPress, and that each is gone again without the app. XML-RPC and pingbacks/trackbacks stay as
- * WordPress ships them, the site's Discussion settings included, unless the config turns them off
- * (`xmlrpc: false`, `pings: false`): only then do their switches apply.
+ * WordPress, and that each is gone again without the app. XML-RPC is turned off by default unless the
+ * config explicitly enables it (`xmlrpc: true`, in which case {@see CoreAccess} still strips hidden
+ * fields from XML-RPC post and user payloads). Pingbacks/trackbacks stay as WordPress ships them, the
+ * site's Discussion settings included, unless the config turns them off (`pings: false`).
  */
 final class Hardening {
 
@@ -47,8 +48,9 @@ final class Hardening {
 	}
 
 	/**
-	 * The switches this app applies, in SWITCHES order: `xmlrpc` and `pings` only when the config turns
-	 * them off. `GET /wp-json/spacepress/v1` lists these under `runtime.wp.hardening`.
+	 * The switches this app applies, in SWITCHES order: `xmlrpc` is on by default (disabled only when
+	 * the config sets `xmlrpc: true`), and `pings` applies when the config sets `pings: false`.
+	 * `GET /wp-json/spacepress/v1` lists these under `runtime.wp.hardening`.
 	 *
 	 * @return list<string>
 	 */

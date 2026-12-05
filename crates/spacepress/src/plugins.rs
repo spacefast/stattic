@@ -264,7 +264,7 @@ pub fn isolate(program: &Program, plugins: &mut [Plugin]) -> Result<()> {
         // resolves outside the project.
         plugins[i].islands = files
             .iter()
-            .filter(|(_, m)| program.modules[*m].use_client)
+            .filter(|(_, m)| program.modules[*m].is_browser_component())
             .map(|(name, m)| {
                 let module = &program.modules[*m];
                 let span = Span {
@@ -363,7 +363,246 @@ fn browser_digest(program: &Program, island: usize) -> String {
         }
         hash.update([0]);
     }
+    if program.modules[island].react_island {
+        hash_react_island_dependencies(program, island, &mut hash);
+    }
     format!("sha256-{}", crate::hex(hash.finalize()))
+}
+
+/// Covers every relative file and npm package bundled by Vite/Rolldown for a Tier 3 React island
+/// (which `program.resolved` skips outside `import type`), so any dependency update invalidates
+/// the plugin's browser approval digest.
+fn hash_react_island_dependencies(program: &Program, island: usize, hash: &mut Sha256) {
+    use crate::ir::Stmt;
+    use std::collections::BTreeMap;
+
+    fn npm_package_name(spec: &str) -> Option<String> {
+        if spec.starts_with('.') || spec.starts_with('/') || spec.starts_with('#') {
+            return None;
+        }
+        if spec.starts_with("spacepress") || spec.starts_with("@spacepress/") {
+            return None;
+        }
+        if let Some(rest) = spec.strip_prefix('@') {
+            let mut parts = rest.splitn(3, '/');
+            let scope = parts.next()?;
+            let name = parts.next()?;
+            Some(format!("@{scope}/{name}"))
+        } else {
+            spec.split('/').next().map(str::to_string)
+        }
+    }
+
+    fn resolve_relative_file(fs: &dyn crate::loader::Fs, from: &Path, spec: &str) -> Option<PathBuf> {
+        let base = from.parent()?.join(spec);
+        let mut candidates = vec![base.clone()];
+        if matches!(base.extension().and_then(|e| e.to_str()), Some("js" | "mjs")) {
+            candidates.push(base.with_extension("ts"));
+            candidates.push(base.with_extension("tsx"));
+            candidates.push(base.with_extension("mts"));
+        }
+        for ext in ["ts", "tsx", "mts", "mjs", "js", "jsx", "cjs", "css", "json"] {
+            let mut p = base.as_os_str().to_owned();
+            p.push(".");
+            p.push(ext);
+            candidates.push(PathBuf::from(p));
+        }
+        for ext in ["ts", "tsx", "mts", "mjs", "js", "jsx", "cjs"] {
+            candidates.push(base.join(format!("index.{ext}")));
+        }
+        candidates
+            .into_iter()
+            .find(|c| fs.is_file(c))
+            .map(|p| fs.canonicalize(&p).unwrap_or(p))
+    }
+
+    fn find_npm_package_dir(fs: &dyn crate::loader::Fs, from: &Path, pkg: &str) -> Option<PathBuf> {
+        let mut dir = from.parent();
+        while let Some(cur) = dir {
+            let candidate = cur.join("node_modules").join(pkg);
+            if fs.is_file(&candidate.join("package.json")) {
+                return Some(fs.canonicalize(&candidate).unwrap_or(candidate));
+            }
+            dir = cur.parent();
+        }
+        None
+    }
+
+    fn parse_runtime_specifiers(path: &Path, source: &str) -> Vec<String> {
+        use oxc_allocator::Allocator;
+        use oxc_ast::ast::{ImportDeclarationSpecifier, ImportOrExportKind, Statement};
+        use oxc_parser::Parser;
+        use oxc_span::SourceType;
+
+        let Ok(st) = SourceType::from_path(path) else {
+            return Vec::new();
+        };
+        let allocator = Allocator::default();
+        let ret = Parser::new(&allocator, source, st).parse();
+        let mut out = Vec::new();
+        for stmt in &ret.program.body {
+            match stmt {
+                Statement::ImportDeclaration(imp) => {
+                    if imp.import_kind == ImportOrExportKind::Type {
+                        continue;
+                    }
+                    let all_type = imp.specifiers.as_ref().is_some_and(|specs| {
+                        !specs.is_empty()
+                            && specs.iter().all(|s| {
+                                matches!(
+                                    s,
+                                    ImportDeclarationSpecifier::ImportSpecifier(named)
+                                        if named.import_kind == ImportOrExportKind::Type
+                                )
+                            })
+                    });
+                    if !all_type && let Some(s) = imp.source.value.as_str() {
+                        out.push(s.to_string());
+                    }
+                }
+                Statement::ExportFromDeclaration(exp) => {
+                    if exp.export_kind != ImportOrExportKind::Type
+                        && let Some(s) = exp.source.value.as_str()
+                    {
+                        out.push(s.to_string());
+                    }
+                }
+                Statement::ExportAllDeclaration(exp) => {
+                    if exp.export_kind != ImportOrExportKind::Type
+                        && let Some(s) = exp.source.value.as_str()
+                    {
+                        out.push(s.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn collect_package_files(
+        fs: &dyn crate::loader::Fs,
+        pkg_root: &Path,
+        dir: &Path,
+        pkg_name: &str,
+        out: &mut BTreeMap<String, Vec<u8>>,
+    ) {
+        let Ok(mut entries) = fs.read_dir(dir) else {
+            // Fallback when directory listing is unavailable (e.g. minimal virtual FS): hash package.json + main.
+            let manifest_path = pkg_root.join("package.json");
+            if let Ok(bytes) = fs.read(&manifest_path) {
+                out.insert(format!("npm:{pkg_name}/package.json"), bytes.clone());
+                if let Ok(pkg) = serde_json::from_slice::<Json>(&bytes)
+                    && let Some(main) = pkg.get("module").or_else(|| pkg.get("main")).and_then(|v| v.as_str())
+                {
+                    let entry = pkg_root.join(main.trim_start_matches("./"));
+                    if let Ok(entry_bytes) = fs.read(&entry) {
+                        out.insert(format!("npm:{pkg_name}/{}", main.trim_start_matches("./")), entry_bytes);
+                    }
+                }
+            }
+            return;
+        };
+        entries.sort();
+        for entry in entries {
+            let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name == "node_modules" || name.starts_with('.') {
+                continue;
+            }
+            if fs.is_dir(&entry) {
+                collect_package_files(fs, pkg_root, &entry, pkg_name, out);
+            } else if fs.is_file(&entry)
+                && let Ok(rel) = entry.strip_prefix(pkg_root)
+                && let Ok(bytes) = fs.read(&entry)
+            {
+                let key = format!("npm:{pkg_name}/{}", rel.to_string_lossy().replace('\\', "/"));
+                out.insert(key, bytes);
+            }
+        }
+    }
+
+    let mut hashed_inputs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut visited_files: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut visited_pkgs: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut file_queue: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    let mut pkg_queue: Vec<(String, PathBuf)> = Vec::new();
+
+    let island_path = program.modules[island].path.clone();
+    visited_files.insert(island_path.clone());
+    let initial_specs: Vec<String> = program.modules[island]
+        .body
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Import {
+                source,
+                specs,
+                type_only,
+                ..
+            } => {
+                let is_type = *type_only || (!specs.is_empty() && specs.iter().all(|sp| sp.type_only));
+                (!is_type).then(|| source.clone())
+            }
+            Stmt::ExportNames { from: Some(from), .. } | Stmt::ExportAll { from, .. } => Some(from.clone()),
+            _ => None,
+        })
+        .collect();
+    file_queue.push((island_path, initial_specs));
+
+    while let Some((from, specs)) = file_queue.pop() {
+        for spec in specs {
+            if spec.starts_with('.') {
+                if let Some(resolved) = resolve_relative_file(&*program.fs, &from, &spec)
+                    && visited_files.insert(resolved.clone())
+                {
+                    let key = package_path(program, &resolved)
+                        .unwrap_or_else(|| resolved.file_name().unwrap_or_default().to_string_lossy().into_owned());
+                    if let Ok(bytes) = program.fs.read(&resolved) {
+                        if let Ok(text) = std::str::from_utf8(&bytes) {
+                            let next = parse_runtime_specifiers(&resolved, text);
+                            if !next.is_empty() {
+                                file_queue.push((resolved, next));
+                            }
+                        }
+                        hashed_inputs.insert(format!("rel:{key}"), bytes);
+                    }
+                }
+            } else if let Some(pkg_name) = npm_package_name(&spec) {
+                if let Some(pkg_dir) = find_npm_package_dir(&*program.fs, &from, &pkg_name) {
+                    if visited_pkgs.insert(pkg_dir.clone()) {
+                        pkg_queue.push((pkg_name, pkg_dir));
+                    }
+                } else {
+                    // Record unresolved bare specifiers deterministically so changing them changes the digest.
+                    hashed_inputs.insert(format!("unresolved:{spec}"), Vec::new());
+                }
+            }
+        }
+    }
+
+    while let Some((pkg_name, pkg_dir)) = pkg_queue.pop() {
+        collect_package_files(&*program.fs, &pkg_dir, &pkg_dir, &pkg_name, &mut hashed_inputs);
+        if let Ok(text) = program.fs.read_to_string(&pkg_dir.join("package.json"))
+            && let Ok(pkg) = serde_json::from_str::<Json>(&text)
+            && let Some(deps) = pkg.get("dependencies").and_then(|v| v.as_object())
+        {
+            for dep in deps.keys() {
+                if let Some(dep_dir) = find_npm_package_dir(&*program.fs, &pkg_dir.join("package.json"), dep)
+                    && visited_pkgs.insert(dep_dir.clone())
+                {
+                    pkg_queue.push((dep.clone(), dep_dir));
+                }
+            }
+        }
+    }
+
+    for (key, bytes) in hashed_inputs {
+        hash.update(key.as_bytes());
+        hash.update([0]);
+        hash.update(&bytes);
+        hash.update([0]);
+    }
 }
 
 /// What the build decided about the plugins.

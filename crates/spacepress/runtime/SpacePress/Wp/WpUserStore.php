@@ -140,18 +140,63 @@ final class WpUserStore implements Store {
 		};
 	}
 
-	public const ROLE_META = 'sp_role';
+	public const ROLE_META           = 'sp_role';
+	public const ROLE_VERSION_OPTION = 'sp_role_mapping_version';
+	/** Bumped whenever WpAuth::map() changes so runtime-only upgrades recompute stored `sp_role` once. */
+	public const ROLE_VERSION = 2;
 
 	/**
 	 * The ladder role every member row, filter and access rule reads: kept in `sp_role` usermeta
 	 * and recomputed from WP_User::has_cap (WordPress's own ordered role/capability merge, exactly
 	 * what authentication uses) whenever a user's roles or capabilities change.
+	 *
+	 * Returns true once the stored `sp_role` matches the mapped role (or the user no longer exists),
+	 * and false if persistence failed so bulk backfills never mark stale roles current.
 	 */
-	public static function syncRole( int $userId ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	public static function syncRole( int $userId ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$user = get_userdata( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		if ( $user instanceof \WP_User ) {
-			update_user_meta( $userId, self::ROLE_META, WpAuth::map( $user )['role'] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( ! $user instanceof \WP_User ) {
+			return true;
 		}
+		$expected = WpAuth::map( $user )['role'];
+		$written  = update_user_meta( $userId, self::ROLE_META, $expected ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( false !== $written ) {
+			return true;
+		}
+		// `update_user_meta()` returns false both when the value already matched and when the DB
+		// write failed; compare against a fresh read to distinguish no-op from failure.
+		wp_cache_delete( $userId, 'user_meta' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+
+		return get_user_meta( $userId, self::ROLE_META, true ) === $expected; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/** Whether every user's stored `sp_role` reflects the current `WpAuth::map()` version. */
+	public static function rolesCurrent( bool $fresh = false ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( $fresh ) {
+			wp_cache_delete( self::ROLE_VERSION_OPTION, 'options' );
+		}
+
+		return (int) get_option( self::ROLE_VERSION_OPTION, 0 ) >= self::ROLE_VERSION;
+	}
+
+	/** Record that stored `sp_role` values match the current `WpAuth::map()` version. */
+	public static function markRolesCurrent(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		update_option( self::ROLE_VERSION_OPTION, self::ROLE_VERSION, true );
+	}
+
+	/** Recompute stored `sp_role` for all existing users and record the current mapping version. */
+	public static function syncAllRoles(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		foreach ( get_users(
+			array(
+				'fields' => 'ID',
+				'number' => -1,
+			)
+		) as $id ) {
+			if ( ! self::syncRole( (int) $id ) ) {
+				throw new \RuntimeException( 'Failed to synchronize sp_role for user #' . (int) $id );
+			}
+		}
+		self::markRolesCurrent();
 	}
 
 	/** Keep `sp_role` current: role changes, capability edits, new users; backfill on activation. */
@@ -211,9 +256,9 @@ final class WpUserStore implements Store {
 		return self::ROLES[ $role ] ?? 'subscriber';
 	}
 
-	/** The SpacePress role a WordPress role maps to (contributor is author), or null for any other role. */
+	/** The SpacePress role a WordPress role maps to, or null for any other role (including contributor). */
 	public static function firstRole( string $wpRole ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		return 'contributor' === $wpRole ? 'author' : ( array_search( $wpRole, self::ROLES, true ) ?: null ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.Operators.DisallowShortTernary.Found -- Preserve the existing PHP variable name. Keep the existing falsey fallback.
+		return array_search( $wpRole, self::ROLES, true ) ?: null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.Operators.DisallowShortTernary.Found -- Preserve the existing PHP variable name. Keep the existing falsey fallback.
 	}
 
 	/** A member's login, as core's `username` asks (SpacePress generates one otherwise). Validated as core does. */

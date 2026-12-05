@@ -14,7 +14,7 @@ final class Plugin {
 	 * class that extends Two Factor's (a site without Two Factor has none).
 	 */
 	public const TWO_FACTOR_KEY                     = 'SpacePress_Identity_TwoFactorProvider';
-	public const VERSION                            = '0.3.0';
+	public const VERSION                            = '1.0.1';
 	private static ?\WP_Error $authentication_error = null;
 	public static DB $db;
 	public static Accounts $accounts;
@@ -174,42 +174,113 @@ final class Plugin {
 			}
 		);
 		// Failed password attempts through WordPress's own sign-in (wp-login.php, XML-RPC unless the
-		// app turns it off, any caller of wp_authenticate) are limited per address and per login, with
-		// the limits of Identity's own password sign-in ({@see Api}, `sign-in/password`). A failure is
-		// counted when WordPress reports it; once a counter is full, every attempt is refused until
-		// the window ends, the right password too. Core's handlers (priority 20) and the email one
-		// below (21) answer whatever came before them, so the refusal comes after them.
-		$buckets = static fn( string $login ): array => array(
-			'wp-password:' . ( $_SERVER['REMOTE_ADDR'] ?? '' ),
+		// app turns it off, any caller of wp_authenticate) are limited atomically per client address
+		// (proxy-aware via SP_TRUSTED_PROXIES) and per login, with the limits of Identity's own password
+		// sign-in ({@see Api}, `sign-in/password`). A slot is reserved atomically before core verifies
+		// the password so concurrent bursts cannot race past the limit, and released if sign-in succeeds
+		// or fails for a non-guess reason. Once full, every attempt is refused until the window ends.
+		$buckets  = static fn( string $login ): array => array(
+			'wp-password:' . Security::clientIp(),
 			'wp-password-account:' . strtolower( $login ),
 		);
+		$ownCodes = array( 'rate_limited', 'storage_unavailable', 'storage_conflict', 'identity_mfa_required', 'account_unavailable' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
+		$attempt  = null;
 		add_filter(
 			'authenticate',
-			static function ( $user, $login = '', $password = '' ) use ( $buckets ) {
+			static function ( $user, $login = '', $password = '' ) use ( $buckets, &$attempt ) {
+				$attempt = null;
 				if ( ! is_string( $login ) || ! is_string( $password ) || '' === $login || '' === $password ) {
 					return $user;
 				}
+				$reserved = array();
 				try {
 					foreach ( $buckets( $login ) as $bucket ) {
-						if ( self::$security->limited( $bucket ) ) {
-							return self::refusal( new Failure( 'rate_limited', 'Too many attempts. Try again later.', 429 ) );
+						$slot = self::$security->reserve( $bucket );
+						if ( ! $slot['allowed'] ) {
+							foreach ( $reserved as [$b, $created, $prev, $expires] ) {
+								self::$security->release( $b, $created, $prev, $expires );
+							}
+							$attempt = array(
+								'reserved' => array(),
+								'refusal'  => self::refusal( new Failure( 'rate_limited', 'Too many attempts. Try again later.', 429 ) ),
+								'counted'  => true,
+							);
+							return $user;
 						}
+						$reserved[] = array( $bucket, $slot['created'], $slot['prev_expires_at'], $slot['expires_at'] );
 					}
 				} catch ( Failure $e ) {
-					return self::refusal( $e );
+					foreach ( $reserved as [$b, $created, $prev, $expires] ) {
+						try {
+							self::$security->release( $b, $created, $prev, $expires );
+						} catch ( Failure ) {
+							// Best-effort release if storage failed mid-reservation.
+						}
+					}
+					$attempt = array(
+						'reserved' => array(),
+						'refusal'  => self::refusal( $e ),
+						'counted'  => true,
+					);
+					return $user;
+				}
+				$attempt = array(
+					'reserved' => $reserved,
+					'refusal'  => null,
+					'counted'  => true,
+				);
+				return $user;
+			},
+			5,
+			3,
+		);
+		add_filter(
+			'authenticate',
+			static function ( $user ) use ( &$attempt ) {
+				if ( is_array( $attempt ) && null !== $attempt['refusal'] ) {
+					return $attempt['refusal'];
 				}
 				return $user;
 			},
 			30,
-			3,
+			1,
+		);
+		add_filter(
+			'authenticate',
+			static function ( $user ) use ( $ownCodes, &$attempt ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
+				if ( ! is_array( $attempt ) ) {
+					return $user;
+				}
+				$release = $user instanceof \WP_User
+					|| ( $user instanceof \WP_Error && array_intersect( $user->get_error_codes(), $ownCodes ) !== array() ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
+				if ( $release && array() !== $attempt['reserved'] ) {
+					foreach ( $attempt['reserved'] as [$bucket, $created, $prev, $expires] ) {
+						try {
+							self::$security->release( $bucket, $created, $prev, $expires );
+						} catch ( Failure ) {
+							// Storage unavailable on release; slot will expire with the window.
+						}
+					}
+					$attempt['reserved'] = array();
+				}
+				if ( $user instanceof \WP_User ) {
+					$attempt = null;
+				}
+				return $user;
+			},
+			200,
+			1,
 		);
 		add_action(
 			'wp_login_failed',
-			static function ( $login, $error = null ) use ( $buckets ): void {
-				// Not a wrong guess: Identity's own refusals, made after the password was accepted or
-				// before anything was checked.
-				$own = array( 'rate_limited', 'storage_unavailable', 'storage_conflict', 'identity_mfa_required', 'account_unavailable' );
-				if ( ! is_string( $login ) || '' === $login || ( $error instanceof \WP_Error && array_intersect( $error->get_error_codes(), $own ) ) ) {
+			static function ( $login, $error = null ) use ( $buckets, $ownCodes, &$attempt ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
+				$already_counted = is_array( $attempt ) && $attempt['counted'];
+				$attempt         = null;
+				if ( $already_counted ) {
+					return;
+				}
+				// Fallback for callers that invoke wp_login_failed outside authenticate().
+				if ( ! is_string( $login ) || '' === $login || ( $error instanceof \WP_Error && array_intersect( $error->get_error_codes(), $ownCodes ) ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
 					return;
 				}
 				foreach ( $buckets( $login ) as $bucket ) {
@@ -964,7 +1035,7 @@ final class Plugin {
 					self::json( array( 'error' => 'invalid_request' ), 405 );
 				}
 				self::$security->limit(
-					'token:' . ( $_SERVER['REMOTE_ADDR'] ?? '' ),
+					'token:' . Security::clientIp(),
 					60,
 				);
 				$oauth = new OAuth( self::$db, self::$accounts );

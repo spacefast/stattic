@@ -14,6 +14,14 @@ function schedule(root, policy, activate) {
     const id = requestIdleCallback(activate, { timeout: 2000 });
     return () => cancelIdleCallback(id);
   }
+  if (policy === "interaction") {
+    root.addEventListener("pointerenter", activate, true);
+    root.addEventListener("click", activate, true);
+    return () => {
+      root.removeEventListener("pointerenter", activate, true);
+      root.removeEventListener("click", activate, true);
+    };
+  }
   if (policy.media && typeof matchMedia === "function") {
     const query = matchMedia(policy.media);
     if (!query.matches && query.addEventListener) {

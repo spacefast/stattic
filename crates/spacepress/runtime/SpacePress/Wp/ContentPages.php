@@ -270,7 +270,11 @@ final class ContentPages {
 	private static function save( array $post ): int {
 		kses_remove_filters();
 		try {
-			$id = isset( $post['ID'] ) ? wp_update_post( wp_slash( $post ), true ) : wp_insert_post( wp_slash( $post ), true );
+			$id = EditorSave::asSystem(
+				static fn () => isset( $post['ID'] ) ? wp_update_post( wp_slash( $post ), true ) : wp_insert_post( wp_slash( $post ), true ),
+				'page',
+				isset( $post['ID'] ) ? (int) $post['ID'] : null,
+			);
 		} finally {
 			kses_init();
 		}

@@ -4,6 +4,9 @@
 function liveQuery(kind, op, args, id) {
   return id === undefined ? { __sp: "query", kind, op, args: args ?? {} } : { __sp: "query", kind, op, id, args: args ?? {} };
 }
+function liveQueryFn(kind, op, fn) {
+  return Object.freeze(Object.assign(fn, { __sp: "queryFn", kind, op }));
+}
 function actionRef(name, kind, ability) {
   return Object.freeze({ __sp: "action", name, kind, ability });
 }
@@ -14,16 +17,19 @@ function queryRef(name, ability) {
 
 export const api = Object.freeze({
   locations: Object.freeze({
-    list: (query) => liveQuery("locations", "list", query),
-    get: (id, query) => liveQuery("locations", "get", query, id),
+    list: liveQueryFn("locations", "list", (query) => liveQuery("locations", "list", query)),
+    get: liveQueryFn("locations", "get", (id, query) => liveQuery("locations", "get", query, id)),
+    count: liveQueryFn("locations", "count", (query) => liveQuery("locations", "count", query)),
   }),
   items: Object.freeze({
-    list: (query) => liveQuery("items", "list", query),
-    get: (id, query) => liveQuery("items", "get", query, id),
+    list: liveQueryFn("items", "list", (query) => liveQuery("items", "list", query)),
+    get: liveQueryFn("items", "get", (id, query) => liveQuery("items", "get", query, id)),
+    count: liveQueryFn("items", "count", (query) => liveQuery("items", "count", query)),
   }),
   shoppingList: Object.freeze({
-    list: (query) => liveQuery("shoppingList", "list", query),
-    get: (id, query) => liveQuery("shoppingList", "get", query, id),
+    list: liveQueryFn("shoppingList", "list", (query) => liveQuery("shoppingList", "list", query)),
+    get: liveQueryFn("shoppingList", "get", (id, query) => liveQuery("shoppingList", "get", query, id)),
+    count: liveQueryFn("shoppingList", "count", (query) => liveQuery("shoppingList", "count", query)),
   }),
   consume: actionRef("consume", "mutation", "pantry/consume"),
   expiringSoon: queryRef("expiringSoon", "pantry/expiring-soon"),

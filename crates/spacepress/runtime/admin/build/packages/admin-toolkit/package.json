@@ -29,7 +29,6 @@
 		"@wordpress/keyboard-shortcuts": "catalog:",
 		"@wordpress/keycodes": "catalog:",
 		"@wordpress/preferences": "catalog:",
-		"@wordpress/private-apis": "catalog:",
 		"@wordpress/route": "catalog:",
 		"@wordpress/ui": "catalog:",
 		"clsx": "catalog:",

@@ -72,6 +72,17 @@ fn rendered(uid: &str, record: Option<&Value>) -> String {
     }
 }
 
+/// A kept draft whose header is gone (the user replaced the whole file with the merged record):
+/// the header of a freshly rendered conflict above the user's text, so `resolve` can apply it.
+/// None when the draft still has its header.
+pub fn with_header(draft: &str, fresh: &str) -> Option<String> {
+    if digests(draft).is_some() {
+        return None;
+    }
+    let header: String = fresh.split_inclusive('\n').take_while(|l| l.starts_with('#')).collect();
+    Some(header + draft)
+}
+
 /// The digests recorded in a conflict file's header: (files, site).
 pub fn digests(text: &str) -> Option<(String, String)> {
     let mut files = None;

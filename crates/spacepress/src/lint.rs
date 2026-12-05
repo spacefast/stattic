@@ -71,13 +71,9 @@ fn should_lint(rel: &Path, layout: &crate::layout::Layout) -> bool {
         return false;
     }
     let normalized = rel.to_string_lossy().replace('\\', "/");
-    if normalized.starts_with("node_modules/")
+    !(normalized.starts_with("node_modules/")
         || normalized.contains("/node_modules/")
-        || layout.is_under_generated(&normalized)
-    {
-        return false;
-    }
-    true
+        || layout.is_under_generated(&normalized))
 }
 
 /// Lints one TypeScript/TSX source file using the OXC AST parser and visitor.

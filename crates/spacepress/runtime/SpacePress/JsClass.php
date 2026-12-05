@@ -255,13 +255,14 @@ final class JsClass {
 		return false;
 	}
 
-	/** Marks a stack that is formatted on first read, as V8 does, from the error's current name and message. */
+	/** Marks a stack that is formatted on first read from the error's current name, message, and captured trace. */
 	public static function lazyStack(): \stdClass { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		static $marker;
-		return $marker ??= new \stdClass();
+		$marker        = new \stdClass();
+		$marker->trace = debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS );
+		return $marker;
 	}
 
-	/** Error.captureStackTrace(target): defines an own non-enumerable stack; SpacePress records no frames. */
+	/** Error.captureStackTrace(target): defines an own non-enumerable stack mapped to TS frames. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function captureStackTrace( mixed $target ): JsUndefined {
 		if ( ! $target instanceof JsObject ) {

@@ -16,7 +16,7 @@ namespace SpacePress\RuntimeSchema;
 final class Kinds {
 
 	/** `RESERVED_COLLECTIONS` in src/extract.rs: names SpacePress serves a route under. */
-	private const RESERVED_ROUTES = array( 'media', 'files', 'globals', 'actions', 'me', '_schema', 'auth', 'services' );
+	private const RESERVED_ROUTES = array( 'media', 'files', 'globals', 'actions', 'me', '_schema', 'auth', 'services', 'cache' );
 	/** WordPress limits post types to 20 characters; SpacePress prefixes `sp_`. */
 	private const MAX_COLLECTION_NAME = 17;
 	private const ROLES               = array( 'anyone', 'authenticated', 'guest', 'subscriber', 'author', 'editor', 'admin' );

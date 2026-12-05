@@ -131,6 +131,369 @@ impl Lowerer {
         (out, diagnostics)
     }
 
+    /// Lowers only the public contract of a Tier 3 `"use client"` React island:
+    /// - all `import` declarations (for client-boundary validation and relative type imports),
+    /// - top-level `type` and `interface` declarations (so prop annotations resolve),
+    /// - exported metadata constants (`blocks`, `islandLoading`, `islandSsr`, `islandRuntime`),
+    /// - exported capitalized components (function, arrow, `memo`/`forwardRef`, or React `Component` class)
+    ///   as typed stub functions whose bodies are compiled by Vite/Rolldown instead of PHP.
+    pub fn react_island_diagnostics(&self, p: &a::Program<'_>) -> (Vec<Stmt>, Vec<Diag>) {
+        let mut out = Vec::new();
+        let mut diagnostics = Vec::new();
+        let mut emitted_locals = std::collections::HashSet::new();
+        for statement in &p.body {
+            let mut decl = Vec::new();
+            let res = match statement {
+                a::Statement::ImportDeclaration(_) => self.top_stmt(statement, &mut decl),
+                a::Statement::TSTypeAliasDeclaration(_) | a::Statement::TSInterfaceDeclaration(_) => {
+                    self.top_stmt(statement, &mut decl)
+                }
+                a::Statement::ExportDeclaration(e) => match &e.declaration {
+                    a::Declaration::TSTypeAliasDeclaration(_) | a::Declaration::TSInterfaceDeclaration(_) => {
+                        self.top_stmt(statement, &mut decl)
+                    }
+                    a::Declaration::FunctionDeclaration(f) => {
+                        if let Some(id) = &f.id
+                            && id.name.as_str().starts_with(|c: char| c.is_ascii_uppercase())
+                        {
+                            self.react_island_func_stub(Some(id.name.to_string()), &f.params, f.span)
+                                .map(|func| decl.push(Stmt::Exported(Box::new(Stmt::Func(func)))))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    a::Declaration::VariableDeclaration(v) => {
+                        let mut err = Ok(());
+                        for d in &v.declarations {
+                            let a::BindingPattern::BindingIdentifier(id) = &d.id else {
+                                continue;
+                            };
+                            let name = id.name.as_str();
+                            if matches!(name, "blocks" | "islandLoading" | "islandSsr" | "islandRuntime") {
+                                if let Some(init) = &d.init {
+                                    match self.expr(init) {
+                                        Ok(expr) => {
+                                            if let Err(e) =
+                                                self.emit_local_metadata_deps(p, &expr, &mut emitted_locals, &mut decl)
+                                            {
+                                                err = Err(e);
+                                                break;
+                                            }
+                                            decl.push(Stmt::Exported(Box::new(Stmt::Decl {
+                                                kind: DeclKind::Const,
+                                                pat: Pat::Id(name.to_string(), self.sp(id.span)),
+                                                ann: None,
+                                                init: Some(expr),
+                                                span: self.sp(d.span),
+                                            })));
+                                        }
+                                        Err(e) => {
+                                            err = Err(e);
+                                            break;
+                                        }
+                                    }
+                                }
+                            } else if name.starts_with(|c: char| c.is_ascii_uppercase())
+                                && let Some(init) = &d.init
+                                && let Some(func) =
+                                    self.react_island_expr_stub(p, name, init, &mut std::collections::HashSet::new())
+                            {
+                                decl.push(Stmt::Exported(Box::new(Stmt::Func(func))));
+                            }
+                        }
+                        err
+                    }
+                    a::Declaration::ClassDeclaration(c) => {
+                        if let Some(id) = &c.id
+                            && id.name.as_str().starts_with(|c: char| c.is_ascii_uppercase())
+                        {
+                            let func = self.react_island_class_stub(id.name.to_string(), c);
+                            decl.push(Stmt::Exported(Box::new(Stmt::Func(func))));
+                        }
+                        Ok(())
+                    }
+                    _ => Ok(()),
+                },
+                a::Statement::ExportNamedDeclaration(e) => {
+                    if e.export_kind != a::ImportOrExportKind::Type {
+                        for spec in &e.specifiers {
+                            if spec.export_kind == a::ImportOrExportKind::Type {
+                                continue;
+                            }
+                            if let Ok(local) = self.export_name(&spec.local)
+                                && let Ok(exported) = self.export_name(&spec.exported)
+                                && exported.starts_with(|c: char| c.is_ascii_uppercase())
+                                && let Some(mut func) =
+                                    self.find_local_react_island_stub(p, &local, &mut std::collections::HashSet::new())
+                            {
+                                if let Some(f) = Rc::get_mut(&mut func) {
+                                    f.name = Some(exported);
+                                }
+                                decl.push(Stmt::Exported(Box::new(Stmt::Func(func))));
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+                a::Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+                    a::ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
+                        let name = f.id.as_ref().map(|id| id.name.to_string());
+                        self.react_island_func_stub(name, &f.params, f.span).map(|func| {
+                            decl.push(Stmt::ExportDefault(Expr {
+                                kind: ExprKind::Func(func),
+                                span: self.sp(f.span),
+                            }));
+                        })
+                    }
+                    a::ExportDefaultDeclarationKind::ClassDeclaration(c) => {
+                        let name =
+                            c.id.as_ref()
+                                .map(|id| id.name.to_string())
+                                .unwrap_or_else(|| "Component".into());
+                        let func = self.react_island_class_stub(name, c);
+                        decl.push(Stmt::ExportDefault(Expr {
+                            kind: ExprKind::Func(func),
+                            span: self.sp(c.span),
+                        }));
+                        Ok(())
+                    }
+                    other => {
+                        if let Some(expr) = other.as_expression() {
+                            if let a::Expression::Identifier(id) = expr {
+                                // `function Foo(props: ...) {} export default Foo;`
+                                if let Some(func) = self.find_local_react_island_stub(
+                                    p,
+                                    id.name.as_str(),
+                                    &mut std::collections::HashSet::new(),
+                                ) {
+                                    decl.push(Stmt::ExportDefault(Expr {
+                                        kind: ExprKind::Func(func),
+                                        span: self.sp(e.span),
+                                    }));
+                                }
+                            } else if let Some(func) =
+                                self.react_island_expr_stub(p, "Component", expr, &mut std::collections::HashSet::new())
+                            {
+                                decl.push(Stmt::ExportDefault(Expr {
+                                    kind: ExprKind::Func(func),
+                                    span: self.sp(e.span),
+                                }));
+                            }
+                        }
+                        Ok(())
+                    }
+                },
+                _ => Ok(()),
+            };
+            match res {
+                Ok(()) => out.extend(decl),
+                Err(diag) => diagnostics.push(diag.phase(crate::diag::Code::Unsupported)),
+            }
+        }
+        (out, diagnostics)
+    }
+
+    fn emit_local_metadata_deps(
+        &self,
+        p: &a::Program<'_>,
+        expr: &Expr,
+        emitted: &mut std::collections::HashSet<String>,
+        out: &mut Vec<Stmt>,
+    ) -> Result<()> {
+        let mut refs = Vec::new();
+        crate::client_component::visit(expr, &mut |e| {
+            if let ExprKind::Ident(name) = &e.kind {
+                refs.push(name.clone());
+            }
+        });
+        for name in refs {
+            if !emitted.insert(name.clone()) {
+                continue;
+            }
+            for stmt in &p.body {
+                let a::Statement::VariableDeclaration(v) = stmt else {
+                    continue;
+                };
+                for d in &v.declarations {
+                    if let a::BindingPattern::BindingIdentifier(id) = &d.id
+                        && id.name.as_str() == name
+                        && let Some(init) = &d.init
+                    {
+                        let dep_expr = self.expr(init)?;
+                        self.emit_local_metadata_deps(p, &dep_expr, emitted, out)?;
+                        out.push(Stmt::Decl {
+                            kind: DeclKind::Const,
+                            pat: Pat::Id(name.clone(), self.sp(id.span)),
+                            ann: None,
+                            init: Some(dep_expr),
+                            span: self.sp(d.span),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn react_island_func_stub(
+        &self,
+        name: Option<String>,
+        params: &a::FormalParameters<'_>,
+        span: oxc_span::Span,
+    ) -> Result<Rc<Func>> {
+        let sp = self.sp(span);
+        let stub_params = match params.items.first() {
+            None => Vec::new(),
+            Some(first) => {
+                let ann = first
+                    .type_annotation
+                    .as_ref()
+                    .and_then(|t| self.ty(&t.type_annotation).ok());
+                vec![Param {
+                    pat: Pat::Id("__props".into(), self.sp(first.span)),
+                    ann,
+                    declared: None,
+                    default: None,
+                    optional: first.optional,
+                    rest: false,
+                    span: self.sp(first.span),
+                }]
+            }
+        };
+        Ok(Rc::new(Func {
+            name,
+            is_arrow: false,
+            params: stub_params,
+            body: FnBody::Expr(Expr {
+                kind: ExprKind::Null,
+                span: sp,
+            }),
+            is_async: false,
+            is_generator: false,
+            receives_this: false,
+            this_reads: Vec::new(),
+            uses_arguments: false,
+            ret: None,
+            type_params: Vec::new(),
+            span: sp,
+            module: self.module,
+        }))
+    }
+
+    fn react_island_expr_stub(
+        &self,
+        p: &a::Program<'_>,
+        name: &str,
+        expr: &a::Expression<'_>,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> Option<Rc<Func>> {
+        match expr {
+            a::Expression::ArrowFunctionExpression(f) => self
+                .react_island_func_stub(Some(name.to_string()), &f.params, f.span)
+                .ok(),
+            a::Expression::FunctionExpression(f) => self
+                .react_island_func_stub(Some(name.to_string()), &f.params, f.span)
+                .ok(),
+            a::Expression::Identifier(id) => {
+                let mut func = self.find_local_react_island_stub(p, id.name.as_str(), visited)?;
+                if let Some(f) = Rc::get_mut(&mut func) {
+                    f.name = Some(name.to_string());
+                }
+                Some(func)
+            }
+            a::Expression::CallExpression(call) => {
+                // `memo((props) => ...)` / `memo(CounterImpl)` / `forwardRef((props, ref) => ...)`
+                if let Some(first) = call.arguments.first().and_then(|a| a.as_expression()) {
+                    self.react_island_expr_stub(p, name, first, visited)
+                } else {
+                    None
+                }
+            }
+            a::Expression::ParenthesizedExpression(par) => {
+                self.react_island_expr_stub(p, name, &par.expression, visited)
+            }
+            a::Expression::TSAsExpression(e) => self.react_island_expr_stub(p, name, &e.expression, visited),
+            a::Expression::TSSatisfiesExpression(e) => self.react_island_expr_stub(p, name, &e.expression, visited),
+            _ => None,
+        }
+    }
+
+    fn react_island_class_stub(&self, name: String, c: &a::Class<'_>) -> Rc<Func> {
+        let sp = self.sp(c.span);
+        let ann = c
+            .heritage
+            .as_ref()
+            .and_then(|h| h.type_arguments.as_ref())
+            .and_then(|ta| ta.params.first())
+            .and_then(|t| self.ty(t).ok());
+        let params = if ann.is_some() {
+            vec![Param {
+                pat: Pat::Id("__props".into(), sp),
+                ann,
+                declared: None,
+                default: None,
+                optional: false,
+                rest: false,
+                span: sp,
+            }]
+        } else {
+            Vec::new()
+        };
+        Rc::new(Func {
+            name: Some(name),
+            is_arrow: false,
+            params,
+            body: FnBody::Expr(Expr {
+                kind: ExprKind::Null,
+                span: sp,
+            }),
+            is_async: false,
+            is_generator: false,
+            receives_this: false,
+            this_reads: Vec::new(),
+            uses_arguments: false,
+            ret: None,
+            type_params: Vec::new(),
+            span: sp,
+            module: self.module,
+        })
+    }
+
+    fn find_local_react_island_stub(
+        &self,
+        p: &a::Program<'_>,
+        target: &str,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> Option<Rc<Func>> {
+        if !visited.insert(target.to_string()) {
+            return None;
+        }
+        for stmt in &p.body {
+            match stmt {
+                a::Statement::FunctionDeclaration(f) if f.id.as_ref().is_some_and(|id| id.name.as_str() == target) => {
+                    return self
+                        .react_island_func_stub(Some(target.to_string()), &f.params, f.span)
+                        .ok();
+                }
+                a::Statement::ClassDeclaration(c) if c.id.as_ref().is_some_and(|id| id.name.as_str() == target) => {
+                    return Some(self.react_island_class_stub(target.to_string(), c));
+                }
+                a::Statement::VariableDeclaration(v) => {
+                    for d in &v.declarations {
+                        if let a::BindingPattern::BindingIdentifier(id) = &d.id
+                            && id.name.as_str() == target
+                            && let Some(init) = &d.init
+                        {
+                            return self.react_island_expr_stub(p, target, init, visited);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn top_stmt(&self, s: &a::Statement<'_>, out: &mut Vec<Stmt>) -> Result<()> {
         match s {
             a::Statement::ImportDeclaration(d) => {

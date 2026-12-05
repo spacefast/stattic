@@ -113,6 +113,29 @@ final class S3 {
 		};
 	}
 
+	/** Read every chunk before a revision commits. A provider outage leaves the revision untouched. */
+	public function intact( string $key, int $size, ?string $digest ): bool {
+		try {
+			$result = $this->client->getObject(
+				array(
+					'Bucket' => $this->bucket,
+					'Key'    => $key,
+				)
+			);
+			$hash   = hash_init( 'sha256' );
+			$count  = 0;
+			foreach ( $result->getBody()->getChunks() as $chunk ) {
+				$count += strlen( $chunk );
+				hash_update( $hash, $chunk );
+			}
+			return $count === $size && ( null === $digest || hash_final( $hash ) === $digest );
+		} catch ( \SpacePress\Vendor\AsyncAws\S3\Exception\NoSuchKeyException ) {
+			return false;
+		} catch ( \Throwable ) {
+			throw self::unavailable();
+		}
+	}
+
 	public function hydrate( string $key, string $path ): void {
 		try {
 			$result = $this->client->getObject(

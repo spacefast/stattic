@@ -16,6 +16,8 @@ final class ColumnRef {
 		public readonly string $cmpExpr, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		/** 'scalar' | 'serialized-list' | 'json' — decides which operators Sql allows (§3.5). */
 		public readonly string $kind,
+		/** Optional shared join key (e.g. 'meta'): columns with the same key share one JOIN and alias. */
+		public readonly string $join_key = '',
 	) {
 	}
 

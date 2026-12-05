@@ -71,7 +71,7 @@ pub(super) fn run(args: &Args) -> ExitCode {
         check(&mut checks, "site", false, error);
     }
     if let Some(site) = &site
-        && project.join(crate::wordpress::abilities::LOCK).is_file()
+        && project.join(layout.abilities_lock()).is_file()
     {
         match super::abilities::list(site, credential.as_ref())
             .and_then(|listed| super::abilities::drift(&project, &listed))
@@ -192,7 +192,12 @@ fn remote(
         serde_json::from_str(&body).map_err(|_| "site returned an invalid schema document".to_string())?;
     let runtime = &description["data"]["runtime"];
     let series = runtime["series"].as_str().unwrap_or("missing");
-    check(checks, "site runtime series", series == platform::SERIES, series);
+    check(
+        checks,
+        "site runtime series",
+        platform::COMPATIBLE_SERIES.contains(&series),
+        series,
+    );
     {
         let versions = &runtime["wp"];
         let identity = versions["identity"].as_bool();

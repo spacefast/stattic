@@ -28,6 +28,7 @@ final class JsReadableStream {
 	private bool $pulling        = false;
 	private bool $pullAgain      = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	public ?JsObject $reader     = null;
+	public bool $disturbed       = false;
 	private ?JsPromise $closed   = null;
 	private JsObject $controller;
 	private mixed $source;
@@ -228,6 +229,7 @@ final class JsReadableStream {
 	}
 
 	public function read(): JsPromise {
+		$this->disturbed = true;
 		if ( self::ERRORED === $this->state ) {
 			return JsPromise::rejected( $this->storedError ); } // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		if ( array() !== $this->queue ) {
@@ -247,6 +249,7 @@ final class JsReadableStream {
 	}
 
 	public function cancel( mixed $reason = JsUndefined::Value ): JsPromise {
+		$this->disturbed = true;
 		if ( self::CLOSED === $this->state ) {
 			return JsPromise::from( JsUndefined::Value ); }
 		if ( self::ERRORED === $this->state ) {

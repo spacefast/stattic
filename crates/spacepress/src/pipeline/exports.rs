@@ -8,7 +8,7 @@
 //! itself no longer takes those keys (docs/decisions/2026-11-11-authoring-surface.md, ruling 36);
 //! the compiler rejects them before collecting exports.
 
-use crate::diag::{Code, Diag, Result, Span};
+use crate::diag::{Code, Diag, Span};
 use crate::eval::Evaluator;
 use crate::loader::Program;
 use crate::value::{FnForm, StorageKind, Value};
@@ -252,13 +252,14 @@ fn builder(value: &Value) -> &'static str {
 
 /// Evaluates every app module, then adds the exports of `spacepress.config.ts` and of every module under
 /// `sp/` to `config`'s registries in place, so the spans the evaluator recorded still locate errors.
-pub(super) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value) -> Result<()> {
+pub(super) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value, diagnostics: &mut Vec<Diag>) {
     let Value::Object(cfg) = config else {
-        return Ok(());
+        return;
     };
     for key in cfg.borrow().keys() {
         if let Some(d) = removed_key(ev, program, config, key) {
-            return Err(d);
+            diagnostics.push(d.phase(Code::Schema));
+            continue;
         }
         // `screens`, `widgets` and `dashboards` are registries exports fill, never config options.
         if matches!(key.as_str(), "screens" | "widgets" | "dashboards") {
@@ -275,43 +276,57 @@ pub(super) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
                 "dashboards" => ("a dashboard", "export const opsDashboard = adminDashboard({ ... })"),
                 _ => ("a screen", "export const pendingOrders = adminScreen({ ... })"),
             };
-            return Err(Diag::new(
-                span,
-                format!("defineConfig() has no option `{key}`: {noun} registers by its export"),
-            )
-            .help(format!(
-                "write `{example}` in spacepress.config.ts or any file under sp/; the export name is its id"
-            )));
+            diagnostics.push(
+                Diag::new(
+                    span,
+                    format!("defineConfig() has no option `{key}`: {noun} registers by its export"),
+                )
+                .help(format!(
+                    "write `{example}` in spacepress.config.ts or any file under sp/; the export name is its id"
+                ))
+                .phase(Code::Schema),
+            );
         }
     }
     let mut taken: IndexMap<String, Taken> = IndexMap::new();
     let mut found: Vec<(&'static str, String, Value)> = Vec::new();
     for module in std::iter::once(program.entry).chain(program.app_modules.iter().copied()) {
-        let exports = ev.run_module(module).map_err(|d| d.phase(Code::Evaluation))?;
+        let exports = match ev.run_module(module) {
+            Ok(exports) => exports,
+            Err(d) => {
+                diagnostics.extend(ev.take_diagnostics().into_iter().map(|e| e.phase(Code::Evaluation)));
+                diagnostics.push(d.phase(Code::Evaluation));
+                continue;
+            }
+        };
+        diagnostics.extend(ev.take_diagnostics().into_iter().map(|e| e.phase(Code::Evaluation)));
         for (name, value) in exports {
             let Some(registry) = registry(&value) else { continue };
             let span = span_of(&value);
             // The export name is the registered name; a default export has none.
             if name == "default" {
-                return Err(
+                diagnostics.push(
                     Diag::new(span, "a kind, query, mutation or job can't be a default export")
                         .code(Code::DuplicateExport)
                         .help("export it by name, e.g. `export const notes = table({ ... })`; the name is its API"),
                 );
+                continue;
             }
             if let Some(other) = taken.get(&name) {
                 // Re-exported from another module: the same value under the same name.
                 if same(&other.value, &value) {
                     continue;
                 }
-                return Err(duplicate(&program.root, &name, other.span, span));
+                diagnostics.push(duplicate(&program.root, &name, other.span, span));
+                continue;
             }
             if let Some((other, _)) = taken.iter().find(|(_, t)| same(&t.value, &value)) {
-                return Err(
+                diagnostics.push(
                     Diag::new(span, format!("`{name}` and `{other}` export the same definition"))
                         .code(Code::DuplicateExport)
                         .help("export each kind, query, mutation or job under one name"),
                 );
+                continue;
             }
             taken.insert(
                 name.clone(),
@@ -352,12 +367,14 @@ pub(super) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
         } else {
             "{ ... }"
         };
-        return Err(Diag::new(span, format!("{subject} but isn't exported, so it has no name"))
-            .code(Code::Unexported)
-            .help(format!(
-                "write `export const {name} = {}({args})`; to share fields between kinds, share the fields object instead",
-                builder(value)
-            )));
+        diagnostics.push(
+            Diag::new(span, format!("{subject} but isn't exported, so it has no name"))
+                .code(Code::Unexported)
+                .help(format!(
+                    "write `export const {name} = {}({args})`; to share fields between kinds, share the fields object instead",
+                    builder(value)
+                )),
+        );
     }
     for (registry, name, value) in found {
         let listed = cfg.borrow().get(registry).cloned();
@@ -374,5 +391,4 @@ pub(super) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
         let Value::Object(map) = &entries else { unreachable!() };
         map.borrow_mut().insert(name, value);
     }
-    Ok(())
 }

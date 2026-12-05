@@ -4,6 +4,9 @@
 function liveQuery(kind, op, args, id) {
   return id === undefined ? { __sp: "query", kind, op, args: args ?? {} } : { __sp: "query", kind, op, id, args: args ?? {} };
 }
+function liveQueryFn(kind, op, fn) {
+  return Object.freeze(Object.assign(fn, { __sp: "queryFn", kind, op }));
+}
 function actionRef(name, kind, ability) {
   return Object.freeze({ __sp: "action", name, kind, ability });
 }
@@ -14,52 +17,64 @@ function queryRef(name, ability) {
 
 export const api = Object.freeze({
   events: Object.freeze({
-    list: (query) => liveQuery("events", "list", query),
-    get: (id, query) => liveQuery("events", "get", query, id),
+    list: liveQueryFn("events", "list", (query) => liveQuery("events", "list", query)),
+    get: liveQueryFn("events", "get", (id, query) => liveQuery("events", "get", query, id)),
+    count: liveQueryFn("events", "count", (query) => liveQuery("events", "count", query)),
   }),
   posts: Object.freeze({
-    list: (query) => liveQuery("posts", "list", query),
-    get: (id, query) => liveQuery("posts", "get", query, id),
+    list: liveQueryFn("posts", "list", (query) => liveQuery("posts", "list", query)),
+    get: liveQueryFn("posts", "get", (id, query) => liveQuery("posts", "get", query, id)),
+    count: liveQueryFn("posts", "count", (query) => liveQuery("posts", "count", query)),
   }),
   recipes: Object.freeze({
-    list: (query) => liveQuery("recipes", "list", query),
-    get: (id, query) => liveQuery("recipes", "get", query, id),
+    list: liveQueryFn("recipes", "list", (query) => liveQuery("recipes", "list", query)),
+    get: liveQueryFn("recipes", "get", (id, query) => liveQuery("recipes", "get", query, id)),
+    count: liveQueryFn("recipes", "count", (query) => liveQuery("recipes", "count", query)),
   }),
   handbook: Object.freeze({
-    list: (query) => liveQuery("handbook", "list", query),
-    get: (id, query) => liveQuery("handbook", "get", query, id),
+    list: liveQueryFn("handbook", "list", (query) => liveQuery("handbook", "list", query)),
+    get: liveQueryFn("handbook", "get", (id, query) => liveQuery("handbook", "get", query, id)),
+    count: liveQueryFn("handbook", "count", (query) => liveQuery("handbook", "count", query)),
   }),
   registrations: Object.freeze({
-    list: (query) => liveQuery("registrations", "list", query),
-    get: (id, query) => liveQuery("registrations", "get", query, id),
+    list: liveQueryFn("registrations", "list", (query) => liveQuery("registrations", "list", query)),
+    get: liveQueryFn("registrations", "get", (id, query) => liveQuery("registrations", "get", query, id)),
+    count: liveQueryFn("registrations", "count", (query) => liveQuery("registrations", "count", query)),
   }),
   activity: Object.freeze({
-    list: (query) => liveQuery("activity", "list", query),
-    get: (id, query) => liveQuery("activity", "get", query, id),
+    list: liveQueryFn("activity", "list", (query) => liveQuery("activity", "list", query)),
+    get: liveQueryFn("activity", "get", (id, query) => liveQuery("activity", "get", query, id)),
+    count: liveQueryFn("activity", "count", (query) => liveQuery("activity", "count", query)),
   }),
   members: Object.freeze({
-    list: (query) => liveQuery("members", "list", query),
-    get: (id, query) => liveQuery("members", "get", query, id),
+    list: liveQueryFn("members", "list", (query) => liveQuery("members", "list", query)),
+    get: liveQueryFn("members", "get", (id, query) => liveQuery("members", "get", query, id)),
+    count: liveQueryFn("members", "count", (query) => liveQuery("members", "count", query)),
   }),
   topics: Object.freeze({
-    list: (query) => liveQuery("topics", "list", query),
-    get: (id, query) => liveQuery("topics", "get", query, id),
+    list: liveQueryFn("topics", "list", (query) => liveQuery("topics", "list", query)),
+    get: liveQueryFn("topics", "get", (id, query) => liveQuery("topics", "get", query, id)),
+    count: liveQueryFn("topics", "count", (query) => liveQuery("topics", "count", query)),
   }),
   supplies: Object.freeze({
-    list: (query) => liveQuery("supplies", "list", query),
-    get: (id, query) => liveQuery("supplies", "get", query, id),
+    list: liveQueryFn("supplies", "list", (query) => liveQuery("supplies", "list", query)),
+    get: liveQueryFn("supplies", "get", (id, query) => liveQuery("supplies", "get", query, id)),
+    count: liveQueryFn("supplies", "count", (query) => liveQuery("supplies", "count", query)),
   }),
   supplyCategories: Object.freeze({
-    list: (query) => liveQuery("supplyCategories", "list", query),
-    get: (id, query) => liveQuery("supplyCategories", "get", query, id),
+    list: liveQueryFn("supplyCategories", "list", (query) => liveQuery("supplyCategories", "list", query)),
+    get: liveQueryFn("supplyCategories", "get", (id, query) => liveQuery("supplyCategories", "get", query, id)),
+    count: liveQueryFn("supplyCategories", "count", (query) => liveQuery("supplyCategories", "count", query)),
   }),
   supplyTags: Object.freeze({
-    list: (query) => liveQuery("supplyTags", "list", query),
-    get: (id, query) => liveQuery("supplyTags", "get", query, id),
+    list: liveQueryFn("supplyTags", "list", (query) => liveQuery("supplyTags", "list", query)),
+    get: liveQueryFn("supplyTags", "get", (id, query) => liveQuery("supplyTags", "get", query, id)),
+    count: liveQueryFn("supplyTags", "count", (query) => liveQuery("supplyTags", "count", query)),
   }),
   orders: Object.freeze({
-    list: (query) => liveQuery("orders", "list", query),
-    get: (id, query) => liveQuery("orders", "get", query, id),
+    list: liveQueryFn("orders", "list", (query) => liveQuery("orders", "list", query)),
+    get: liveQueryFn("orders", "get", (id, query) => liveQuery("orders", "get", query, id)),
+    count: liveQueryFn("orders", "count", (query) => liveQuery("orders", "count", query)),
   }),
   bookSeats: actionRef("bookSeats", "mutation", "kitchen-sink/book-seats"),
   contactKitchen: actionRef("contactKitchen", "mutation", "kitchen-sink/contact-kitchen"),

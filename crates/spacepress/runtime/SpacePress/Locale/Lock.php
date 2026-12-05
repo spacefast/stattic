@@ -30,12 +30,18 @@ final class Lock {
 		if ( ! $store instanceof CompositeStore ) {
 			return;
 		}
-		$queries = $store->isPostBacked( $collection )
-			? array(
+		if ( $store->isPostBacked( $collection ) ) {
+			$queries      = array(
 				array( 'SELECT * FROM `' . $store->db->wpdb()->posts . '` WHERE ID = ?', array( (int) $pk ) ),
 				array( 'SELECT meta_id, meta_key, meta_value FROM `' . $store->db->wpdb()->postmeta . "` WHERE post_id = ? AND (meta_key LIKE 'sp\\_%' OR meta_key LIKE '\\_sp\\_%') ORDER BY meta_id", array( (int) $pk ) ),
-			)
-			: array( array( 'SELECT * FROM `' . $store->tables->table( $collection ) . '` WHERE `' . db()->schema()->collection( $collection )['primaryKey'] . '` = ?', array( $pk ) ) );
+			);
+			$shadow_table = $store->posts->shadow()->is_ready( $collection ) ? $store->posts->shadow()->table( $collection ) : null;
+			if ( null !== $shadow_table ) {
+				$queries[] = array( 'SELECT * FROM `' . $shadow_table . '` WHERE post_id = ?', array( (int) $pk ) );
+			}
+		} else {
+			$queries = array( array( 'SELECT * FROM `' . $store->tables->table( $collection ) . '` WHERE `' . db()->schema()->collection( $collection )['primaryKey'] . '` = ?', array( $pk ) ) );
+		}
 		foreach ( $queries as [$sql, $params] ) {
 			if ( Js::jsonStringify( $store->db->run( $sql, $params ) ) !== Js::jsonStringify( $store->db->run( $sql . ' FOR UPDATE', $params ) ) ) {
 				throw self::conflict();

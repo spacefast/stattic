@@ -172,6 +172,17 @@ final class Db {
 	}
 
 	/**
+	 * Run $fn inside one consistent database snapshot (START TRANSACTION ... COMMIT on InnoDB), even
+	 * when nested inside a deferred {@see reading()} scope, so multi-statement reads (e.g. row data
+	 * paired with `_rev` tokens) always observe the same commit.
+	 */
+	public function snapshot( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
+		$store = $this->store;
+
+		return $this->current( static fn () => $store instanceof Wp\CompositeStore ? $store->db->snapshot( $fn ) : $store->transaction( $fn ) );
+	}
+
+	/**
 	 * Lazy scheduled promotion (§6.3) for every drafts collection. No hooks, no revisions.
 	 *
 	 * @return array<string, list<int|string>> collection => promoted pks (only non-empty)
@@ -410,6 +421,83 @@ final class Db {
 		return (int) ( $store->db->run( $q['sql'], $q['params'] )[0]['n'] ?? 0 );
 	}
 
+	/**
+	 * Compile a SpacePress read's JOINs, WHERE predicate, and ORDER BY against an external table
+	 * alias (such as WordPress's `$wpdb->posts` in `WP_Query::posts_clauses`), applying query
+	 * extensions, option checks, read guards, and search predicates without executing SQL or
+	 * materializing primary keys.
+	 *
+	 * @param ?list<array|SqlPredicate> $prebuiltGuards pre-evaluated read guards (when already evaluated by CoreAccess)
+	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string}
+	 */
+	public function compileClauses( string $collection, string $root_alias, array $opts = array(), ?Viewer $viewer = null, ?array $prebuilt_guards = null, bool $include_base_where = true ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		return $this->current(
+			function () use ( $collection, $root_alias, $opts, $viewer, $prebuilt_guards, $include_base_where ): array {
+				if ( ! $this->schema->hasCollection( $collection ) ) {
+					throw HttpError::invalidQuery( "Unknown collection '$collection'" );
+				}
+				$opts = Seam::query( $collection, $opts, $this->schema );
+				$spec = $this->schema->collection( $collection );
+				Extensions::query( $collection, $opts, $viewer, '' );
+				foreach ( $opts as $k => $_ ) {
+					if ( ! in_array( $k, self::QUERY_OPTS, true ) ) {
+						throw HttpError::invalidQuery( "Unknown query option '$k'", HttpError::seg( $k ) );
+					}
+				}
+				$deleted = $opts['deleted'] ?? 'exclude';
+				if ( ! in_array( $deleted, array( 'exclude', 'include', 'only' ), true ) ) {
+					throw HttpError::invalidQuery( "deleted must be 'exclude', 'include', or 'only'", '/deleted' );
+				}
+				if ( 'exclude' !== $deleted && ! ( $spec['softDelete'] ?? false ) ) {
+					throw HttpError::invalidQuery( "`$collection` does not use softDelete", '/deleted' );
+				}
+				$guards = array();
+				if ( 'exclude' !== $deleted && null !== $viewer ) {
+					$restore_rule = Access::collectionRules( $spec )['restore'];
+					$allowed      = $this->current( fn () => Access::evaluate( $restore_rule, $viewer, 'restore', null, $spec['columns'], $collection ) );
+					if ( false === $allowed ) {
+						throw Access::deny( $viewer->user, "read deleted $collection rows" );
+					}
+					if ( is_array( $allowed ) ) {
+						$guards[] = $allowed;
+					}
+				}
+				$build = function () use ( $collection, $root_alias, &$opts, $viewer, &$guards, $prebuilt_guards, $deleted, $include_base_where ): array {
+					if ( null !== $prebuilt_guards && 'exclude' === $deleted ) {
+						array_push( $guards, ...$prebuilt_guards );
+					} elseif ( null !== $viewer ) {
+						array_push( $guards, ...$this->readGuards( $collection, $viewer, for_select: true, deleted: $deleted ) );
+					}
+					if ( array_key_exists( 'search', $opts ) ) {
+						$search = $opts['search'];
+						unset( $opts['search'] );
+						if ( null !== $search && ! is_string( $search ) ) {
+							throw HttpError::invalidQuery( 'search must be a string', '/search' );
+						}
+						if ( is_string( $search ) && trim( $search ) !== '' ) {
+							array_push( $guards, ...Search\Module::guard( $collection, $search, $viewer, $opts['searchFields'] ?? null ) );
+						}
+					}
+					unset( $opts['searchFields'] );
+
+					return Sql::clauses(
+						$this->schema,
+						$this->store,
+						$collection,
+						$root_alias,
+						$opts,
+						'',
+						$guards,
+						null === $viewer ? null : fn ( string $target ): array => $this->readGuards( $target, $viewer, for_select: true ),
+						$include_base_where
+					);
+				};
+
+				return 'exclude' !== $deleted ? $this->with_trash_for( $collection, $build ) : $build();
+			}
+		);
+	}
+
 	/** One read compiled: query extensions, option checks, the viewer's read guards. */
 	private function compile_read( string $collection, array &$opts, string $ptr, ?Viewer $viewer, ?array $partition = null, array $guards = array(), ?Viewer $filter_viewer = null, bool $prune = false, ?array &$only = null, ?bool &$published_only = null, bool $count = false, bool $forUpdate = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return $this->current(
@@ -444,7 +532,12 @@ final class Db {
 				}
 				$build = function () use ( $collection, &$opts, $ptr, $viewer, $partition, &$guards, $filter_viewer, $prune, &$only, &$published_only, $spec, $deleted, $count, $forUpdate ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					if ( null !== $viewer ) {
-						array_push( $guards, ...$this->readGuards( $collection, $viewer, for_select: true, deleted: $deleted ) );
+						$single_id = self::single_post_id( $spec, $opts['where'] ?? null );
+						$read      = fn (): array => $this->readGuards( $collection, $viewer, for_select: true, deleted: $deleted );
+						$resolved  = null !== $single_id && $this->store instanceof Wp\CompositeStore && $this->store->isPostBacked( $collection )
+							? $this->store->posts->withPasswordPostId( $single_id, $read )
+							: $read();
+						array_push( $guards, ...$resolved );
 					}
 					if ( null !== $published_only && Render\Reads::recording() && ( $spec['drafts'] ?? false ) ) {
 						// Reuse the applied read guard. Calling an authored rule again could produce a
@@ -510,12 +603,38 @@ final class Db {
 	 */
 	public function permits( string $collection, string $op, int|string $pk, Viewer $viewer, ?array $data = null ): bool {
 		try {
-			$guards = 'read' === $op ? $this->readGuards( $collection, $viewer, for_select: true ) : $this->write_guards( $collection, $op, $viewer, $data );
+			$read   = fn (): array => 'read' === $op ? $this->readGuards( $collection, $viewer, for_select: true ) : $this->write_guards( $collection, $op, $viewer, $data );
+			$guards = 'read' === $op && is_numeric( $pk ) && $this->store instanceof Wp\CompositeStore && $this->store->isPostBacked( $collection )
+				? $this->store->posts->withPasswordPostId( (int) $pk, $read )
+				: $read();
 		} catch ( HttpError ) {
 			return false;
 		}
 
 		return $this->keys_matching( $collection, array( $this->schema->collection( $collection )['primaryKey'] => $pk ), $guards ) !== array();
+	}
+
+	/** Extract a single positive integer primary key from a simple `where` filter (`['id' => 42]` or `['id' => ['eq' => 42]]`). */
+	private static function single_post_id( array $spec, mixed $where ): ?int {
+		if ( ! is_array( $where ) ) {
+			return null;
+		}
+		$pk = (string) $spec['primaryKey'];
+		if ( ( $spec['columns'][ $pk ]['type'] ?? '' ) !== 'integer' || ! array_key_exists( $pk, $where ) ) {
+			return null;
+		}
+		$val = $where[ $pk ];
+		if ( is_array( $val ) && array_keys( $val ) === array( 'eq' ) ) {
+			$val = $val['eq'];
+		}
+		if ( is_int( $val ) && $val > 0 ) {
+			return $val;
+		}
+		if ( is_string( $val ) && preg_match( '/^[1-9]\d{0,17}$/D', $val ) === 1 ) {
+			return (int) $val;
+		}
+
+		return null;
 	}
 
 	/**
@@ -534,24 +653,91 @@ final class Db {
 	}
 
 	/**
+	 * Evaluate the rule once and return reusable access helpers without executing SQL:
+	 * - `guards`: the evaluated filter/predicate guards
+	 * - `check`: exact-ID check (`WHERE pk = ?`), never materializes the full table
+	 * - `hasAny`: existence check (`LIMIT 1`), never materializes the full table
+	 * - `clauses`: SQL JOIN/WHERE clauses against an external root alias (`WP_Query`, `WP_Term_Query`, `WP_User_Query`)
+	 * - `all`: full key list (only for explicit `CoreAccess::keys()` callers)
+	 *
+	 * Null means unrestricted; an outright refusal throws.
+	 *
+	 * @return ?array{
+	 *   guards: list<array|SqlPredicate>,
+	 *   check: \Closure(int|string): bool,
+	 *   hasAny: \Closure(): bool,
+	 *   clauses: \Closure(string, bool=): array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string},
+	 *   all: \Closure(): list<int|string>
+	 * }
+	 */
+	public function prepareAccess( string $collection, string $op, Viewer $viewer, bool $validate = false ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$spec        = $this->schema->collection( $collection );
+		$rule_guards = array();
+		if ( 'read' === $op ) {
+			$rule = Access::collectionRules( $spec )['read'];
+			$r    = $this->current( fn () => Access::evaluate( $rule, $viewer, 'read', null, $spec['columns'], $collection ) );
+			if ( false === $r ) {
+				throw Access::deny( $viewer->user, "read $collection" );
+			}
+			$rule_guards = is_array( $r ) ? array( $r ) : array();
+			if ( $this->drafts_hidden( $spec, $rule, $viewer ) ) {
+				$rule_guards[] = array( 'status' => 'published' );
+			}
+			$guards = array( ...$rule_guards, ...$this->store->readGuards( $collection, $viewer, array() !== $rule_guards ) );
+		} else {
+			$guards = $this->write_guards( $collection, $op, $viewer, null );
+		}
+		if ( array() === $guards ) {
+			return null;
+		}
+		$pk          = $spec['primaryKey'];
+		$query       = $validate ? $this->current( fn () => $this->key_query( $collection, null, $guards ) ) : null;
+		$post_backed = 'read' === $op && $this->store instanceof Wp\CompositeStore && $this->store->isPostBacked( $collection );
+
+		return array(
+			'guards'  => $guards,
+			'check'   => function ( int|string $id ) use ( $collection, $pk, $guards, $rule_guards, $viewer, $post_backed ): bool {
+				if ( $this->keys_matching( $collection, array( $pk => $id ), $guards ) !== array() ) {
+					return true;
+				}
+				if ( ! $post_backed || ! is_numeric( $id ) || ! Wp\WpPostStore::hasPostPassCookie() ) {
+					return false;
+				}
+				/** @var Wp\CompositeStore $store */
+				$store        = $this->store;
+				$store_guards = $store->posts->withPasswordPostId(
+					(int) $id,
+					fn (): array => $this->store->readGuards( $collection, $viewer, true )
+				);
+
+				return $this->keys_matching( $collection, array( $pk => $id ), array( ...$rule_guards, ...$store_guards ) ) !== array();
+			},
+			'hasAny'  => fn (): bool => $this->keys_matching_limit( $collection, $guards, 1 ) !== array(),
+			'clauses' => fn ( string $root_alias, bool $include_base_where = true ): array => $this->current(
+				fn (): array => Sql::clauses( $this->schema, $this->store, $collection, $root_alias, array(), '', $guards, null, $include_base_where )
+			),
+			'all'     => fn (): array => $this->keys_matching( $collection, null, $guards, $query ),
+		);
+	}
+
+	/**
 	 * Evaluate the rule now. A REST permission check validates its SQL filters, and only needs to
 	 * know whether the rule refused. Its later item or list read can execute the same decision.
 	 * Null means unrestricted; an outright refusal throws.
 	 */
 	public function preparePermittedKeys( string $collection, string $op, Viewer $viewer, bool $validate = false ): ?\Closure { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$guards = 'read' === $op ? $this->readGuards( $collection, $viewer, select_when_restricted: true ) : $this->write_guards( $collection, $op, $viewer, null );
-		if ( array() === $guards ) {
+		$access = $this->prepareAccess( $collection, $op, $viewer, $validate );
+		if ( null === $access ) {
 			return null;
 		}
-		$spec  = $this->schema->collection( $collection );
-		$pk    = $spec['primaryKey'];
-		$query = $validate ? $this->current( fn () => $this->key_query( $collection, null, $guards ) ) : null;
-		$all   = fn (): array => $this->keys_matching( $collection, null, $guards, $query );
+		$spec = $this->schema->collection( $collection );
+		$pk   = $spec['primaryKey'];
+		$all  = $access['all'];
 
-		return function ( ?int $candidate, ?\Closure &$remaining ) use ( $collection, $guards, $pk, $spec, $all ): array {
+		return function ( ?int $candidate, ?\Closure &$remaining ) use ( $collection, $access, $pk, $spec, $all ): array {
 			if ( null !== $candidate && 'integer' === $spec['columns'][ $pk ]['type'] ) {
 				$remaining = $all;
-				return $this->keys_matching( $collection, array( $pk => $candidate ), $guards );
+				return $this->keys_matching( $collection, array( $pk => $candidate ), $access['guards'] );
 			}
 			return $all();
 		};
@@ -563,6 +749,21 @@ final class Db {
 			fn () => array_column(
 				$this->store->select( $collection, $query ?? $this->key_query( $collection, $where, $guards ) ),
 				$this->schema->collection( $collection )['primaryKey'],
+			)
+		);
+	}
+
+	/** @return list<int|string> at most $limit primary keys matching every guard */
+	private function keys_matching_limit( string $collection, array $guards, int $limit ): array {
+		$pk = $this->schema->collection( $collection )['primaryKey'];
+
+		return $this->current(
+			fn () => array_column(
+				$this->store->select(
+					$collection,
+					Sql::select( $this->schema, $this->store, $collection, array( 'limit' => $limit ), guards: $guards, only: array( $pk => true ) ),
+				),
+				$pk,
 			)
 		);
 	}
@@ -2594,11 +2795,12 @@ final class Db {
 	 * leaves part of the row at a later state. The answer is masked like every read.
 	 */
 	public function restoreRevision( string $collection, int|string $pk, int $revisionId, ?Viewer $viewer = null, bool $byVersion = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
-		return $this->current(
+		return $this->transaction(
 			function () use ( $collection, $pk, $revisionId, $viewer, $byVersion ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$spec = $this->schema->collection( $collection );
 				$this->require_revisable( $collection, $pk, $viewer );
 				$row     = $this->revisionRow( $collection, $pk, $revisionId, $byVersion ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				Media\Files::restore_references( $spec['columns'], $row, $viewer );
 				$opts    = array( 'where' => array( $spec['primaryKey'] => $pk ) );
 				$current = $this->select_decoded( $collection, $opts, '', null )[0] ?? throw HttpError::notFound( "No $collection row $pk" );
 				$patch   = $hidden = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.

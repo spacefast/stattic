@@ -229,6 +229,8 @@ pub struct Column {
     pub shape: Option<Json>,
     /// A nullable input field that must still be sent (`name: string | null`, not `name?:`).
     pub required: bool,
+    /// Added via `runtimeSchema` lock (lives in postmeta without DDL migrations).
+    pub runtime_added: bool,
 }
 
 impl Column {
@@ -269,6 +271,7 @@ impl Column {
             inferred: None,
             shape: None,
             required: false,
+            runtime_added: false,
         }
     }
 
@@ -527,6 +530,8 @@ pub struct Collection {
     pub indexes: Vec<(Vec<String>, bool)>,
     /// Optional admin presentation metadata (`ui: { icon, singularLabel, description, group, defaultColumns, hidden }`).
     pub ui: Option<Json>,
+    /// Added via `runtimeSchema` lock (no SQL shadow table migration).
+    pub runtime_added: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -553,6 +558,27 @@ impl Collection {
             || self.content.as_deref() == Some(col)
             || self.slug.as_deref() == Some(col)
             || self.excerpt.as_deref() == Some(col)
+    }
+
+    /// Custom meta columns of a post-backed `collection()` indexed in `{prefix}sp__meta_<kind>`.
+    /// Excludes columns whose physical SQL name collides case-insensitively with internal shadow
+    /// columns (`post_id`, `_live`) so the 1:1 primary key and `_live` flag are never replaced.
+    pub fn shadow_meta_columns(&self) -> Vec<&Column> {
+        if !self.editor || self.runtime_added || self.taxonomy.is_some() || self.commerce.is_some() || self.auth {
+            return Vec::new();
+        }
+        self.columns
+            .values()
+            .filter(|col| {
+                let phys = col.physical_name();
+                !col.derived
+                    && !col.runtime_added
+                    && !self.is_core_column(&col.name)
+                    && col.ty != ColType::RefList
+                    && !phys.eq_ignore_ascii_case("post_id")
+                    && !phys.eq_ignore_ascii_case("_live")
+            })
+            .collect()
     }
 
     /// The WordPress post type an editor kind's items are: `post`/`page` for `extend("posts"|"pages")`, else `sp_<name>`.
@@ -695,8 +721,10 @@ pub struct Schema {
     pub wp_hooks: Vec<WpHook>,
     /// Server components (`sp/components/<file>.tsx#<export>`) → their compiled PHP function.
     pub components: IndexMap<String, String>,
-    /// `"use client"` components (generator B): namespace → its store module.
+    /// `"use client"` / `"use interactive"` components (generator B): namespace → its store module.
     pub islands: IndexMap<String, Island>,
+    /// Tier 3 `"use client"` React 19 islands bundled via `@spacepress/frontend`: namespace → manifest.
+    pub react_islands: IndexMap<String, ReactIsland>,
     /// Components content may use as blocks (`export const blocks` in a component file).
     pub blocks: Vec<crate::content_blocks::Block>,
     /// Imported stylesheets and static assets (`crate::assets`), by output file name below
@@ -726,8 +754,8 @@ pub struct Schema {
     /// `defineConfig({ publicAuthors: true })`: core's author archives, author routes and user
     /// listings stay public, as WordPress ships them (the users kind's read rule can also allow it).
     pub public_authors: bool,
-    /// `defineConfig({ xmlrpc: false })`: XML-RPC answers nothing but Jetpack's connection. `true`
-    /// (the default) leaves it as WordPress ships it.
+    /// `defineConfig({ xmlrpc: true })`: leave XML-RPC enabled (with SpacePress field stripping).
+    /// `false` (the default) turns XML-RPC off except for Jetpack's connection.
     pub xmlrpc: bool,
     /// `defineConfig({ pings: false })`: pingbacks and trackbacks closed in and out. `true` (the
     /// default) leaves them to WordPress and the site's Discussion settings.
@@ -751,6 +779,12 @@ pub struct Schema {
     pub meta: Option<crate::meta::Resolved>,
     /// `defineConfig({ permalinks })`: optional explicit permalink map for headless sites (`frontend: "https://..."`).
     pub permalinks: IndexMap<String, String>,
+    /// `defineConfig({ license })`: optional SPDX identifier or license string declared on the
+    /// generated `spacepress-app-<name>` plugin (`None` omits any forced license header or LICENSE file).
+    pub license: Option<String>,
+    /// `defineConfig({ agentSkills: skills })`: the one kind whose published items the site lists at
+    /// `/.well-known/agent-skills/` (agentskills.io discovery). Its storage name; `None` lists nothing.
+    pub agent_skills: Option<String>,
 }
 
 /// Configuration for a CLI-only opt-in migration provider declared by a plugin package.
@@ -802,6 +836,7 @@ impl Default for Schema {
             components: IndexMap::new(),
             app: None,
             islands: IndexMap::new(),
+            react_islands: IndexMap::new(),
             blocks: Vec::new(),
             assets: IndexMap::new(),
             assets_meta: IndexMap::new(),
@@ -817,7 +852,7 @@ impl Default for Schema {
             frontend: None,
             output: Output::Server,
             public_authors: false,
-            xmlrpc: true,
+            xmlrpc: false,
             pings: true,
             sealed: None,
             runtime_schema: None,
@@ -826,6 +861,8 @@ impl Default for Schema {
             style: None,
             meta: None,
             permalinks: IndexMap::new(),
+            license: None,
+            agent_skills: None,
         }
     }
 }
@@ -924,6 +961,7 @@ impl Schema {
                     commerce: None,
                     indexes: Vec::new(),
                     ui: None,
+                    runtime_added: false,
                 },
             );
             return true;
@@ -1079,6 +1117,7 @@ impl Schema {
                 commerce: None,
                 indexes: Vec::new(),
                 ui: None,
+                runtime_added: false,
             },
         );
         true
@@ -1349,4 +1388,35 @@ pub struct Island {
     pub assets: std::collections::BTreeMap<String, IslandAsset>,
     /// The store keeps `useLive` reads current: the page also loads `@spacepress/live`.
     pub live: bool,
+}
+
+/// A `<link>` entry emitted for a bundled Tier 3 React 19 island (`stylesheet` or `modulepreload`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ReactIslandLink {
+    pub rel: String,
+    pub href: String,
+}
+
+/// A bundled Tier 3 `"use client"` React 19 island (built through `@spacepress/frontend`).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactIsland {
+    /// Hashed ES module launcher URLs under `/spacepress-islands/...` for frontend hydration.
+    #[serde(default)]
+    pub scripts: Vec<String>,
+    /// Stylesheet and modulepreload `<link>` entries for frontend hydration.
+    #[serde(default)]
+    pub links: Vec<ReactIslandLink>,
+    /// Hashed ES module launcher URLs for Gutenberg block editor (`edit()` + `save()`).
+    #[serde(default)]
+    pub block_scripts: Vec<String>,
+    /// Stylesheet and modulepreload `<link>` entries for Gutenberg block editor.
+    #[serde(default)]
+    pub block_links: Vec<ReactIslandLink>,
+    /// Build-time `renderToString` SSR HTML keyed by canonical props digest (`16 hex`).
+    #[serde(default)]
+    pub ssr: std::collections::BTreeMap<String, String>,
+    /// Optional loading policy (`"eager"`, `"visible"`, `"idle"`, or `"media:<query>"`).
+    #[serde(default)]
+    pub loading: Option<String>,
 }

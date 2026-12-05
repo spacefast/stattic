@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: spacepress push [project-dir] [--site <url>] [--dry-run]\n       sign in first with: spacepress login <site-url>   (in CI: SP_APP_PASSWORD=user:application-password)";
+const DEFAULT_PART_BYTES: usize = 1 << 20;
+const MAX_PART_BYTES: usize = 16 << 20;
+const MAX_UPLOAD_PARTS: usize = 4096;
 
 pub(crate) fn cli(args: &[String]) -> ExitCode {
     match run(args) {
@@ -61,7 +64,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut info = api.get("/site", &[]).map_err(|e| e.to_string())?;
     // The site's plugin is kept the one this command carries: a live app turns off plugin uploads in
     // wp-admin, so this is how it is updated. A newer plugin is left alone.
-    let ours = super::plugin::hash();
+    let ours = super::plugin::hash().map_err(|e| e.to_string())?;
     if info["pluginHash"].as_str() != Some(ours.as_str()) {
         let theirs = info["plugin"].as_str().unwrap_or("0");
         if !crate::wp_plugins::version::at_least(env!("CARGO_PKG_VERSION"), theirs) {
@@ -191,7 +194,7 @@ fn run(args: &[String]) -> Result<(), String> {
         .ok_or("the compiled app has no manifest")?;
     let mut pins = serde_json::Map::new();
     let mut missing = Vec::new();
-    for plugin in crate::platform::plugins(true) {
+    for plugin in crate::platform::app_plugins(true, true) {
         if hosted["requires"].get(&plugin.slug).is_none() {
             continue;
         }
@@ -267,7 +270,6 @@ fn run(args: &[String]) -> Result<(), String> {
             built.build_id
         ));
     }
-    let part = info["part"].as_u64().unwrap_or(1 << 20).clamp(64 * 1024, 16 << 20) as usize;
     let trees = [("runtime", &built.runtime_revision), ("app", &built.app_hash)];
     // A tree the live build names and the site has lost would bring that build back the moment it is
     // stored, with no deployment: a dry run doesn't send it.
@@ -281,9 +283,20 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         }
     }
+    let part = if trees.iter().any(|(kind, _)| created["need"][*kind] == true) {
+        Some(upload_part_bytes(&info, &site)?)
+    } else {
+        None
+    };
     for (kind, tree) in trees {
         if created["need"][kind] == true {
-            upload(&api, id, kind, &store.join(kind).join(tree), part)?;
+            upload(
+                &api,
+                id,
+                kind,
+                &store.join(kind).join(tree),
+                part.expect("upload part size resolved when a tree needs uploading"),
+            )?;
         } else {
             println!("the site already has this {kind} tree");
         }
@@ -376,13 +389,52 @@ fn step_line(step: &Value) -> String {
     }
 }
 
+/// Resolve the site's advertised upload part size without raising it above what the receiver accepts.
+fn upload_part_bytes(info: &Value, site: &str) -> Result<usize, String> {
+    match &info["part"] {
+        Value::Null => Ok(DEFAULT_PART_BYTES),
+        value => {
+            let advertised = value.as_u64().ok_or_else(|| {
+                format!(
+                    "{site} reported an invalid upload part size ({value}); check PHP post_max_size and MySQL max_allowed_packet"
+                )
+            })?;
+            if advertised == 0 {
+                return Err(format!(
+                    "{site} cannot accept deployment uploads (advertised part size is 0 bytes); increase PHP post_max_size and MySQL max_allowed_packet on the site"
+                ));
+            }
+            let capped = usize::try_from(advertised)
+                .unwrap_or(MAX_PART_BYTES)
+                .min(MAX_PART_BYTES);
+            Ok(capped)
+        }
+    }
+}
+
+/// Compute the number of upload parts for an archive and reject budgets that exceed the receiver's part cap.
+fn plan_upload_parts(zip_len: usize, part: usize, kind: &str) -> Result<usize, String> {
+    if part == 0 {
+        return Err(format!(
+            "cannot upload the {kind} tree: site upload part size is 0 bytes; increase PHP post_max_size and MySQL max_allowed_packet"
+        ));
+    }
+    let total = zip_len.div_ceil(part).max(1);
+    if total > MAX_UPLOAD_PARTS {
+        return Err(format!(
+            "uploading the {kind} tree ({zip_len} bytes) requires {total} parts at the site's {part}-byte part limit (max {MAX_UPLOAD_PARTS} parts); increase PHP post_max_size and MySQL max_allowed_packet on the site"
+        ));
+    }
+    Ok(total)
+}
+
 /// ZIP one stored tree and send it in parts the site's PHP accepts.
 fn upload(api: &Api, id: &str, kind: &str, tree: &Path, part: usize) -> Result<(), String> {
     let files = crate::store::tree_files(tree).map_err(|e| format!("{}: {e}", tree.display()))?;
     let zip = super::plugin::zip(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())), false)
         .map_err(|e| format!("can't archive the {kind} tree: {e}"))?;
     let sha = hex(Sha256::digest(&zip));
-    let total = zip.len().div_ceil(part).max(1);
+    let total = plan_upload_parts(zip.len(), part, kind)?;
     println!(
         "uploading the {kind} tree: {} files, {:.1} MB in {total} part{}",
         files.len(),
@@ -399,4 +451,57 @@ fn upload(api: &Api, id: &str, kind: &str, tree: &Path, part: usize) -> Result<(
         .map_err(|e| format!("uploading the {kind} tree: {e}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_part_bytes_honors_small_advertised_sizes_without_64k_floor() {
+        assert_eq!(
+            upload_part_bytes(&json!({ "part": 43_008 }), "https://example.test").unwrap(),
+            43_008
+        );
+        assert_eq!(
+            upload_part_bytes(&json!({ "part": 9_216 }), "https://example.test").unwrap(),
+            9_216
+        );
+    }
+
+    #[test]
+    fn upload_part_bytes_preserves_normal_default_and_upper_cap() {
+        assert_eq!(
+            upload_part_bytes(&json!({}), "https://example.test").unwrap(),
+            DEFAULT_PART_BYTES
+        );
+        assert_eq!(
+            upload_part_bytes(&json!({ "part": 1_048_576 }), "https://example.test").unwrap(),
+            1_048_576
+        );
+        assert_eq!(
+            upload_part_bytes(&json!({ "part": 64 * 1024 * 1024 }), "https://example.test").unwrap(),
+            MAX_PART_BYTES
+        );
+    }
+
+    #[test]
+    fn upload_part_bytes_rejects_zero_and_invalid_budgets() {
+        let zero_err = upload_part_bytes(&json!({ "part": 0 }), "https://example.test").unwrap_err();
+        assert!(zero_err.contains("max_allowed_packet"), "{zero_err}");
+        assert!(upload_part_bytes(&json!({ "part": -1 }), "https://example.test").is_err());
+        assert!(upload_part_bytes(&json!({ "part": "big" }), "https://example.test").is_err());
+    }
+
+    #[test]
+    fn plan_upload_parts_rejects_archives_exceeding_receiver_part_limit() {
+        assert_eq!(plan_upload_parts(43_008 * 10, 43_008, "app").unwrap(), 10);
+        assert_eq!(
+            plan_upload_parts(43_008 * MAX_UPLOAD_PARTS, 43_008, "app").unwrap(),
+            MAX_UPLOAD_PARTS
+        );
+        let too_many = plan_upload_parts(43_008 * MAX_UPLOAD_PARTS + 1, 43_008, "runtime").unwrap_err();
+        assert!(too_many.contains("max 4096 parts"), "{too_many}");
+        assert!(too_many.contains("max_allowed_packet"), "{too_many}");
+    }
 }

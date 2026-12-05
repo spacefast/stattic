@@ -27,6 +27,7 @@
 		"@wordpress/element": "catalog:",
 		"@wordpress/i18n": "catalog:",
 		"@wordpress/icons": "catalog:",
+		"@wordpress/kebab-case": "catalog:",
 		"@wordpress/keycodes": "catalog:",
 		"@wordpress/media-utils": "catalog:",
 		"@wordpress/route": "catalog:",

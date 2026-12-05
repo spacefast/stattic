@@ -70,6 +70,10 @@ final class Register {
 		}
 		$id    = 'spacepress-' . self::kebab( $schema->name() );
 		$tools = array_values( array_map( static fn ( array $op ): string => $op['name'], array_filter( self::operations(), static fn ( array $op ): bool => $op['agents'] ) ) );
+		$defer = LazyMcpTransport::canDefer();
+		if ( $defer ) {
+			LazyMcpTransport::queue( $id, $tools );
+		}
 		$adapter->create_server(
 			$id,
 			'mcp',
@@ -77,10 +81,10 @@ final class Register {
 			self::app_label( $schema ),
 			'SpacePress app ' . $schema->name(),
 			Runtime::VERSION,
-			array( \WP\MCP\Transport\HttpTransport::class ),
+			array( $defer ? LazyMcpTransport::class : \WP\MCP\Transport\HttpTransport::class ),
 			\WP\MCP\Infrastructure\ErrorHandling\ErrorLogMcpErrorHandler::class,
 			null,
-			$tools
+			$defer ? array() : $tools
 		);
 	}
 

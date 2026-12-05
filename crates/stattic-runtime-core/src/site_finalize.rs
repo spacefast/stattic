@@ -3014,6 +3014,37 @@ export default defineConfig({ name: "upgraded", admin: false });"#;
             json!({ "zero_generation": "legacy_0_8" }),
         );
         assert!(upgraded.is_ok(), "legacy_0_8 -> spacepress: {upgraded:?}");
+        // SpacePress root-level layout (`dir: "."`) compiles and keeps source files private
+        // while still serving public/ assets.
+        let root_dir_config = r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "root-app", dir: ".", admin: false });"#;
+        let root_dir_schema = r#"import { f, table } from "spacepress";
+export const notes = table({ body: f.text() });"#;
+        let root_dir_page = r#"export default function Home() { return <main>root-dir</main>; }"#;
+        let (_temp_root, private_root, root_dir_result) = finalize_fixture(
+            &[
+                ("spacepress.config.ts", root_dir_config.as_bytes()),
+                ("schema.ts", root_dir_schema.as_bytes()),
+                ("app/page.tsx", root_dir_page.as_bytes()),
+                ("public/hello.txt", b"public-ok"),
+            ],
+            json!({"mode":"website"}),
+            json!({ "zero_generation": "spacepress" }),
+        );
+        assert!(
+            root_dir_result.is_ok(),
+            "dir: '.' spacepress finalize: {root_dir_result:?}"
+        );
+        let root_manifest = spacepress_manifest(&private_root, "v");
+        assert_eq!(root_manifest["format"], "spacepress.hosted.v1");
+        assert_eq!(root_manifest["app"], "root-app");
+        let root_catalog = read_version_catalog(&private_root.join("spaces/s/versions/v"))
+            .unwrap()
+            .unwrap();
+        assert!(!root_catalog.paths["spacepress.config.ts"].public);
+        assert!(!root_catalog.paths["schema.ts"].public);
+        assert!(!root_catalog.paths["app/page.tsx"].public);
+        assert!(root_catalog.paths["hello.txt"].public);
         // A tenant's own zero/ folder is static content on any Space.
         for generation in ["none", "v2", "spacepress"] {
             let (_temp, _private, result) = finalize_fixture(

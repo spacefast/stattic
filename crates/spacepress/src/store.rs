@@ -136,10 +136,15 @@ fn tree_digest(root: &Path) -> std::io::Result<String> {
     Ok(digest(files.iter().map(|(p, b)| (p.as_str(), b.as_slice()))))
 }
 
-/// The revision of the runtime this compiler embeds.
+/// The revision of the resolved PHP runtime tree.
+pub(crate) fn try_runtime_revision() -> std::io::Result<String> {
+    let tree = crate::emit::runtime_tree()?;
+    Ok(digest(tree.iter().map(|(p, b)| (p.as_str(), b.as_slice()))))
+}
+
+/// The revision of the resolved PHP runtime tree.
 pub fn runtime_revision() -> String {
-    let tree = crate::emit::runtime_tree();
-    digest(tree.iter().map(|(p, b)| (p.as_str(), b.as_ref())))
+    try_runtime_revision().expect("runtime assets available")
 }
 
 struct Store {
@@ -225,14 +230,14 @@ fn remove(path: &Path) -> std::io::Result<()> {
 }
 
 fn write_runtime(store: &Store) -> Result<String, Diag> {
-    let tree = crate::emit::runtime_tree();
-    let revision = digest(tree.iter().map(|(p, b)| (p.as_str(), b.as_ref())));
+    let tree = crate::emit::runtime_tree().map_err(io("load runtime"))?;
+    let revision = digest(tree.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
     let target = store.root.join("runtime").join(&revision);
     if target.is_dir() {
         return Ok(revision);
     }
     let staged = store.staging("runtime");
-    for (rel, bytes) in &tree {
+    for (rel, bytes) in tree.iter() {
         crate::emit::write(&staged.join(rel), bytes).map_err(io("write runtime"))?;
     }
     store.publish(&staged, &target)?;

@@ -450,18 +450,26 @@ final class Uploads {
 				if ( hash( 'sha256', $grant ) !== $segments[3] ) {
 					continue;
 				}
-				$image = in_array( $entry['mime'], array( 'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif' ), true );
+				$image   = in_array( $entry['mime'], array( 'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif' ), true );
+				$headers = array(
+					'Content-Type'            => $entry['mime'],
+					'Content-Disposition'     => ( $image ? 'inline' : 'attachment' ) . "; filename*=UTF-8''" . rawurlencode( basename( $rel ) ),
+					'X-Content-Type-Options'  => 'nosniff',
+					'Content-Security-Policy' => 'sandbox',
+					'Cache-Control'           => 'public, max-age=0, must-revalidate',
+				);
+				if ( is_string( $entry['sha'] ?? null ) && '' !== $entry['sha'] ) {
+					$etag            = '"' . $entry['sha'] . '"';
+					$headers['ETag'] = $etag;
+					if ( \SpacePress\Validator::matches( $etag ) ) {
+						return Response::raw( '', 304, $headers );
+					}
+				}
+				$headers['Content-Length'] = (string) $entry['size'];
 				return Response::raw(
 					self::store()->stream( $entry['key'] ),
 					200,
-					array(
-						'Content-Type'            => $entry['mime'],
-						'Content-Length'          => (string) $entry['size'],
-						'Content-Disposition'     => ( $image ? 'inline' : 'attachment' ) . "; filename*=UTF-8''" . rawurlencode( basename( $rel ) ),
-						'X-Content-Type-Options'  => 'nosniff',
-						'Content-Security-Policy' => 'sandbox',
-						'Cache-Control'           => 'public, max-age=0, must-revalidate',
-					)
+					$headers
 				);
 			}
 		}

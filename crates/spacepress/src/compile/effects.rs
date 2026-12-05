@@ -416,7 +416,7 @@ fn restore_constraint(ty: &Ty, constraint: &Ty) -> Ty {
         ))),
         (Ty::Array(t), Ty::Array(c)) => Ty::Array(Box::new(restore_constraint(t, c))),
         (Ty::Map(t), Ty::Map(c)) => Ty::Map(Box::new(restore_constraint(t, c))),
-        (Ty::Obj(fields), Ty::Obj(original)) => Ty::Obj(
+        (Ty::Obj(fields) | Ty::ObjLiteral(fields), Ty::Obj(original) | Ty::ObjLiteral(original)) => Ty::Obj(
             original
                 .iter()
                 .map(|(k, (c, opt))| {
@@ -442,7 +442,7 @@ fn without_array_bounds(ty: Ty) -> Ty {
         Ty::Tuple(ts) | Ty::ArrayLiteral(ts) => {
             Ty::Array(Box::new(Ty::union(ts.into_iter().map(without_array_bounds))))
         }
-        Ty::Obj(fields) => Ty::Obj(
+        Ty::Obj(fields) | Ty::ObjLiteral(fields) => Ty::Obj(
             fields
                 .into_iter()
                 .map(|(k, (t, opt))| (k, (without_array_bounds(t), opt)))
@@ -501,8 +501,8 @@ fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
             Ty::NonEmptyArray(Box::new(restore(t, original, rest)))
         }
         (Ty::Union(ts), _) => Ty::union(ts.iter().map(|t| restore(t, constraint, path))),
-        (Ty::Obj(fields), Step::TypedDescendants(Some(name))) => {
-            let Ty::Obj(original) = constraint else {
+        (Ty::Obj(fields) | Ty::ObjLiteral(fields), Step::TypedDescendants(Some(name))) => {
+            let (Ty::Obj(original) | Ty::ObjLiteral(original)) = constraint else {
                 return restore_constraint(ty, constraint);
             };
             let mut fields = fields.clone();
@@ -528,7 +528,7 @@ fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
                 restored
             }
         }
-        (Ty::Obj(fields), Step::Field(field)) => {
+        (Ty::Obj(fields) | Ty::ObjLiteral(fields), Step::Field(field)) => {
             let mut fields = fields.clone();
             if let Some((ty, _)) = fields.get_mut(field)
                 && let Some((original, _)) = constraint.non_null().field(field)
@@ -537,7 +537,7 @@ fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
             }
             Ty::Obj(fields)
         }
-        (Ty::Obj(fields), Step::Index) => Ty::Obj(
+        (Ty::Obj(fields) | Ty::ObjLiteral(fields), Step::Index) => Ty::Obj(
             fields
                 .iter()
                 .map(|(key, (ty, optional))| {
@@ -622,7 +622,7 @@ fn widen(ty: &Ty, path: &[Step]) -> Ty {
                 _ => None,
             };
             match ty {
-                Ty::Obj(fields) => Ty::Obj(
+                Ty::Obj(fields) | Ty::ObjLiteral(fields) => Ty::Obj(
                     fields
                         .iter()
                         .map(|(k, (t, opt))| {
@@ -640,14 +640,14 @@ fn widen(ty: &Ty, path: &[Step]) -> Ty {
                 _ => widen(ty, &[]),
             }
         }
-        (Ty::Obj(fields), Step::Field(field)) => {
+        (Ty::Obj(fields) | Ty::ObjLiteral(fields), Step::Field(field)) => {
             let mut fields = fields.clone();
             if let Some((ty, _)) = fields.get_mut(field) {
                 *ty = widen(ty, rest);
             }
             Ty::Obj(fields)
         }
-        (Ty::Obj(fields), Step::Index) => Ty::Obj(
+        (Ty::Obj(fields) | Ty::ObjLiteral(fields), Step::Index) => Ty::Obj(
             fields
                 .iter()
                 .map(|(k, (t, opt))| (k.clone(), (widen(t, rest), *opt)))

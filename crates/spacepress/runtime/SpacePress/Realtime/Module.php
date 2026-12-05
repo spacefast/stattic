@@ -117,6 +117,10 @@ final class Module {
 				throw new \LogicException( "'$key' is an app collection: its writes are announced by written()" );
 			}
 		}
+		$store = db()->store();
+		if ( $store instanceof \SpacePress\Wp\CompositeStore ) {
+			\SpacePress\Live\Versions::touch( $store->db, $key, false );
+		}
 		if ( ! self::enabled() ) {
 			return;
 		}

@@ -118,7 +118,9 @@ pub enum Value {
     Null,
     Bool(bool),
     Num(f64),
+    BigInt(Rc<crate::num::JsBigInt>),
     Str(Rc<str>),
+    Error(Rc<ErrorVal>),
     Array(Arr),
     /// Strict arguments have enumerable index properties and a nonenumerable,
     /// independently writable `length`; they are not arrays.
@@ -166,6 +168,33 @@ pub enum Value {
     /// A byte object built at module scope (`new TextEncoder()`, `Uint32Array.of(...)`). It only
     /// exists in PHP: compiled code rebuilds it once per request from plain-data arguments.
     Native(Rc<NativeVal>),
+}
+
+#[derive(Debug)]
+pub struct ErrorVal {
+    pub name: Rc<str>,
+    pub message: Rc<str>,
+    pub has_message: bool,
+}
+
+impl ErrorVal {
+    pub fn new(name: &str, message: &str, has_message: bool) -> Self {
+        Self {
+            name: Rc::from(name),
+            message: Rc::from(message),
+            has_message,
+        }
+    }
+
+    pub fn header(&self) -> String {
+        if self.name.is_empty() {
+            self.message.to_string()
+        } else if self.message.is_empty() {
+            self.name.to_string()
+        } else {
+            format!("{}: {}", self.name, self.message)
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -355,6 +384,8 @@ pub enum Builtin {
     Client(&'static str),
     // "spacepress/content": `nav`, `pager`, `headings` for a hierarchical kind's pages.
     Content(&'static str),
+    // "spacepress/ui" / "@spacepress/ui": dual-target interactive UI primitives.
+    Ui(&'static str),
 }
 
 #[derive(Debug, Clone)]
@@ -692,6 +723,7 @@ impl Value {
             Value::Undef | Value::Null => false,
             Value::Bool(b) => *b,
             Value::Num(n) => *n != 0.0 && !n.is_nan(),
+            Value::BigInt(n) => !n.is_zero(),
             Value::Str(s) => !s.is_empty(),
             _ => true,
         }
@@ -703,10 +735,11 @@ impl Value {
             Value::Null => "object",
             Value::Bool(_) => "boolean",
             Value::Num(_) => "number",
+            Value::BigInt(_) => "bigint",
             Value::Str(_) => "string",
             Value::Builtin(
                 Builtin::Db
-                | Builtin::Global("Math" | "JSON" | "console" | "globalThis" | "navigator" | "process")
+                | Builtin::Global("Math" | "JSON" | "Intl" | "console" | "globalThis" | "navigator" | "process")
                 | Builtin::ObjectPrototype,
             ) => "object",
             Value::Symbol(_) => "symbol",
@@ -724,7 +757,9 @@ impl Value {
             Value::Null => "null".into(),
             Value::Bool(b) => b.to_string(),
             Value::Num(n) => js_number_to_string(*n),
+            Value::BigInt(n) => format!("{n}n"),
             Value::Str(s) => format!("{s:?}"),
+            Value::Error(e) => e.header(),
             Value::Array(_) => "an array".into(),
             Value::Arguments(_) => "an arguments object".into(),
             Value::Object(_) => "an object".into(),
@@ -768,7 +803,9 @@ impl Value {
             Value::Null => "null".into(),
             Value::Bool(b) => b.to_string(),
             Value::Num(n) => js_number_to_string(*n),
+            Value::BigInt(n) => n.to_string(),
             Value::Str(s) => s.to_string(),
+            Value::Error(e) => e.header(),
             Value::Array(a) => Self::join_array(a, ",", active)?,
             // No inherited toString: JavaScript throws converting it.
             Value::Object(o) if o.null_prototype() => return None,
@@ -809,7 +846,9 @@ impl Value {
             (Value::Undef, Value::Undef) | (Value::Null, Value::Null) => true,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Num(a), Value::Num(b)) => a == b,
+            (Value::BigInt(a), Value::BigInt(b)) => a == b,
             (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Error(a), Value::Error(b)) => Rc::ptr_eq(a, b),
             (Value::Array(a), Value::Array(b)) => Rc::ptr_eq(a, b),
             (Value::Arguments(a), Value::Arguments(b)) => Rc::ptr_eq(a, b),
             (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),

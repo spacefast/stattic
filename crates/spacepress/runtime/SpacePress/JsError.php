@@ -13,9 +13,23 @@ class JsError extends \Exception {
 	/** The JavaScript error code attached by a Node built-in. */
 	public ?string $node_code = null;
 
+	/** Optional RFC 9457 error code when an uncaught host error maps to an HTTP problem. */
+	public ?string $errorCode = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Match HttpError::$errorCode.
+
+	/** Optional HTTP status when an uncaught host error maps to an HTTP problem. */
+	public ?int $httpStatus = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Match JsError camelCase properties.
+
 	public static function node( string $message, string $name, string $code ): self {
 		$error            = new self( $message, $name );
 		$error->node_code = $code;
+		return $error;
+	}
+
+	/** Host error that behaves as a catchable JS error and preserves its HTTP problem code if uncaught. */
+	public static function host( int $status, string $code, string $message, string $name = 'TypeError' ): self {
+		$error             = new self( $message, $name );
+		$error->errorCode  = $code; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match HttpError::$errorCode.
+		$error->httpStatus = $status; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match JsError camelCase properties.
 		return $error;
 	}
 
@@ -31,11 +45,13 @@ class JsError extends \Exception {
 
 	/** Receipt snapshots persist JS-visible fields, never PHP frames containing callbacks. */
 	public function __serialize(): array {
-		return array( $this->getMessage(), $this->jsName, $this->hasMessage, $this->node_code ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		return array( $this->getMessage(), $this->jsName, $this->hasMessage, $this->node_code, $this->errorCode, $this->httpStatus ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
 	public function __unserialize( array $data ): void {
 		$this->__construct( $data[0], $data[1], $data[2] );
-		$this->node_code = $data[3] ?? null;
+		$this->node_code  = $data[3] ?? null;
+		$this->errorCode  = $data[4] ?? null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match HttpError::$errorCode.
+		$this->httpStatus = $data[5] ?? null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match JsError camelCase properties.
 	}
 }

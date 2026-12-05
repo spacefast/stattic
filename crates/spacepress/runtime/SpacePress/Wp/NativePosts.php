@@ -118,14 +118,16 @@ final class NativePosts {
 		}
 		$connection = $plugin->connection();
 		$wpdb       = $connection->wpdb();
+		$shadow     = $plugin->post_meta_shadow();
 		$moved      = $connection->transaction(
-			static function () use ( $wpdb, $connection, $plugin, $kind, $old ): array {
+			static function () use ( $wpdb, $connection, $plugin, $shadow, $kind, $old ): array {
 				$ids = array_map( 'intval', array_column( $connection->run( "SELECT ID FROM `{$wpdb->posts}` WHERE post_type = ? ORDER BY ID FOR UPDATE", array( $old ) ), 'ID' ) );
 				// A collection without comments stored every item's comments as closed. Posts take comments
 				// unless the kind turns them off, so the moved items get them; this can't tell an item an
 				// editor closed by hand from one closed by the old default, and opens both.
 				$open = ( $plugin->schema->collection( $kind )['comments'] ?? false ) === true;
 				foreach ( $ids as $id ) {
+					$connection->touchPost( $id );
 					$post = get_post( $id );
 					// A core post may already have this slug: WordPress makes the moved one unique, as it would
 					// on a save. The old slug is kept as `_wp_old_slug`, so its old address still redirects.
@@ -143,6 +145,8 @@ final class NativePosts {
 					if ( $slug !== $post->post_name && '' !== $post->post_name ) {
 						add_post_meta( $id, '_wp_old_slug', $post->post_name );
 					}
+					clean_post_cache( $id );
+					$shadow->sync_post( $kind, $id );
 				}
 
 				return $ids;

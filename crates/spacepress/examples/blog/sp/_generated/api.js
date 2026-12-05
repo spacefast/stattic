@@ -4,6 +4,9 @@
 function liveQuery(kind, op, args, id) {
   return id === undefined ? { __sp: "query", kind, op, args: args ?? {} } : { __sp: "query", kind, op, id, args: args ?? {} };
 }
+function liveQueryFn(kind, op, fn) {
+  return Object.freeze(Object.assign(fn, { __sp: "queryFn", kind, op }));
+}
 function actionRef(name, kind, ability) {
   return Object.freeze({ __sp: "action", name, kind, ability });
 }
@@ -14,20 +17,24 @@ function queryRef(name, ability) {
 
 export const api = Object.freeze({
   authors: Object.freeze({
-    list: (query) => liveQuery("authors", "list", query),
-    get: (id, query) => liveQuery("authors", "get", query, id),
+    list: liveQueryFn("authors", "list", (query) => liveQuery("authors", "list", query)),
+    get: liveQueryFn("authors", "get", (id, query) => liveQuery("authors", "get", query, id)),
+    count: liveQueryFn("authors", "count", (query) => liveQuery("authors", "count", query)),
   }),
   posts: Object.freeze({
-    list: (query) => liveQuery("posts", "list", query),
-    get: (id, query) => liveQuery("posts", "get", query, id),
+    list: liveQueryFn("posts", "list", (query) => liveQuery("posts", "list", query)),
+    get: liveQueryFn("posts", "get", (id, query) => liveQuery("posts", "get", query, id)),
+    count: liveQueryFn("posts", "count", (query) => liveQuery("posts", "count", query)),
   }),
   comments: Object.freeze({
-    list: (query) => liveQuery("comments", "list", query),
-    get: (id, query) => liveQuery("comments", "get", query, id),
+    list: liveQueryFn("comments", "list", (query) => liveQuery("comments", "list", query)),
+    get: liveQueryFn("comments", "get", (id, query) => liveQuery("comments", "get", query, id)),
+    count: liveQueryFn("comments", "count", (query) => liveQuery("comments", "count", query)),
   }),
   members: Object.freeze({
-    list: (query) => liveQuery("members", "list", query),
-    get: (id, query) => liveQuery("members", "get", query, id),
+    list: liveQueryFn("members", "list", (query) => liveQuery("members", "list", query)),
+    get: liveQueryFn("members", "get", (id, query) => liveQuery("members", "get", query, id)),
+    count: liveQueryFn("members", "count", (query) => liveQuery("members", "count", query)),
   }),
   approveComment: actionRef("approveComment", "mutation", "blog/approve-comment"),
   publishedCount: queryRef("publishedCount", "blog/published-count"),

@@ -533,12 +533,11 @@ impl Compiler<'_, '_> {
             "Response" => {
                 return self.response_new(args, span).map(Some);
             }
-            "FormData" | "Blob" => {
-                return err_help(
-                    span,
-                    format!("`{g}` isn't available in SpacePress code"),
-                    "send a string or URLSearchParams body",
-                );
+            "FormData" => {
+                if !args.is_empty() {
+                    return err(span, "`new FormData()` takes no arguments");
+                }
+                return Ok(Some(Out::atom("(new \\SpacePress\\JsFormData())", Ty::Dynamic)));
             }
             "Buffer" => {
                 return err_help(
@@ -740,6 +739,7 @@ impl Compiler<'_, '_> {
                 }
                 let init = self.expr(init_expr)?;
                 let init = self.finish_value(init, init_expr.span)?;
+                self.mark_uses_jobs();
                 if init.ty == Ty::Dynamic {
                     // Checked JavaScript: SpacePress\Fetch::call refuses other keys and values at runtime.
                     return Ok(Out::atom(
@@ -751,7 +751,7 @@ impl Compiler<'_, '_> {
                         Ty::Promise(Box::new(Ty::Host(HostTy::Response))),
                     ));
                 }
-                let Ty::Obj(fields) = &init.ty else {
+                let (Ty::Obj(fields) | Ty::ObjLiteral(fields)) = &init.ty else {
                     return err_help(
                         init_expr.span,
                         format!("fetch() init must be an object, not {}", init.ty.describe()),
@@ -766,6 +766,7 @@ impl Compiler<'_, '_> {
                 init.php
             }
         };
+        self.mark_uses_jobs();
         Ok(Out::atom(
             format!("\\SpacePress\\Fetch::call({url_php}, {init}{})", self.fetch_hosts()),
             Ty::Promise(Box::new(Ty::Host(HostTy::Response))),
@@ -829,11 +830,7 @@ impl Compiler<'_, '_> {
             (HostTy::Response, "ok" | "redirected") => field(prop, Ty::Bool),
             (HostTy::Response, "bodyUsed") => field("bodyUsed()", Ty::Bool),
             (HostTy::Response, "headers") => field("headers", Ty::Host(HostTy::Headers)),
-            (HostTy::Response, "body") => err_help(
-                span,
-                "response streams aren't available in SpacePress code",
-                "read the body with `await response.text()` or `await response.json()`",
-            ),
+            (HostTy::Response, "body") => field("body()", Ty::Dynamic),
             (_, m) if host_methods(h).contains(&m) => err_help(
                 span,
                 format!("`{}.{m}` can't be used as a value", h.name()),
@@ -845,7 +842,16 @@ impl Compiler<'_, '_> {
                     format!("{} has no property `{prop}` in SpacePress code", h.name()),
                 );
                 let known: &[&str] = match h {
-                    HostTy::Response => &["status", "statusText", "ok", "url", "redirected", "bodyUsed", "headers"],
+                    HostTy::Response => &[
+                        "status",
+                        "statusText",
+                        "ok",
+                        "url",
+                        "redirected",
+                        "body",
+                        "bodyUsed",
+                        "headers",
+                    ],
                     _ => host_methods(h),
                 };
                 if let Some(s) = suggest(prop, known.iter().copied()) {
@@ -873,15 +879,23 @@ impl Compiler<'_, '_> {
                 if !args.is_empty() {
                     return err(span, format!("{m}() takes no arguments"));
                 }
+                self.mark_uses_jobs();
                 call(
                     &[],
                     Ty::Promise(Box::new(if m == "text" { Ty::Str } else { Ty::Unknown })),
                 )
             }
-            (HostTy::Response, "arrayBuffer" | "blob" | "bytes" | "formData") => err_help(
+            (HostTy::Response, "arrayBuffer" | "blob" | "bytes") => {
+                if !args.is_empty() {
+                    return err(span, format!("{m}() takes no arguments"));
+                }
+                self.mark_uses_jobs();
+                call(&[], Ty::Promise(Box::new(Ty::Dynamic)))
+            }
+            (HostTy::Response, "formData") => err_help(
                 m_span,
-                "binary and form bodies aren't available in SpacePress code",
-                "read the body with `await response.text()` or `await response.json()`",
+                "formData() response parsing isn't available in SpacePress code",
+                "read the body with `await response.text()`, `await response.json()`, `await response.bytes()`, or `response.body`",
             ),
             (HostTy::Response, "clone") => err_help(
                 m_span,
@@ -930,7 +944,7 @@ impl Compiler<'_, '_> {
 
 fn host_methods(h: &HostTy) -> &'static [&'static str] {
     match h {
-        HostTy::Response => &["text", "json"],
+        HostTy::Response => &["text", "json", "arrayBuffer", "blob", "bytes"],
         HostTy::Headers => &["get", "has", "set", "append", "delete", "forEach"],
     }
 }
@@ -938,12 +952,7 @@ fn host_methods(h: &HostTy) -> &'static [&'static str] {
 /// A `RequestInit` key SpacePress lowers, or a located refusal with a fix.
 fn init_key(key: &str, span: Span) -> Result<()> {
     match key {
-        "method" | "headers" | "body" | "redirect" => Ok(()),
-        "signal" => err_help(
-            span,
-            "fetch() `signal` isn't available in SpacePress code",
-            "remove it; every call ends after 10 s",
-        ),
+        "method" | "headers" | "body" | "redirect" | "signal" => Ok(()),
         "credentials" | "mode" | "cache" | "referrer" | "referrerPolicy" | "integrity" | "keepalive" | "priority"
         | "window" | "duplex" | "dispatcher" => err_help(
             span,
@@ -952,10 +961,10 @@ fn init_key(key: &str, span: Span) -> Result<()> {
         ),
         _ => {
             let mut d = Diag::new(span, format!("fetch() init has no option `{key}` in SpacePress code"));
-            if let Some(s) = suggest(key, ["method", "headers", "body", "redirect"]) {
+            if let Some(s) = suggest(key, ["method", "headers", "body", "redirect", "signal"]) {
                 d = d.help(format!("did you mean `{s}`?"));
             } else {
-                d = d.help("fetch() takes method, headers, body and redirect");
+                d = d.help("fetch() takes method, headers, body, redirect and signal");
             }
             Err(d)
         }
@@ -970,11 +979,12 @@ fn init_value(key: &str, t: &Ty, span: Span) -> Result<()> {
     let ok = match key {
         "method" => t.all(|t| text(t) || absent(t)),
         "headers" => t.all(|t| header_init(t) || absent(t)),
-        "body" => t.all(|t| text(t) || *t == Ty::UrlParams || absent(t)),
+        "body" => t.all(|t| text(t) || *t == Ty::UrlParams || *t == Ty::Dynamic || absent(t)),
         "redirect" => t.all(|t| match t {
             Ty::StrLit(v) | Ty::FreshStrLit(v) => matches!(v.as_str(), "follow" | "manual" | "error"),
             t => text(t) || absent(t),
         }),
+        "signal" => t.all(|t| *t == Ty::AbortSignal || *t == Ty::Dynamic || absent(t)),
         _ => true,
     };
     if ok {
@@ -985,10 +995,11 @@ fn init_value(key: &str, t: &Ty, span: Span) -> Result<()> {
         format!("fetch() `{key}` can't be {}", t.describe()),
         match key {
             "body" => {
-                "send a string (JSON.stringify(value) for JSON) or URLSearchParams; Blob, FormData, ArrayBuffer and streams aren't available"
+                "send a string (JSON.stringify(value) for JSON), URLSearchParams, FormData, Blob, ArrayBuffer, or Uint8Array"
             }
             "headers" => "pass an object of strings, an array of [name, value] string pairs, or a Headers",
             "redirect" => "use \"follow\", \"manual\" or \"error\"",
+            "signal" => "pass an AbortSignal (e.g. from `new AbortController().signal` or `AbortSignal.timeout(ms)`)",
             _ => "pass a string",
         },
     )
@@ -1014,7 +1025,7 @@ fn string_pairs(t: &Ty) -> bool {
 
 fn string_record(t: &Ty) -> bool {
     match t {
-        Ty::Obj(fields) => fields.values().all(|(t, optional)| !optional && text(t)),
+        Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.values().all(|(t, optional)| !optional && text(t)),
         Ty::Map(v) => text(v),
         _ => false,
     }

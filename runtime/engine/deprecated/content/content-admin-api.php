@@ -196,12 +196,18 @@ function spacefast_content_rest_dispatch(array $request): array
     parse_str($query, $params);
     $restRequest = new WP_REST_Request($method, $route);
     $restRequest->set_query_params($params);
+    // WordPress's WP_REST_Request::get_body() returns null until set_body() is called;
+    // SpacePress\Wp\Facade::route() requires a string body on bodyless GET/HEAD/DELETE calls.
+    $restRequest->set_body('');
     if (isset($request['body'])) {
         if (!is_array($request['body'])) {
             throw new Spacefast_Content_Error(400, 'content_rest_request_invalid', 'The REST body must be a JSON object.');
         }
+        $encodedBody = is_string($request['_raw_body_json'] ?? null)
+            ? $request['_raw_body_json']
+            : wp_json_encode($request['body']);
         $restRequest->set_header('Content-Type', 'application/json');
-        $restRequest->set_body(wp_json_encode($request['body']));
+        $restRequest->set_body(is_string($encodedBody) ? $encodedBody : '{}');
     }
     if (isset($request['upload'])) {
         $upload = $request['upload'];
@@ -221,7 +227,21 @@ function spacefast_content_rest_dispatch(array $request): array
         $restRequest->set_body_params($request['body'] ?? []);
     }
     spacefast_content_principal_establish_user();
-    return spacefast_content_rest_response($restRequest);
+    $prevGet = $_GET;
+    $hadQueryString = array_key_exists('QUERY_STRING', $_SERVER);
+    $prevQueryString = $_SERVER['QUERY_STRING'] ?? null;
+    $_GET = $params;
+    $_SERVER['QUERY_STRING'] = $query;
+    try {
+        return spacefast_content_rest_response($restRequest);
+    } finally {
+        $_GET = $prevGet;
+        if ($hadQueryString) {
+            $_SERVER['QUERY_STRING'] = $prevQueryString;
+        } else {
+            unset($_SERVER['QUERY_STRING']);
+        }
+    }
 }
 
 /** Serialize internal REST dispatch with the same hooks and links as WordPress HTTP. */
@@ -234,6 +254,108 @@ function spacefast_content_rest_response(WP_REST_Request $request): array
         $headers[$name] = is_array($value) ? implode(', ', $value) : (string) $value;
     }
     $status = $response->get_status();
+
+    // Support handlers (such as SpacePress's /spacepress/v1 facade) that emit
+    // their own status, headers, and body via `rest_pre_serve_request` while
+    // returning an empty WP_REST_Response. Buffer any emitted output and
+    // restore outer HTTP response headers/status before returning the envelope.
+    $priorStatus = http_response_code();
+    $priorHeaders = headers_list();
+    $priorHeaderSet = array_fill_keys($priorHeaders, true);
+    $served = false;
+    $captured = '';
+    $afterStatus = $priorStatus;
+    $afterHeaders = $priorHeaders;
+    ob_start();
+    try {
+        $served = (bool) apply_filters('rest_pre_serve_request', false, $response, $request, $server);
+    } finally {
+        $buffered = ob_get_clean();
+        $captured = is_string($buffered) ? $buffered : '';
+        $afterStatus = http_response_code();
+        $afterHeaders = headers_list();
+        if (!headers_sent()) {
+            $changedNames = [];
+            foreach ($afterHeaders as $line) {
+                if (!isset($priorHeaderSet[$line])) {
+                    $colon = strpos($line, ':');
+                    if ($colon !== false) {
+                        $name = trim(substr($line, 0, $colon));
+                        if ($name !== '') {
+                            $changedNames[strtolower($name)] = $name;
+                        }
+                    }
+                }
+            }
+            foreach ($changedNames as $name) {
+                header_remove($name);
+            }
+            if ($changedNames !== []) {
+                foreach ($priorHeaders as $line) {
+                    $colon = strpos($line, ':');
+                    if ($colon !== false) {
+                        $name = strtolower(trim(substr($line, 0, $colon)));
+                        if (isset($changedNames[$name])) {
+                            header($line, false);
+                        }
+                    }
+                }
+            }
+            if (is_int($priorStatus) && $priorStatus >= 100) {
+                http_response_code($priorStatus);
+            }
+        }
+    }
+
+    if ($served) {
+        if (is_int($afterStatus) && $afterStatus >= 100 && $afterStatus !== $priorStatus) {
+            $status = $afterStatus;
+        }
+        $headerKeys = [];
+        foreach (array_keys($headers) as $existing) {
+            $headerKeys[strtolower($existing)] = $existing;
+        }
+        foreach ($afterHeaders as $line) {
+            if (isset($priorHeaderSet[$line])) {
+                continue;
+            }
+            $colon = strpos($line, ':');
+            if ($colon === false) {
+                continue;
+            }
+            $name = trim(substr($line, 0, $colon));
+            $value = trim(substr($line, $colon + 1));
+            if ($name === '') {
+                continue;
+            }
+            $lower = strtolower($name);
+            if (isset($headerKeys[$lower]) && $headerKeys[$lower] !== $name) {
+                unset($headers[$headerKeys[$lower]]);
+            }
+            $headerKeys[$lower] = $name;
+            $headers[$name] = $value;
+        }
+        $contentType = isset($headerKeys['content-type'])
+            ? $headers[$headerKeys['content-type']]
+            : '';
+        $trimmedType = trim($contentType);
+        $isJsonResponse = $trimmedType === ''
+            || preg_match('#^application/(?:[^;]+\+)?json(?:\s*;|$)#i', $trimmedType) === 1;
+        if ($request->get_method() === 'HEAD' || $status === 204 || $captured === '') {
+            $body = null;
+        } elseif (!$isJsonResponse) {
+            $body = $captured;
+        } else {
+            try {
+                // Keep JSON objects as stdClass so empty maps ({}) stay objects when re-encoded.
+                $body = json_decode($captured, false, 512, JSON_THROW_ON_ERROR);
+            } catch (JsonException) {
+                $body = $captured;
+            }
+        }
+        return ['status' => $status, 'headers' => (object) $headers, 'body' => $body];
+    }
+
     $body = null;
     if ($request->get_method() !== 'HEAD') {
         $embed = $request->has_param('_embed') ? rest_parse_embed_param($request['_embed']) : false;

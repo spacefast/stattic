@@ -1,7 +1,7 @@
 {
-  "revision": "ed5c927a581c4543501a4312cf5866e5eaa4965a",
-  "sourceHash": "c4702984dc4219c7950e5f74220f9bf2e22205602bb7b068b2f31fbff35ac61c",
-  "manifestSha256": "4ad2ff34a8c9d5c229ef5938722975ed81027312b32ab16a0a3921ef533bf3e1",
+  "revision": "0913489df41ea16cd240d93878af45095a0f81ab",
+  "sourceHash": "b5bc069be5668aaf7f6fda5673f86eb1cc8f171a9d8e81245ec6b995471526b8",
+  "manifestSha256": "405509d5cd31f4bba6e7fbf68a213927b5c7a45d86c0496f47cb9407fee69aba",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "7261ee47f8f18305370a565df6aae32e081b2d4b2b631d8941815da2766d1b4d"
+      "sha256": "b57234e7adcc0a2f65b85382fbc4e958ea5ab46e4dba2bfd2cf68cd4a30bb4b1"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "bc30bfc0c80a485a43cdd80b052fff5b6381c92bc75336ed0d9ea37b901f26a4"
+      "sha256": "91ee75bfced1b79d74aa4e26969765eca54edc928a75a2a0ea65b98b5ed674e7"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -30109,7 +30109,7 @@
     },
     {
       "path": "runtime/engine/deprecated/content/content-admin-api.php",
-      "sha256": "cc6af2bc5389f58e03d07bbc877e31ac87faa1b98bc69ec8852eb3b4d7553a4c"
+      "sha256": "17197c09798a67fb08aa62a5117a0037a9642c09fa00b2cfd8c2a43724b49aa8"
     },
     {
       "path": "runtime/engine/deprecated/content/content-context.php",
@@ -30265,7 +30265,7 @@
     },
     {
       "path": "runtime/engine/entrypoints/content.php",
-      "sha256": "502b507d479ab0123c5e6aea130bbb523010079cfa428f4219a762ffd7bc7682"
+      "sha256": "b9ff274aee63d07b84a2c71597a9b1ed153c0a9be96e509877e570c2259525a0"
     },
     {
       "path": "runtime/engine/entrypoints/cron.php",
@@ -30737,7 +30737,7 @@
     },
     {
       "path": "runtime/engine/wordpress/typedpress.php",
-      "sha256": "5349f638295fdbedbe0cd1093a36c2f487b976ac940793ad18d2a3857b65225d"
+      "sha256": "33385cbff1c3f1911f4fc4d7653e287d67a217a549032edd9b2fb8c6da68e9b0"
     },
     {
       "path": "runtime/identity/NOTICE.md",
@@ -31333,7 +31333,7 @@
     },
     {
       "path": "runtime/tests/spacepress-runtime.test.ts",
-      "sha256": "2afa941a5c01bb1097e90261971e60b57bfcbcb52f973ed3917c564a3953258f"
+      "sha256": "4118e421702e15fe0e930239581050082a09f752aaa9d22a46b40063dabfa98a"
     },
     {
       "path": "runtime/tests/spacepress-wp-login.test.ts",

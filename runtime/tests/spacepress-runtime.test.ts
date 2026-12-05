@@ -31,6 +31,7 @@ import { z } from "zod";
 
 import { runtimeLogEntrySchema } from "../../packages/common/src/contracts/partner.ts";
 import {
+  api,
   deploy,
   get,
   PHP_BINARY,
@@ -304,14 +305,27 @@ declare(strict_types=1);
 if (!defined('ABSPATH')) define('ABSPATH', __DIR__ . '/');
 if (!defined('WPINC')) define('WPINC', 'wp-includes');
 if (!defined('WP_CONTENT_DIR')) define('WP_CONTENT_DIR', __DIR__ . '/wp-content');
+if (!defined('DB_NAME')) define('DB_NAME', 'wp_test');
+if (!defined('ARRAY_A')) define('ARRAY_A', 'ARRAY_A');
 $GLOBALS['wp_version'] = '7.1';
 $GLOBALS['table_prefix'] = 'wp_atomic_';
-$GLOBALS['wpdb'] = new class {
-    public string $prefix = 'wp_atomic_';
-    public string $users = 'wp_atomic_users';
-    public string $usermeta = 'wp_atomic_usermeta';
-    public function set_prefix(string $p): void { $this->prefix = $p; }
-};
+if (!class_exists('wpdb')) {
+    class wpdb {
+        public string $prefix = 'wp_atomic_';
+        public string $users = 'wp_atomic_users';
+        public string $usermeta = 'wp_atomic_usermeta';
+        public string $options = 'wp_atomic_options';
+        public function set_prefix(string $p): void { $this->prefix = $p; }
+        public function prepare(string $query, mixed ...$args): string { return $query; }
+        public function get_row(string $query, mixed $output = null): ?array {
+            if (str_contains($query, 'GET_LOCK')) return ['acquired' => 1];
+            if (str_contains($query, 'RELEASE_LOCK')) return ['released' => 1];
+            return null;
+        }
+        public function get_results(string $query, mixed $output = null): array { return []; }
+    }
+}
+$GLOBALS['wpdb'] = new wpdb();
 $GLOBALS['sf_test_filters'] = [];
 $GLOBALS['sf_test_active_plugins'] = ['jetpack/jetpack.php', 'woocommerce/woocommerce.php'];
 if (!function_exists('__return_false')) {
@@ -400,6 +414,9 @@ if (!function_exists('add_filter')) {
         if (str_starts_with($name, 'spacefast_app_subject_42_')) {
             return $GLOBALS['sf_test_app_subject'] ?? $default;
         }
+        if ($name === 'sfi_schema_version') {
+            return 1;
+        }
         return $default;
     }
 }
@@ -413,9 +430,12 @@ if (!class_exists('WP_REST_Request')) {
     class WP_REST_Request {
         public array $query = [];
         public array $headers = [];
-        public string $body = '';
+        private ?string $body = null;
         public function __construct(public string $method, public string $route) {}
         public function get_route(): string { return $this->route; }
+        public function get_method(): string { return $this->method; }
+        public function get_body(): ?string { return $this->body; }
+        public function has_param(string $k): bool { return array_key_exists($k, $this->query); }
         public function set_query_params(array $q): void { $this->query = $q; }
         public function set_header(string $k, string $v): void { $this->headers[strtolower($k)] = $v; }
         public function set_body(string $b): void { $this->body = $b; }
@@ -425,9 +445,148 @@ if (!class_exists('WP_REST_Request')) {
         public function get_status(): int { return $this->status; }
         public function get_headers(): array { return $this->headers; }
     }
+    function rest_do_request(WP_REST_Request $req): WP_REST_Response {
+        return rest_get_server()->dispatch($req);
+    }
+    if (!function_exists('wp_json_encode')) {
+        function wp_json_encode(mixed $v): string { return json_encode($v, JSON_UNESCAPED_SLASHES) ?: 'null'; }
+    }
+    if (!function_exists('get_current_user_id')) {
+        function get_current_user_id(): int { return 42; }
+    }
+    if (!function_exists('get_user_meta')) {
+        function get_user_meta(int $uid, string $key = '', bool $single = false): mixed { return $single ? '' : []; }
+    }
+    if (!function_exists('remove_action')) {
+        function remove_action(string $tag, mixed $fn = null, int $priority = 10): bool { return true; }
+    }
+    if (!function_exists('register_activation_hook')) {
+        function register_activation_hook(string $file, callable|string|array $fn): void {}
+    }
+    if (!function_exists('register_deactivation_hook')) {
+        function register_deactivation_hook(string $file, callable|string|array $fn): void {}
+    }
+    if (!function_exists('wp_next_scheduled')) {
+        function wp_next_scheduled(string $hook, array $args = []): int|false { return 1; }
+    }
+    add_filter('rest_pre_serve_request', static function (mixed $served, mixed $result, mixed $request): mixed {
+        if ($served || !isset($GLOBALS['sf_test_facade_answer'])) {
+            return $served;
+        }
+        $answer = $GLOBALS['sf_test_facade_answer'];
+        unset($GLOBALS['sf_test_facade_answer']);
+        [$status, $headers, $body] = $answer;
+        http_response_code($status);
+        foreach ($headers as $name => $value) {
+            header($name . ': ' . $value, true);
+        }
+        if ($request instanceof WP_REST_Request && $request->get_method() !== 'HEAD' && $body !== '') {
+            echo $body;
+        }
+        return true;
+    }, 100, 3);
     function rest_get_server(): object {
         return new class {
             public function dispatch(WP_REST_Request $req): WP_REST_Response {
+                if ($req->route === '/spacepress/v1') {
+                    // Simulate SpacePress\\Wp\\Facade::answer(): require a string body (real WP_REST_Request
+                    // returns null if set_body() was never called), return empty WP_REST_Response([]),
+                    // and emit the actual JSON payload via rest_pre_serve_request.
+                    $rawBody = $req->get_body();
+                    if (!is_string($rawBody)) {
+                        throw new TypeError('Facade::route() expects string $body, got ' . get_debug_type($rawBody));
+                    }
+                    $GLOBALS['sf_test_facade_answer'] = [
+                        200,
+                        [
+                            'Content-Type' => 'application/json; charset=utf-8',
+                            'X-SpacePress-Facade' => '1',
+                            'Cache-Control' => 'private, no-store',
+                        ],
+                        json_encode([
+                            'data' => [
+                                'kinds' => ['tags' => ['type' => 'taxonomy']],
+                                'globals' => (object) [],
+                                'apiPrefix' => defined('SP_API_PREFIX') ? SP_API_PREFIX : null,
+                                'restBridge' => !empty($GLOBALS['SPACEFAST_CONTENT_REST_BRIDGE']),
+                            ],
+                        ], JSON_UNESCAPED_SLASHES),
+                    ];
+                    return new WP_REST_Response([], 200);
+                }
+                if ($req->route === '/spacepress/v1/tags' && $req->method === 'POST') {
+                    $rawBody = $req->get_body();
+                    if (!is_string($rawBody)) {
+                        throw new TypeError('Facade::route() expects string $body, got ' . get_debug_type($rawBody));
+                    }
+                    $GLOBALS['sf_test_facade_answer'] = [
+                        201,
+                        [
+                            'Content-Type' => 'application/json; charset=utf-8',
+                            'X-SpacePress-Facade' => '1',
+                        ],
+                        json_encode([
+                            'data' => ['rawBody' => $rawBody],
+                        ], JSON_UNESCAPED_SLASHES),
+                    ];
+                    return new WP_REST_Response([], 201);
+                }
+                if ($req->route === '/spacepress/v1/tags') {
+                    $rawBody = $req->get_body();
+                    if (!is_string($rawBody)) {
+                        throw new TypeError('Facade::route() expects string $body, got ' . get_debug_type($rawBody));
+                    }
+                    $rawQuery = (string) ($_SERVER['QUERY_STRING'] ?? '');
+                    $parsedRaw = [];
+                    foreach (explode('&', $rawQuery) as $pair) {
+                        if ($pair === '') continue;
+                        [$k, $v] = array_pad(explode('=', $pair, 2), 2, '');
+                        $parsedRaw[urldecode($k)] = urldecode($v);
+                    }
+                    $GLOBALS['sf_test_facade_answer'] = [
+                        200,
+                        [
+                            'Content-Type' => 'application/json; charset=utf-8',
+                            'X-SpacePress-Facade' => '1',
+                            'X-WP-Total' => '2',
+                        ],
+                        json_encode([
+                            'data' => [['id' => 1, 'name' => 'Releases']],
+                            'seenGet' => $_GET,
+                            'seenQueryString' => $rawQuery,
+                            'seenParsedQuery' => $parsedRaw,
+                        ], JSON_UNESCAPED_SLASHES),
+                    ];
+                    return new WP_REST_Response([], 200);
+                }
+                if ($req->route === '/spacepress/v1/tags/1' && $req->method === 'DELETE') {
+                    $GLOBALS['sf_test_facade_answer'] = [
+                        204,
+                        ['X-SpacePress-Facade' => '1'],
+                        '',
+                    ];
+                    return new WP_REST_Response([], 204);
+                }
+                if ($req->route === '/spacepress/v1/tags/1' && ($_GET['format'] ?? null) === 'md') {
+                    $GLOBALS['sf_test_facade_answer'] = [
+                        200,
+                        ['Content-Type' => 'text/markdown; charset=utf-8', 'X-SpacePress-Facade' => '1'],
+                        ($_GET['literal'] ?? null) === 'null' ? 'null' : "# Releases\n",
+                    ];
+                    return new WP_REST_Response([], 200);
+                }
+                if ($req->route === '/spacepress/v1/missing') {
+                    $GLOBALS['sf_test_facade_answer'] = [
+                        404,
+                        [
+                            'Content-Type' => 'application/problem+json',
+                            'X-SpacePress-Facade' => '1',
+                            'Retry-After' => '5',
+                        ],
+                        json_encode(['status' => 404, 'code' => 'not_found', 'detail' => 'Missing'], JSON_UNESCAPED_SLASHES),
+                    ];
+                    return new WP_REST_Response([], 404);
+                }
                 if ($req->route === '/spacepress/v1/actions/connector-test') {
                     $conn = apply_filters('sp_connectors_call', null, 'github', 'issues.list', ['repo' => 'spacefast']);
                     return new WP_REST_Response(['connector' => $conn], 200, ['X-SpacePress-Handled' => '1']);
@@ -464,7 +623,7 @@ if (!class_exists('WP_REST_Request')) {
                     'route' => $req->route,
                     'method' => $req->method,
                     'query' => $req->query,
-                    'body' => $req->body,
+                    'body' => $req->get_body() ?? '',
                     'tablePrefix' => $GLOBALS['wpdb']->prefix,
                     'activePlugins' => get_option('active_plugins'),
                     'apiPrefix' => defined('SP_API_PREFIX') ? SP_API_PREFIX : null,
@@ -474,8 +633,9 @@ if (!class_exists('WP_REST_Request')) {
                     'cookie' => $_COOKIE,
                     'authHeaderPresent' => isset($_SERVER['HTTP_AUTHORIZATION']),
                     'servicePrincipal' => $GLOBALS['SPACEFAST_SPACEPRESS_SERVICE_PRINCIPAL'] ?? null,
-                    'loaderOptions' => \\SpacePress\\Loader\\Loader::$loaded['options'] ?? null,
-                ], 200, ['X-SpacePress-Handled' => '1']);
+                    'restBridge' => !empty($GLOBALS['SPACEFAST_CONTENT_REST_BRIDGE']),
+                    'loaderOptions' => class_exists('\\SpacePress\\Loader\\Loader') ? (\\SpacePress\\Loader\\Loader::$loaded['options'] ?? null) : null,
+                ], 200, ['X-SpacePress-Handled' => '1', 'X-WP-Total' => '12', 'X-WP-TotalPages' => '2']);
             }
             public function send_headers(array $headers): void {
                 foreach ($headers as $k => $v) header($k . ': ' . $v, true);
@@ -2484,4 +2644,243 @@ test("health checks the mounted preview pin without seeding or writing it", asyn
   await checkUnchanged("unavailable");
   writeFileSync(pinnedManifest, "{");
   await checkUnchanged("unavailable");
+});
+
+test("content.php rest.request dispatches /spacepress/v1 via rest_pre_serve_request with forwarded query, keeps default /wp/v2 on content kernel, and projects role capabilities", async () => {
+  const runtimeOrigin = new URL(rt.baseUrl).origin;
+  const now = Math.floor(Date.now() / 1000);
+  const callBridge = async (
+    restPath: string,
+    wordpressRole: "administrator" | "editor",
+    options?: {
+      method?: string;
+      target?: "spacepress";
+      body?: { settings?: Record<string, never>; tags?: string[] };
+    },
+  ) => {
+    const basePayload = {
+      operation: "rest.request",
+      method: options?.method ?? "GET",
+      path: restPath,
+      publicOrigin: `https://${HYBRID_HOST}`,
+      principal: {
+        format: "spacefast.principal",
+        version: 1,
+        audience: {
+          spaceId: HYBRID_SPACE,
+          runtimeInstanceId: RUNTIME_INSTANCE_ID,
+          host: runtimeOrigin,
+        },
+        sessionVersion: now,
+        accessGeneration: 1,
+        nonce: randomUUID(),
+        issuedAt: now,
+        expiresAt: now + 60,
+        wordpressRole,
+        actor: { kind: "user", id: "usr_dashboard_owner" },
+        subject: { issuer: "https://api.spacefast.com/v1/auth", subject: "dashboard-owner" },
+      },
+    };
+    const withTarget = options?.target ? { ...basePayload, target: options.target } : basePayload;
+    const payload =
+      options?.body !== undefined ? { ...withTarget, body: options.body } : withTarget;
+    const response = await api(
+      rt,
+      "POST",
+      "/__spacefast/content.php",
+      "content.rest.request",
+      { space_id: HYBRID_SPACE },
+      payload,
+    );
+    if (response.status !== 200) {
+      throw new Error(
+        `Unexpected status ${response.status} for ${restPath}: ${await response.text()}\n${rt.diagnostics()}`,
+      );
+    }
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(response.headers.get("x-spacepress-facade")).toBeNull();
+    expect(response.headers.get("retry-after")).toBeNull();
+    return z
+      .object({
+        status: z.number(),
+        headers: z.record(z.string(), z.string()),
+        body: z.unknown(),
+      })
+      .parse(await response.json());
+  };
+
+  // 1. /spacepress/v1 always targets the SpacePress app and decodes rest_pre_serve_request output
+  //    (even when dispatch() returns an empty WP_REST_Response([])), preserving empty JSON objects.
+  const schemaRes = await callBridge("/spacepress/v1", "administrator");
+  expect(schemaRes.status).toBe(200);
+  expect(schemaRes.headers["X-SpacePress-Facade"]).toBe("1");
+  expect(schemaRes.body).toEqual({
+    data: {
+      kinds: { tags: { type: "taxonomy" } },
+      globals: {},
+      apiPrefix: "/wp-json/spacepress/v1",
+      restBridge: true,
+    },
+  });
+
+  // 2. Query parameters reach both $_GET and $_SERVER['QUERY_STRING'] (as Facade::query() reads).
+  const listRes = await callBridge(
+    "/spacepress/v1/tags?limit=11&offset=20&where=%7B%22name%22%3A%22go%22%7D",
+    "administrator",
+  );
+  expect(listRes.status).toBe(200);
+  expect(listRes.headers["X-WP-Total"]).toBe("2");
+  expect(listRes.body).toEqual({
+    data: [{ id: 1, name: "Releases" }],
+    seenGet: { limit: "11", offset: "20", where: '{"name":"go"}' },
+    seenQueryString: "limit=11&offset=20&where=%7B%22name%22%3A%22go%22%7D",
+    seenParsedQuery: { limit: "11", offset: "20", where: '{"name":"go"}' },
+  });
+
+  // 3. rest_pre_serve_request edge cases: 204 empty body, non-JSON text (including literal "null"),
+  //    JSON write preserving empty objects ({}) vs empty arrays ([]), and problem+json error.
+  const deleteRes = await callBridge("/spacepress/v1/tags/1", "administrator", {
+    method: "DELETE",
+  });
+  expect(deleteRes.status).toBe(204);
+  expect(deleteRes.body).toBeNull();
+
+  const mdRes = await callBridge("/spacepress/v1/tags/1?format=md", "administrator");
+  expect(mdRes.status).toBe(200);
+  expect(mdRes.headers["Content-Type"]).toBe("text/markdown; charset=utf-8");
+  expect(mdRes.body).toBe("# Releases\n");
+
+  const literalNullMdRes = await callBridge(
+    "/spacepress/v1/tags/1?format=md&literal=null",
+    "administrator",
+  );
+  expect(literalNullMdRes.status).toBe(200);
+  expect(literalNullMdRes.headers["Content-Type"]).toBe("text/markdown; charset=utf-8");
+  expect(literalNullMdRes.body).toBe("null");
+
+  const writeRes = await callBridge("/spacepress/v1/tags", "administrator", {
+    method: "POST",
+    body: { settings: {}, tags: [] },
+  });
+  expect(writeRes.status).toBe(201);
+  expect(writeRes.body).toEqual({
+    data: { rawBody: '{"settings":{},"tags":[]}' },
+  });
+
+  const emptyObjWriteRes = await callBridge("/spacepress/v1/tags", "administrator", {
+    method: "POST",
+    body: {},
+  });
+  expect(emptyObjWriteRes.status).toBe(201);
+  expect(emptyObjWriteRes.body).toEqual({
+    data: { rawBody: "{}" },
+  });
+
+  const notFoundRes = await callBridge("/spacepress/v1/missing", "administrator");
+  expect(notFoundRes.status).toBe(404);
+  expect(notFoundRes.headers["Content-Type"]).toBe("application/problem+json");
+  expect(notFoundRes.headers["Retry-After"]).toBe("5");
+  expect(notFoundRes.body).toEqual({ status: 404, code: "not_found", detail: "Missing" });
+
+  // 4. Default /wp/v2 calls without explicit target stay on the site's content kernel
+  //    and do NOT boot the SpacePress app (100% backward-compatible for content-admin.tsx / CLI).
+  const defaultWpRes = await callBridge("/wp/v2/posts?per_page=10", "editor");
+  expect(defaultWpRes.status).toBe(200);
+  expect(defaultWpRes.body).toMatchObject({
+    route: "/wp/v2/posts",
+    apiPrefix: null,
+    restBridge: false,
+    loaderOptions: null,
+    query: { per_page: "10" },
+  });
+
+  // 5. Explicitly opted-in /wp/v2 calls (target: "spacepress") DO target the SpacePress app
+  //    and preserve standard WP REST headers like X-WP-Total / X-WP-TotalPages.
+  const optedInWpRes = await callBridge("/wp/v2/media?per_page=30&search=hero", "editor", {
+    target: "spacepress",
+  });
+  expect(optedInWpRes.status).toBe(200);
+  expect(optedInWpRes.headers["X-WP-Total"]).toBe("12");
+  expect(optedInWpRes.headers["X-WP-TotalPages"]).toBe("2");
+  expect(optedInWpRes.body).toMatchObject({
+    route: "/wp/v2/media",
+    apiPrefix: "/wp-json/spacepress/v1",
+    restBridge: true,
+    query: { per_page: "30", search: "hero" },
+  });
+
+  // Verify installation ceiling allows manage_options for administrator on the REST bridge
+  // (so SpacePress maps the caller to the app's admin role) while still stripping
+  // installation-wide capabilities, and keeps manage_options off for editors.
+  const typedpressFile = path.join(rt.engineRoot, "wordpress/typedpress.php");
+  const principalsFile = path.join(rt.engineRoot, "wordpress/content-principals.php");
+  const spaceRoleFile = path.join(rt.engineRoot, "wordpress/space-role.php");
+  const capCheck = spawnSync(
+    PHP_BINARY,
+    [
+      "-r",
+      `
+function get_user_meta(int $uid, string $key = '', bool $single = false): mixed {
+  if ($key === '_spacefast_principal_kind') return 'user';
+  if ($key === '_spacefast_principal_issuer') return 'https://api.spacefast.com/v1/auth';
+  if ($key === '_spacefast_principal_subject') return 'usr_owner';
+  return $single ? '' : [];
+}
+require_once $argv[1];
+require_once $argv[2];
+require_once $argv[3];
+$GLOBALS['SPACEFAST_CONTENT_SPACE_ID'] = 'spc_sp_hybrid';
+$GLOBALS['SPACEFAST_CONTENT_REST_BRIDGE'] = true;
+$GLOBALS['SPACEFAST_CONTENT_WORDPRESS_ROLE'] = 'administrator';
+$GLOBALS['SPACEFAST_CONTENT_PRINCIPAL'] = [
+  'kind' => 'user',
+  'actor_id' => 'usr_owner',
+  'issuer' => 'https://api.spacefast.com/v1/auth',
+  'subject' => 'usr_owner',
+];
+$adminCaps = spacefast_tp_installation_ceiling(
+  [
+    'spacefast_manage_content' => true,
+    'manage_options' => true,
+    'edit_posts' => true,
+    'edit_users' => true,
+    'unfiltered_html' => true,
+    'edit_files' => true,
+    'unfiltered_upload' => true,
+  ],
+  [],
+  [],
+  (object) ['ID' => 7],
+);
+$GLOBALS['SPACEFAST_CONTENT_WORDPRESS_ROLE'] = 'editor';
+$editorCaps = spacefast_tp_installation_ceiling(
+  ['manage_options' => true, 'edit_posts' => true],
+  [],
+  [],
+  (object) ['ID' => 7],
+);
+echo json_encode(['admin' => $adminCaps, 'editor' => $editorCaps]);
+`,
+      principalsFile,
+      spaceRoleFile,
+      typedpressFile,
+    ],
+    { encoding: "utf8" },
+  );
+  expect({ status: capCheck.status, stderr: capCheck.stderr }).toEqual({ status: 0, stderr: "" });
+  const capResult = z
+    .object({
+      admin: z.record(z.string(), z.boolean()),
+      editor: z.record(z.string(), z.boolean()),
+    })
+    .parse(JSON.parse(capCheck.stdout));
+  expect(capResult.admin.manage_options).toBe(true);
+  expect(capResult.admin.edit_posts).toBe(true);
+  expect(capResult.admin.edit_users).toBe(false);
+  expect(capResult.admin.unfiltered_html).toBe(false);
+  expect(capResult.admin.edit_files).toBe(false);
+  expect(capResult.admin.unfiltered_upload).toBe(false);
+  expect(capResult.editor.manage_options).not.toBe(true);
+  expect(capResult.editor.edit_posts).toBe(true);
 });

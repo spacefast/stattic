@@ -56,6 +56,22 @@ if (!is_array($request)) {
 if (($request['operation'] ?? '') !== 'design-system.mutate' && strlen($rawBody) > 25165824) {
     _stattic_problem_response(413, 'content_request_too_large', 'The content request exceeds 24 MiB.');
 }
+// Never trust a caller-supplied internal raw-body slot; re-encode from the
+// non-associative parse so empty JSON objects ({}) stay objects rather than [].
+unset($request['_raw_body_json']);
+if (
+    in_array($request['operation'] ?? '', ['rest.request', 'knowledge.request'], true)
+    && array_key_exists('body', $request)
+    && $request['body'] !== null
+) {
+    $rawObject = json_decode($rawBody, false);
+    if ($rawObject instanceof stdClass && property_exists($rawObject, 'body') && $rawObject->body instanceof stdClass) {
+        $encodedBody = json_encode($rawObject->body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if (is_string($encodedBody)) {
+            $request['_raw_body_json'] = $encodedBody;
+        }
+    }
+}
 unset($rawBody);
 // A PUT file transfer avoids PHP's pre-handler post_max_size gate; only this upload lane accepts it.
 if ($method === 'PUT' && (($request['operation'] ?? '') !== 'design-system.mutate' || ($request['action'] ?? '') !== 'upload')) {
@@ -212,15 +228,27 @@ $typedPress = in_array($generation, ['v2', 'tp_v1', 'spacepress'], true);
 $zeroUsers = $zeroUsers && $generation === 'v2';
 // On a SpacePress / TypedPress Space, a named WordPress ability runs inside
 // the selected app (with the Spacefast plugin), so the control plane can call
-// the app's abilities and `spacefast/runtime-report`. Every other REST path
-// keeps the site's content kernel, as before: the dashboard's managed-content
-// editor and released clients still use it. The Space Users lane above keeps
-// its own account rules.
+// the app's abilities and `spacefast/runtime-report`. On a SpacePress Space,
+// `/spacepress/v1` always targets the selected SpacePress app; `/wp/v2` stays
+// on the site's content kernel by default so `content-admin.tsx` and released
+// CLI/API clients keep their existing behavior, and targets the SpacePress app
+// only when the request explicitly passes `target: "spacepress"`. The Space
+// Users lane above keeps its own account rules.
 $tpAbility = null;
+$spacepressRest = false;
 if ($typedPress && !$zeroUsers && ($request['operation'] ?? null) === 'rest.request') {
     require_once $engineRoot . '/wordpress/typedpress.php';
     $tpAbility = spacefast_tp_bridge_ability($request['path'] ?? null);
-    if ($tpAbility !== null) $GLOBALS['SPACEFAST_TP_BRIDGE_ABILITY'] = $tpAbility;
+    if ($tpAbility !== null) {
+        $GLOBALS['SPACEFAST_TP_BRIDGE_ABILITY'] = $tpAbility;
+    } elseif ($generation === 'spacepress' && is_string($request['path'] ?? null)) {
+        $isSpacepressNamespace = preg_match('#\A/spacepress/v1(?:/|\?|\z)#', $request['path']) === 1;
+        $isOptedInWpV2 = ($request['target'] ?? null) === 'spacepress'
+            && preg_match('#\A/wp/v2(?:/|\?|\z)#', $request['path']) === 1;
+        if ($isSpacepressNamespace || $isOptedInWpV2) {
+            $spacepressRest = true;
+        }
+    }
 }
 if ($zeroUsers) {
     // Wherever the accounts are: while this Space still has any on the site
@@ -233,12 +261,13 @@ if ($zeroUsers) {
     }
     $zeroUsers = !$siteAccounts;
 }
-if ($zeroUsers || $tpAbility !== null) {
-    // An ability runs the live route's version: the last initialized build
-    // (zero-v2-current.json) may be a preview finalized after the live one,
-    // or the build a route rollback just left. The Users lane keeps reading
-    // the last initialized build, as on main.
-    if ($tpAbility !== null) {
+$selectedSpacepressRest = $tpAbility !== null || $spacepressRest;
+if ($zeroUsers || $selectedSpacepressRest) {
+    // An ability or SpacePress REST call runs the live route's version: the last
+    // initialized build (zero-v2-current.json) may be a preview finalized after
+    // the live one, or the build a route rollback just left. The Users lane keeps
+    // reading the last initialized build, as on main.
+    if ($selectedSpacepressRest) {
         $zeroVersion = $zeroOverlay['versions']['production'] ?? null;
         if (is_string($zeroVersion) && _stattic_id_valid($zeroVersion)
             && _stattic_zero_generation_refusal(_stattic_version_root($privateRoot, $spaceId, $zeroVersion), $zeroOverlay) !== null) {
@@ -250,11 +279,11 @@ if ($zeroUsers || $tpAbility !== null) {
     }
     $selectedApp = false;
     if (is_string($zeroVersion) && _stattic_id_valid($zeroVersion)) {
-        if ($tpAbility !== null) {
+        if ($selectedSpacepressRest) {
             require_once $engineRoot . '/shared/spacepress.php';
             $selectedApp = _stattic_spacepress_select($privateRoot, $spaceId, $zeroVersion, $zeroOverlay);
         }
-        if (!$selectedApp) {
+        if (!$selectedApp && !$spacepressRest) {
             $selectedApp = _stattic_zero_v2_select($privateRoot, $spaceId, $zeroVersion, $zeroOverlay);
         }
     }
@@ -262,14 +291,15 @@ if ($zeroUsers || $tpAbility !== null) {
         _stattic_problem_response(503, 'content_zero_version_unavailable', 'The Space content service is not ready.');
     }
     if ($zeroUsers) $GLOBALS['SPACEFAST_ZERO_V2_USERS_MANAGEMENT'] = true;
+    if ($spacepressRest) $GLOBALS['SPACEFAST_CONTENT_REST_BRIDGE'] = true;
 }
 require $wpLoad;
-if ($zeroUsers || $tpAbility !== null) {
+if ($zeroUsers || $selectedSpacepressRest) {
     // The content kernel's REST serializer and its error type; a v2 binding loads no kernel.
     require_once $engineRoot . '/wordpress/content-error.php';
     require_once $engineRoot . '/wordpress/content-admin-api.php';
 }
-$handle = $zeroUsers || $tpAbility !== null ? 'spacefast_content_rest_dispatch' : 'spacefast_content_handle_request';
+$handle = $zeroUsers || $selectedSpacepressRest ? 'spacefast_content_rest_dispatch' : 'spacefast_content_handle_request';
 if (!function_exists($handle)) {
     _stattic_problem_response(503, 'content_kernel_unavailable', 'The Space content kernel is not ready.');
 }

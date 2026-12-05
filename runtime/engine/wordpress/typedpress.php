@@ -73,7 +73,7 @@ function spacefast_tp_install(): void
         $barRead = !empty($GLOBALS['SPACEFAST_CONTENT_ADMIN_USER_ID']) && spacefast_sp_is_bar_rest_read();
         add_filter('determine_current_user', 'spacefast_tp_current_user', $barRead ? 15 : 30);
         add_action('plugins_loaded', 'spacefast_tp_establish_user', 1);
-        if (($principal['kind'] ?? null) === 'service' || !empty($GLOBALS['SPACEFAST_CONTENT_ADMIN_USER_ID']) || !empty($GLOBALS['SPACEFAST_CONTENT_ADMIN_LAUNCH'])) {
+        if (($principal['kind'] ?? null) === 'service' || !empty($GLOBALS['SPACEFAST_CONTENT_ADMIN_USER_ID']) || !empty($GLOBALS['SPACEFAST_CONTENT_ADMIN_LAUNCH']) || !empty($GLOBALS['SPACEFAST_CONTENT_REST_BRIDGE'])) {
             add_filter('user_has_cap', 'spacefast_tp_principal_capabilities', 10, 4);
         }
     }
@@ -543,10 +543,14 @@ function spacefast_tp_installation_ceiling(array $capabilities, array $required 
     // The projected principal filter grants spacefast_manage_content only to
     // this session's own administrator. SpacePress reads manage_options to
     // recognise that person as an administrator of the app.
-    $embeddedManager = isset($GLOBALS['SPACEFAST_ADMIN_EMBED_ORIGIN'])
+    $embeddedManager = (isset($GLOBALS['SPACEFAST_ADMIN_EMBED_ORIGIN'])
         && spacefast_content_principal_role() === 'administrator'
         && $userId > 0 && $userId === ($GLOBALS['SPACEFAST_CONTENT_ADMIN_USER_ID'] ?? null)
-        && ($capabilities['spacefast_manage_content'] ?? false) === true;
+        && ($capabilities['spacefast_manage_content'] ?? false) === true)
+        || (!empty($GLOBALS['SPACEFAST_CONTENT_REST_BRIDGE'])
+        && spacefast_content_principal_role() === 'administrator'
+        && $userId > 0
+        && ($capabilities['spacefast_manage_content'] ?? false) === true);
     $appAdministrator = ($capabilities['manage_options'] ?? false) === true
         && (spacefast_space_role_lent($userId) === 'manager' || (!spacefast_tp_is_projected($userId) && $userId > 0));
     $capabilities = spacefast_content_principal_scope_capabilities($capabilities);

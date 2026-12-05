@@ -288,6 +288,9 @@ function _stattic_runtime_finalize_with_rust(
             && is_string($structuredError['message'] ?? null)
             && is_array($structuredError['details'] ?? null);
         $rustCode = $structuredValid ? $structuredError['code'] : 'runtime_finalizer_failed';
+        $serverErrorCodes = [
+            'runtime_cas_blob_missing',
+        ];
         $conflictCodes = [
             'zero_mixed_generation',
             'zero_generation_locked',
@@ -298,7 +301,11 @@ function _stattic_runtime_finalize_with_rust(
             // The state of a version this publish reuses, not of the request.
             'runtime_file_catalog_invalid',
         ];
-        $status = $rustCode === 'private_storage_unavailable' ? 503 : (in_array($rustCode, $conflictCodes, true) ? 409 : 422);
+        $status = $rustCode === 'private_storage_unavailable'
+            ? 503
+            : (in_array($rustCode, $serverErrorCodes, true)
+                ? 500
+                : (in_array($rustCode, $conflictCodes, true) ? 409 : 422));
         $releaseOnRejectCodes = [
             'secret_detected',
             'sensitive_file_not_supported',

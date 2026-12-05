@@ -721,7 +721,7 @@ function _stattic_runtime_finalize_upload_session(
         $session,
         _stattic_runtime_generated_files($privateRoot, $spaceId, $body['generated_files'] ?? null),
     );
-    _stattic_runtime_publish_session_require_complete($session);
+    _stattic_runtime_publish_session_require_complete($privateRoot, $spaceId, $session);
     return $session;
 }
 

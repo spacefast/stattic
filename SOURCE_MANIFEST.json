@@ -1,7 +1,7 @@
 {
-  "revision": "1b529512368bf9c61bba4af1384e23976e3922da",
-  "sourceHash": "5d7841c6331f012e5566f03d4afa389593a50eb404a3680228ba7dafb96bfbb6",
-  "manifestSha256": "cb390a907e6bda29275f6c07f4090f9bbfdcff18166e02010e6e4e2f089cb960",
+  "revision": "ed5c927a581c4543501a4312cf5866e5eaa4965a",
+  "sourceHash": "c4702984dc4219c7950e5f74220f9bf2e22205602bb7b068b2f31fbff35ac61c",
+  "manifestSha256": "4ad2ff34a8c9d5c229ef5938722975ed81027312b32ab16a0a3921ef533bf3e1",
   "files": [
     {
       "path": ".gitignore",
@@ -17,11 +17,11 @@
     },
     {
       "path": "README.md",
-      "sha256": "28b9dbdf70ab74ffac2517da1172d8da150a02d11348abedee889fb8d6775625"
+      "sha256": "7261ee47f8f18305370a565df6aae32e081b2d4b2b631d8941815da2766d1b4d"
     },
     {
       "path": "SOURCE_PROVENANCE.md",
-      "sha256": "d45c9dfb44f03dacdf24a7ca2ae403e79aa32e3dc99105e1cb907e9bae335d89"
+      "sha256": "bc30bfc0c80a485a43cdd80b052fff5b6381c92bc75336ed0d9ea37b901f26a4"
     },
     {
       "path": "crates/spacefast-secret-scan/Cargo.toml",
@@ -16689,7 +16689,7 @@
     },
     {
       "path": "crates/stattic-runtime-core/src/storage.rs",
-      "sha256": "2e70116ae6a7cb3626121be3f1201d22f9e05f0f54a6a708cd70ac0e533a7278"
+      "sha256": "69498e7aa660e2d699e8775307b06509e463683a12b203e44e03f5eadf05774e"
     },
     {
       "path": "crates/stattic-runtime-core/src/transforms/conventions.rs",
@@ -30053,7 +30053,7 @@
     },
     {
       "path": "runtime/engine/admin/finalize-rust.php",
-      "sha256": "2a6461626149f1c423ee247805a37900a456404316675928a46c0f27f5a1a11c"
+      "sha256": "d0930a357887b6cb689e15f62ba3f6b606b08023715a4ecc504fb4e5a460cbaf"
     },
     {
       "path": "runtime/engine/admin/generate.php",
@@ -30073,7 +30073,7 @@
     },
     {
       "path": "runtime/engine/admin/management.php",
-      "sha256": "20923c525800c42fbfb2a8d026025142436cdbf5174f42bf44f12d90b8cb3f48"
+      "sha256": "e27e1e5b76f6edd89a2fc5bf487de70d8500f4331e842f8ab63a26710cfd740a"
     },
     {
       "path": "runtime/engine/admin/retention.php",
@@ -30105,7 +30105,7 @@
     },
     {
       "path": "runtime/engine/admin/upload.php",
-      "sha256": "e491dafb57a42c48044006dc4d69e6d5ea4aa0e78f0c57c798fa5965ca9a042d"
+      "sha256": "40eb668bd3477bad618301af08ffdb784c1b8bbe3e3ce770a30d98546ee1d500"
     },
     {
       "path": "runtime/engine/deprecated/content/content-admin-api.php",
@@ -31377,7 +31377,7 @@
     },
     {
       "path": "runtime/tests/uploads.test.ts",
-      "sha256": "de8a89cc0370cc25d11a32f17f4a7a7f88031d6b28ca29321943103e0fb5d75c"
+      "sha256": "ded97207b09ab4cc42af2476277be8a888abcc5b5e630c82c57ab4588f0e0f15"
     },
     {
       "path": "runtime/tests/version-delete-tombstones.test.ts",

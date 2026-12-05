@@ -328,33 +328,40 @@ fn plan_retained_files<'a>(
     Ok(planned)
 }
 
-/// Validates the declared manifest against what the session accepted. Every
-/// missing path lands in one structured answer rather than one refusal per
-/// path: today a resuming publisher re-uploads them, and once the negotiation
-/// client lands that same answer is what it will trade against
-/// `POST /spaces/<s>/blobs/have`.
+/// Validates the declared manifest against what the session accepted and what
+/// the per-space CAS still holds on disk. Files the session never accepted
+/// report `version_upload_incomplete` (`missingReason: "not_uploaded"`), while
+/// files the session accepted whose CAS metadata lookup fails, is not a regular
+/// file, or disagrees with the declared byte length report
+/// `runtime_cas_blob_missing` (and take priority so real storage loss is never
+/// hidden by an un-uploaded sibling). Finalize deliberately avoids rehashing
+/// accepted blobs, so same-length byte corruption is not checked here.
 fn plan_accepted_files<'a>(
     blobs: &Path,
     manifest: &'a [Value],
     accepted: &serde_json::Map<String, Value>,
 ) -> Result<Vec<PlannedFile<'a>>> {
     let mut planned = Vec::with_capacity(manifest.len());
-    let mut missing_paths = Vec::new();
+    let mut missing_upload_paths = Vec::new();
+    let mut missing_cas_paths = Vec::new();
     for entry in manifest {
         let path = file_entry_path(entry)?;
         let resolved = declared_hash(entry).zip(entry.get("size").and_then(Value::as_u64));
         let Some((sha, declared_size)) = resolved else {
-            missing_paths.push(path);
+            missing_upload_paths.push(path);
             continue;
         };
         // The session is the authority on what arrived. A sha it never accepted,
         // or accepted at another length, is a path this publish does not have.
         if accepted.get(&sha).and_then(Value::as_u64) != Some(declared_size) {
-            missing_paths.push(path);
+            missing_upload_paths.push(path);
             continue;
         }
+        // The session accepted this blob at the declared length, so a missing
+        // CAS entry, non-file, or byte-length mismatch on disk is platform
+        // storage loss, not a caller omission.
         if cas_object_size(blobs, &sha) != Some(declared_size) {
-            missing_paths.push(path);
+            missing_cas_paths.push(path);
             continue;
         }
         planned.push(PlannedFile {
@@ -364,9 +371,33 @@ fn plan_accepted_files<'a>(
             entry,
         });
     }
-    if !missing_paths.is_empty() {
-        let missing_count = missing_paths.len();
-        let summary = missing_paths.iter().take(20).cloned().collect::<Vec<_>>();
+    if !missing_cas_paths.is_empty() {
+        let missing_count = missing_cas_paths.len();
+        let summary = missing_cas_paths
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>();
+        let suffix = if missing_count > 20 { ", ..." } else { "" };
+        return invalid_with_details(
+            "runtime_cas_blob_missing",
+            format!(
+                "Accepted version files are missing from runtime storage: {}{suffix}",
+                summary.join(", ")
+            ),
+            json!({
+                "missingPaths": missing_cas_paths.into_iter().take(100).collect::<Vec<_>>(),
+                "missingCount": missing_count,
+            }),
+        );
+    }
+    if !missing_upload_paths.is_empty() {
+        let missing_count = missing_upload_paths.len();
+        let summary = missing_upload_paths
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>();
         let suffix = if missing_count > 20 { ", ..." } else { "" };
         return invalid_with_details(
             "version_upload_incomplete",
@@ -375,8 +406,9 @@ fn plan_accepted_files<'a>(
                 summary.join(", ")
             ),
             json!({
-                "missingPaths": missing_paths.into_iter().take(100).collect::<Vec<_>>(),
+                "missingPaths": missing_upload_paths.into_iter().take(100).collect::<Vec<_>>(),
                 "missingCount": missing_count,
+                "missingReason": "not_uploaded",
             }),
         );
     }
@@ -1381,10 +1413,9 @@ mod tests {
 
     /// Finalize does not re-hash an accepted blob, so the session is the
     /// authority on what arrived: a manifest path whose sha the session never
-    /// accepted, or accepted at another length, or whose CAS object is not
-    /// there at the declared length, is a path this publish does not have. All
-    /// three land in ONE structured answer, which is what a resuming caller
-    /// re-negotiates against.
+    /// accepted, or accepted at another length, is a path this publish does not
+    /// have. Both land in ONE structured `version_upload_incomplete` answer
+    /// carrying `missingReason: "not_uploaded"`.
     #[test]
     fn a_manifest_path_the_session_never_accepted_reports_as_incomplete() {
         let temp = tempdir().unwrap();
@@ -1418,13 +1449,66 @@ mod tests {
                     details,
                     Some(json!({
                         "missingPaths": ["never.html", "short.html"],
-                        "missingCount": 2
+                        "missingCount": 2,
+                        "missingReason": "not_uploaded",
                     }))
                 );
             }
             other => panic!("unexpected error: {other}"),
         }
         // Nothing partially staged: the answer arrives before any placement.
+        assert!(!stage.join("files/present.html").exists());
+    }
+
+    /// When the session accepted a blob at its declared size but the CAS file on
+    /// disk was removed or truncated, finalize reports `runtime_cas_blob_missing`
+    /// even if a sibling manifest path was never uploaded, so storage loss is
+    /// never mistaken for a caller omission.
+    #[test]
+    fn an_accepted_manifest_path_missing_from_cas_reports_runtime_cas_blob_missing() {
+        let temp = tempdir().unwrap();
+        let private = temp.path().join("storage");
+        let stage = private.join("spaces/s/versions/.v.rust-finalizing");
+        fs::create_dir_all(stage.join("files")).unwrap();
+        let (present, accepted_present) = accept(&private, "present.html", b"<p>here</p>");
+        let (deleted_entry, accepted_deleted) = accept(&private, "gone.html", b"<p>lost</p>");
+        let (truncated_entry, accepted_truncated) =
+            accept(&private, "corrupt.html", b"<p>truncated</p>");
+        let never = json!({
+            "path": "never.html",
+            "size": 4,
+            "sha256": sha256(b"nope"),
+        });
+
+        let blobs = private.join("spaces/s/blobs");
+        fs::remove_file(blob_path(&blobs, &accepted_deleted.0)).unwrap();
+        fs::write(blob_path(&blobs, &accepted_truncated.0), b"<p>").unwrap();
+
+        let error = commit_session_files(
+            "s",
+            &session(
+                vec![present, never, deleted_entry, truncated_entry],
+                vec![accepted_present, accepted_deleted, accepted_truncated],
+            ),
+            &private,
+            &stage,
+            &mut BTreeMap::new(),
+        )
+        .unwrap_err();
+
+        match error {
+            FinalizeError::Invalid { code, details, .. } => {
+                assert_eq!(code, "runtime_cas_blob_missing");
+                assert_eq!(
+                    details,
+                    Some(json!({
+                        "missingPaths": ["gone.html", "corrupt.html"],
+                        "missingCount": 2,
+                    }))
+                );
+            }
+            other => panic!("unexpected error: {other}"),
+        }
         assert!(!stage.join("files/present.html").exists());
     }
 

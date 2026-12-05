@@ -897,6 +897,7 @@ test("finalize consumes the publish session, is idempotent, and journals once", 
   expect(incompletePayload.details).toEqual({
     missingPaths: ["index.html", "_redirects", "_headers"],
     missingCount: 3,
+    missingReason: "not_uploaded",
   });
 
   await uploadSessionBlobs(rt, session, files);
@@ -1006,6 +1007,75 @@ test("finalize consumes the publish session, is idempotent, and journals once", 
   );
   expect(finalizeEvents.map((record) => record.event)).toEqual(["version_finalized"]);
   expect(finalizeEvents[0]?.upload_id).toBe(session.uploadId);
+});
+
+test("finalize reports 500 runtime_cas_blob_missing when accepted CAS bytes vanish on disk", async () => {
+  const files = {
+    "index.html": "<h1>accepted then lost</h1>\n",
+    "assets/app.js": "console.log('kept');\n",
+  };
+  const versionId = "ver_cas_lost";
+  const session = await createDeclaredSession(rt, SPACE, versionId, files);
+  await uploadSessionBlobs(rt, session, files);
+
+  const lostSha = sha256(files["index.html"]);
+  rmSync(blobPath(rt, SPACE, lostSha), { force: true });
+
+  const lost = await finalize(rt, SPACE, versionId, { upload_id: session.uploadId });
+  expect(lost.status).toBe(500);
+  const payload = z
+    .object({
+      code: z.string(),
+      details: z.object({
+        missingPaths: z.array(z.string()),
+        missingCount: z.number(),
+      }),
+    })
+    .parse(await lost.json());
+  expect(payload.code).toBe("runtime_cas_blob_missing");
+  expect(payload.details).toEqual({
+    missingPaths: ["index.html"],
+    missingCount: 1,
+  });
+});
+
+test("finalize reports 500 runtime_cas_blob_missing even when a sibling file was never uploaded", async () => {
+  const files = {
+    "accepted.txt": "accepted bytes that vanish from cas\n",
+    "truncated.txt": "accepted bytes that shrink on disk\n",
+    "omitted.txt": "never uploaded by caller\n",
+  };
+  const versionId = "ver_cas_lost_mixed";
+  const session = await createDeclaredSession(rt, SPACE, versionId, files);
+  const acceptedSha = sha256(files["accepted.txt"]);
+  const truncatedSha = sha256(files["truncated.txt"]);
+  expect((await putBlob(rt, SPACE, session.token, acceptedSha, files["accepted.txt"])).status).toBe(
+    200,
+  );
+  expect(
+    (await putBlob(rt, SPACE, session.token, truncatedSha, files["truncated.txt"])).status,
+  ).toBe(200);
+
+  // Remove one accepted CAS object and shrink another while leaving omitted.txt un-uploaded.
+  rmSync(blobPath(rt, SPACE, acceptedSha), { force: true });
+  writeFileSync(blobPath(rt, SPACE, truncatedSha), "short");
+
+  const lost = await finalize(rt, SPACE, versionId, { upload_id: session.uploadId });
+  expect(lost.status).toBe(500);
+  const payload = z
+    .object({
+      code: z.string(),
+      details: z.object({
+        missingPaths: z.array(z.string()),
+        missingCount: z.number(),
+      }),
+    })
+    .parse(await lost.json());
+  expect(payload.code).toBe("runtime_cas_blob_missing");
+  expect(payload.details).toEqual({
+    missingPaths: ["accepted.txt", "truncated.txt"],
+    missingCount: 2,
+  });
 });
 
 test("finalize adds a generated Functions bundle the control plane wrote to the space store", async () => {

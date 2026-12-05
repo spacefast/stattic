@@ -387,20 +387,71 @@ function _stattic_runtime_publish_session_missing_paths(array $session): array
         if (!is_array($entry) || !is_string($entry['path'] ?? null)) {
             continue;
         }
-        $sha = is_string($entry['sha256'] ?? null) ? strtolower($entry['sha256']) : '';
-        $size = (int) ($entry['size'] ?? -1);
-        if ($sha === '' || !array_key_exists($sha, $accepted) || (int) $accepted[$sha] !== $size) {
+        $sha = is_string($entry['sha256'] ?? null) ? strtolower(trim($entry['sha256'])) : '';
+        $size = is_int($entry['size'] ?? null) && $entry['size'] >= 0 ? $entry['size'] : -1;
+        if (
+            $size < 0
+            || !_stattic_is_sha256_hex($sha)
+            || !array_key_exists($sha, $accepted)
+            || !is_int($accepted[$sha])
+            || $accepted[$sha] !== $size
+        ) {
             $missing[] = $entry['path'];
         }
     }
     return $missing;
 }
 
-function _stattic_runtime_publish_session_require_complete(array $session): void
+/** @return list<string> */
+function _stattic_runtime_publish_session_missing_cas_paths(string $privateRoot, string $spaceId, array $session): array
+{
+    $accepted = is_array($session['accepted'] ?? null) ? $session['accepted'] : [];
+    $missingCas = [];
+    foreach ((is_array($session['manifest'] ?? null) ? $session['manifest'] : []) as $entry) {
+        if (!is_array($entry) || !is_string($entry['path'] ?? null)) {
+            continue;
+        }
+        $sha = is_string($entry['sha256'] ?? null) ? strtolower(trim($entry['sha256'])) : '';
+        $size = is_int($entry['size'] ?? null) && $entry['size'] >= 0 ? $entry['size'] : -1;
+        if (
+            $size < 0
+            || !_stattic_is_sha256_hex($sha)
+            || !array_key_exists($sha, $accepted)
+            || !is_int($accepted[$sha])
+            || $accepted[$sha] !== $size
+        ) {
+            continue;
+        }
+        if (_stattic_runtime_blob_size($privateRoot, $spaceId, $sha) !== $size) {
+            $missingCas[] = $entry['path'];
+        }
+    }
+    return $missingCas;
+}
+
+function _stattic_runtime_publish_session_require_complete(string $privateRoot, string $spaceId, array $session): void
 {
     $missing = _stattic_runtime_publish_session_missing_paths($session);
     if ($missing === []) {
         return;
+    }
+    // Check accepted manifest entries against CAS before emitting 409 so an
+    // un-uploaded sibling never hides server-side CAS storage loss.
+    $missingCas = _stattic_runtime_publish_session_missing_cas_paths($privateRoot, $spaceId, $session);
+    if ($missingCas !== []) {
+        $count = count($missingCas);
+        $summary = array_slice($missingCas, 0, 20);
+        _stattic_problem_response(
+            500,
+            'runtime_cas_blob_missing',
+            'Accepted version files are missing from runtime storage: ' . implode(', ', $summary) . ($count > 20 ? ', ...' : ''),
+            [
+                'details' => [
+                    'missingPaths' => array_slice($missingCas, 0, 100),
+                    'missingCount' => $count,
+                ],
+            ],
+        );
     }
     $count = count($missing);
     $summary = array_slice($missing, 0, 20);
@@ -408,7 +459,13 @@ function _stattic_runtime_publish_session_require_complete(array $session): void
         409,
         'version_upload_incomplete',
         'Version upload has missing files: ' . implode(', ', $summary) . ($count > 20 ? ', ...' : ''),
-        ['details' => ['missingPaths' => array_slice($missing, 0, 100), 'missingCount' => $count]],
+        [
+            'details' => [
+                'missingPaths' => array_slice($missing, 0, 100),
+                'missingCount' => $count,
+                'missingReason' => 'not_uploaded',
+            ],
+        ],
     );
 }
 

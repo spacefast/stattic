@@ -145,8 +145,10 @@ function _stattic_record_store_delete(array $store, string $id): void
 }
 
 // Mutate-under-lock: the critical section receives the record as it stands
-// (null when absent or unreadable) and persists whatever it decides through
-// put/delete on this or any store keyed by the same id.
+// (null when absent or unreadable) plus the underlying read state
+// (`'present'|'absent'|'unavailable'`) as an optional second argument, and
+// persists whatever it decides through put/delete on this or any store keyed by
+// the same id.
 function _stattic_record_store_mutate(array $store, string $id, callable $critical): mixed
 {
     if ($store['throw_on_failure'] ?? false) {
@@ -158,7 +160,10 @@ function _stattic_record_store_mutate(array $store, string $id, callable $critic
         _stattic_lock_stripe_path($store['root'], $id),
         STATTIC_LOCK_WAIT,
         ($store['throw_on_failure'] ?? false) ? static fn () => throw new RuntimeException('record_store_unavailable') : null,
-        static fn (): mixed => $critical(_stattic_record_store_get($store, $id)),
+        static function () use ($store, $id, $critical): mixed {
+            $read = _stattic_record_store_read($store, $id);
+            return $critical($read['record'], $read['state']);
+        },
     );
 }
 
@@ -194,8 +199,24 @@ function _stattic_record_store_sweep(array $store, ?int $now = null, ?float $bud
         }
         $expiresAt = _stattic_record_store_expires_at($store, $id, $retention);
         if ($expiresAt !== null && $expiresAt < $now) {
-            _stattic_record_store_delete($store, $id);
-            $swept += 1;
+            // Re-verify expiry under the record's stripe lock before deleting so
+            // a concurrent writer replacing this record (for example a newly
+            // written publish-session-index pointer) cannot lose its fresh value.
+            $deleted = _stattic_record_store_mutate(
+                $store,
+                $id,
+                static function (?array $_record) use ($store, $id, $retention, $now): bool {
+                    $lockedExpiresAt = _stattic_record_store_expires_at($store, $id, $retention);
+                    if ($lockedExpiresAt === null || $lockedExpiresAt >= $now) {
+                        return false;
+                    }
+                    _stattic_record_store_delete($store, $id);
+                    return true;
+                },
+            );
+            if ($deleted === true) {
+                $swept += 1;
+            }
         }
     }
     if ($throttled && $budgetDeadline !== null && $complete) {

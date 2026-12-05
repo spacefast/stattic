@@ -33,6 +33,8 @@ function _stattic_runtime_generated_blob_put(string $privateRoot, string $spaceI
         $privateRoot,
         _stattic_request_body_stream(),
         STATTIC_RUNTIME_GENERATED_BLOB_MAX_BYTES,
+        0,
+        $spaceId,
     );
     if (($staged['ok'] ?? false) !== true) {
         if (($staged['reason'] ?? null) === 'too_large') {

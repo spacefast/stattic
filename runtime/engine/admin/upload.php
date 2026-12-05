@@ -124,11 +124,22 @@ function _stattic_runtime_publish_session_index_put(string $privateRoot, string 
     }
     $expiresAt = _stattic_record_store_timestamp($session['expires_at'] ?? null)
         ?? time() + STATTIC_RUNTIME_UPLOAD_SESSION_DEFAULT_TTL_SECONDS;
-    _stattic_record_store_put(
-        _stattic_runtime_publish_session_index_store($privateRoot, $spaceId),
+    $index = _stattic_runtime_publish_session_index_store($privateRoot, $spaceId);
+    $written = _stattic_record_store_mutate(
+        $index,
         $versionId,
-        ['upload_id' => $uploadId, 'expires_at' => gmdate('c', $expiresAt)],
+        static function (?array $_existing) use ($index, $versionId, $uploadId, $expiresAt): bool {
+            _stattic_record_store_put(
+                $index,
+                $versionId,
+                ['upload_id' => $uploadId, 'expires_at' => gmdate('c', $expiresAt)],
+            );
+            return true;
+        },
     );
+    if ($written !== true) {
+        _stattic_problem_response(503, 'upload_session_index_busy', 'Could not lock the version publish index. Retry shortly.');
+    }
 }
 
 // Drop the version's pointer only while it still names this session: another
@@ -144,10 +155,16 @@ function _stattic_runtime_publish_session_index_drop(string $privateRoot, string
         return;
     }
     $index = _stattic_runtime_publish_session_index_store($privateRoot, $spaceId);
-    $pointer = _stattic_record_store_get($index, $versionId);
-    if (is_array($pointer) && ($pointer['upload_id'] ?? null) === $uploadId) {
-        _stattic_record_store_delete($index, $versionId);
-    }
+    _stattic_record_store_mutate(
+        $index,
+        $versionId,
+        static function (?array $pointer) use ($index, $versionId, $uploadId): bool {
+            if (is_array($pointer) && ($pointer['upload_id'] ?? null) === $uploadId) {
+                _stattic_record_store_delete($index, $versionId);
+            }
+            return true;
+        },
+    );
 }
 
 function _stattic_runtime_publish_session_load(string $privateRoot, string $spaceId, string $uploadId): ?array
@@ -178,7 +195,9 @@ function _stattic_runtime_publish_session_release(string $privateRoot, string $s
         return _stattic_record_store_mutate($sessions, $uploadId, static function (?array $session) use ($privateRoot, $spaceId, $uploadId, $sessions): bool {
             _stattic_runtime_publish_session_index_drop($privateRoot, $spaceId, $uploadId, $session);
             if ($session !== null) {
-                $session['expires_at'] = gmdate('c', time() - 1);
+                $now = time();
+                $session['expires_at'] = gmdate('c', $now - 1);
+                $session['released_at'] = gmdate('c', $now);
                 _stattic_runtime_publish_session_store_record($sessions, $uploadId, $session);
             }
             _stattic_record_store_delete(
@@ -805,27 +824,40 @@ function _stattic_runtime_upload_blobs_have(string $privateRoot, string $spaceId
     }
     $missing = [];
     $declaredSizes = _stattic_runtime_publish_session_declared_sizes($session);
-    $accepted = [];
-    foreach ($shas as $sha) {
-        $sha = is_string($sha) ? strtolower($sha) : '';
-        if (!_stattic_is_sha256_hex($sha)) {
-            _stattic_problem_response(422, 'invalid_blob_sha', 'Blob sha256 is invalid.');
-        }
-        $residentSize = _stattic_runtime_blob_size($privateRoot, (string) $session['space_id'], $sha);
-        $declaredSize = array_key_exists($sha, $declaredSizes) ? $declaredSizes[$sha] : null;
-        // Negotiation answers "must you send this?". A resident object whose
-        // length differs from the declared size is one only the publisher can
-        // restore: report it missing so the bytes go back in flight, or the
-        // finalizer refuses the version and no client action can fix it.
-        if ($residentSize === null || ($declaredSize !== null && $residentSize !== $declaredSize)) {
-            $missing[] = $sha;
-        } elseif ($declaredSize !== null) {
-            $accepted[$sha] = $declaredSize;
-        }
-    }
-    if ($accepted !== []) {
-        _stattic_runtime_publish_session_accept_many($privateRoot, (string) $session['space_id'], $uploadId, $accepted);
-    }
+    $sessionSpaceId = (string) $session['space_id'];
+    _stattic_space_cas_gc_lock_with(
+        $privateRoot,
+        $sessionSpaceId,
+        LOCK_SH,
+        STATTIC_LOCK_WAIT,
+        static function (): never {
+            _stattic_problem_response(503, 'runtime_write_lock_unavailable', 'Runtime storage lock is busy.');
+        },
+        static function () use ($privateRoot, $sessionSpaceId, $uploadId, $shas, $declaredSizes, &$missing): void {
+            $accepted = [];
+            foreach ($shas as $sha) {
+                $sha = is_string($sha) ? strtolower($sha) : '';
+                if (!_stattic_is_sha256_hex($sha)) {
+                    _stattic_problem_response(422, 'invalid_blob_sha', 'Blob sha256 is invalid.');
+                }
+                $residentSize = _stattic_runtime_blob_size($privateRoot, $sessionSpaceId, $sha);
+                $declaredSize = array_key_exists($sha, $declaredSizes) ? $declaredSizes[$sha] : null;
+                // Negotiation answers "must you send this?". A resident object whose
+                // length differs from the declared size is one only the publisher can
+                // restore: report it missing so the bytes go back in flight, or the
+                // finalizer refuses the version and no client action can fix it.
+                if ($residentSize === null || ($declaredSize !== null && $residentSize !== $declaredSize)) {
+                    $missing[] = $sha;
+                } elseif ($declaredSize !== null) {
+                    _stattic_runtime_blob_touch_ctime(_stattic_runtime_blob_path($privateRoot, $sessionSpaceId, $sha));
+                    $accepted[$sha] = $declaredSize;
+                }
+            }
+            if ($accepted !== []) {
+                _stattic_runtime_publish_session_accept_many($privateRoot, $sessionSpaceId, $uploadId, $accepted);
+            }
+        },
+    );
     _stattic_json_response(200, ['missing' => $missing]);
 }
 
@@ -833,8 +865,19 @@ function _stattic_runtime_upload_blobs_have(string $privateRoot, string $spaceId
 // credited, the ETag echoing the digest.
 function _stattic_runtime_upload_accepted(string $privateRoot, string $spaceId, string $uploadId, string $tmpPath, string $sha, int $size): never
 {
-    _stattic_runtime_blob_commit_verified($privateRoot, $spaceId, $tmpPath, $sha);
-    _stattic_runtime_publish_session_accept($privateRoot, $spaceId, $uploadId, $sha, $size);
+    _stattic_space_cas_gc_lock_with(
+        $privateRoot,
+        $spaceId,
+        LOCK_SH,
+        STATTIC_LOCK_WAIT,
+        static function (): never {
+            _stattic_problem_response(503, 'runtime_write_lock_unavailable', 'Runtime storage lock is busy.');
+        },
+        static function () use ($privateRoot, $spaceId, $uploadId, $tmpPath, $sha, $size): void {
+            _stattic_runtime_blob_commit_verified($privateRoot, $spaceId, $tmpPath, $sha);
+            _stattic_runtime_publish_session_accept($privateRoot, $spaceId, $uploadId, $sha, $size);
+        },
+    );
     _stattic_runtime_upload_receipt($sha, $size);
 }
 
@@ -849,9 +892,9 @@ function _stattic_runtime_upload_receipt(string $sha, int $size): never
 // (path or sha256) the problem documents lead with.
 //
 // @return array{0:string,1:int,2:string} tmp path, received size, sha256
-function _stattic_runtime_upload_staged(string $privateRoot, string $noun, array $subject, int $declaredSize): array
+function _stattic_runtime_upload_staged(string $privateRoot, string $noun, array $subject, int $declaredSize, ?string $spaceId = null): array
 {
-    $streamed = _stattic_runtime_blob_stage_stream($privateRoot, _stattic_request_body_stream(), $declaredSize);
+    $streamed = _stattic_runtime_blob_stage_stream($privateRoot, _stattic_request_body_stream(), $declaredSize, 0, $spaceId);
     if (($streamed['ok'] ?? false) !== true) {
         if (($streamed['reason'] ?? null) === 'too_large') {
             _stattic_problem_response(422, 'upload_size_mismatch', $noun . ' exceeds its declared size.', ['details' => $subject + ['declared_size' => $declaredSize, 'received_size' => (int) ($streamed['size'] ?? 0)]]);
@@ -905,6 +948,8 @@ function _stattic_runtime_upload_bulk_cas(string $privateRoot, string $uploadId,
         $privateRoot,
         _stattic_request_body_stream(),
         STATTIC_RUNTIME_BULK_CAS_MAX_COMPRESSED_BYTES,
+        0,
+        $spaceId,
     );
     if (($stagedArchive['ok'] ?? false) !== true) {
         if (($stagedArchive['reason'] ?? null) === 'too_large') {
@@ -1001,7 +1046,7 @@ function _stattic_runtime_upload_bulk_cas(string $privateRoot, string $uploadId,
         if (!is_resource($stream)) {
             _stattic_runtime_archive_problem('bulk_cas_archive_invalid', 'Bulk CAS ZIP entry could not be read.', ['sha256' => $sha]);
         }
-        $staged = _stattic_runtime_blob_stage_stream($privateRoot, $stream, (int) $entry['size']);
+        $staged = _stattic_runtime_blob_stage_stream($privateRoot, $stream, (int) $entry['size'], 0, $spaceId);
         if (($staged['ok'] ?? false) !== true || (int) ($staged['size'] ?? -1) !== (int) $entry['size']) {
             _stattic_runtime_archive_problem('bulk_cas_blob_size_mismatch', 'Bulk CAS ZIP entry bytes do not match their declared size.', ['sha256' => $sha]);
         }
@@ -1019,11 +1064,22 @@ function _stattic_runtime_upload_bulk_cas(string $privateRoot, string $uploadId,
     unlink($archivePath);
 
     $accepted = [];
-    foreach ($stagedBlobs as $sha => $staged) {
-        _stattic_runtime_blob_commit_verified($privateRoot, $spaceId, (string) $staged['tmp_path'], $sha);
-        $accepted[$sha] = (int) $staged['size'];
-    }
-    _stattic_runtime_publish_session_accept_many($privateRoot, $spaceId, $uploadId, $accepted);
+    _stattic_space_cas_gc_lock_with(
+        $privateRoot,
+        $spaceId,
+        LOCK_SH,
+        STATTIC_LOCK_WAIT,
+        static function (): never {
+            _stattic_problem_response(503, 'runtime_write_lock_unavailable', 'Runtime storage lock is busy.');
+        },
+        static function () use ($privateRoot, $spaceId, $uploadId, $stagedBlobs, &$accepted): void {
+            foreach ($stagedBlobs as $sha => $staged) {
+                _stattic_runtime_blob_commit_verified($privateRoot, $spaceId, (string) $staged['tmp_path'], $sha);
+                $accepted[$sha] = (int) $staged['size'];
+            }
+            _stattic_runtime_publish_session_accept_many($privateRoot, $spaceId, $uploadId, $accepted);
+        },
+    );
     _stattic_json_response(200, [
         'ok' => true,
         'accepted' => ['blobs' => count($accepted), 'bytes' => array_sum($accepted)],
@@ -1062,7 +1118,7 @@ function _stattic_runtime_upload_blob(string $privateRoot, string $spaceId, stri
         _stattic_problem_response(422, 'upload_sha_not_declared', 'Blob sha256 was not declared in this publish session.', ['details' => ['sha256' => $sha]]);
     }
     _stattic_runtime_upload_admit($privateRoot, $spaceId);
-    [$tmpPath, $receivedSize, $actualSha] = _stattic_runtime_upload_staged($privateRoot, 'Blob', ['sha256' => $sha], $declaredSize);
+    [$tmpPath, $receivedSize, $actualSha] = _stattic_runtime_upload_staged($privateRoot, 'Blob', ['sha256' => $sha], $declaredSize, $spaceId);
     if (!hash_equals($sha, $actualSha)) {
         unlink($tmpPath);
         _stattic_problem_response(422, 'upload_hash_mismatch', 'Blob bytes do not match the URL sha256.', ['details' => ['declared_sha256' => $sha, 'received_sha256' => $actualSha]]);
@@ -1073,7 +1129,7 @@ function _stattic_runtime_upload_blob(string $privateRoot, string $spaceId, stri
 function _stattic_runtime_upload_file(string $privateRoot, string $uploadId, string $encodedPath, array $claims): void
 {
     [$uploadId, $spaceId, $filePath, $entry] = _stattic_runtime_upload_file_target($privateRoot, $uploadId, $encodedPath, $claims);
-    [$tmpPath, $receivedSize, $sha] = _stattic_runtime_upload_staged($privateRoot, 'File', ['path' => $filePath], (int) $entry['size']);
+    [$tmpPath, $receivedSize, $sha] = _stattic_runtime_upload_staged($privateRoot, 'File', ['path' => $filePath], (int) $entry['size'], $spaceId);
     _stattic_runtime_publish_session_bind_sha($privateRoot, $spaceId, $uploadId, $filePath, $sha, $receivedSize);
     _stattic_runtime_upload_accepted($privateRoot, $spaceId, $uploadId, $tmpPath, $sha, $receivedSize);
 }
@@ -1170,16 +1226,46 @@ function _stattic_runtime_upload_file_from_url(string $privateRoot, string $uplo
 {
     [$uploadId, $spaceId, $filePath, $entry] = _stattic_runtime_upload_file_target($privateRoot, $uploadId, $encodedPath, $claims);
     $declaredSha = is_string($entry['sha256'] ?? null) ? strtolower($entry['sha256']) : '';
-    if (_stattic_is_sha256_hex($declaredSha) && _stattic_runtime_blob_size($privateRoot, $spaceId, $declaredSha) === (int) $entry['size']) {
-        _stattic_runtime_publish_session_accept($privateRoot, $spaceId, $uploadId, $declaredSha, (int) $entry['size']);
-        _stattic_runtime_upload_receipt($declaredSha, (int) $entry['size']);
+    if (_stattic_is_sha256_hex($declaredSha)) {
+        $acceptedResident = _stattic_space_cas_gc_lock_with(
+            $privateRoot,
+            $spaceId,
+            LOCK_SH,
+            STATTIC_LOCK_WAIT,
+            static function (): never {
+                _stattic_problem_response(503, 'runtime_write_lock_unavailable', 'Runtime storage lock is busy.');
+            },
+            static function () use ($privateRoot, $spaceId, $uploadId, $declaredSha, $entry): bool {
+                if (_stattic_runtime_blob_size($privateRoot, $spaceId, $declaredSha) !== (int) $entry['size']) {
+                    return false;
+                }
+                _stattic_runtime_blob_touch_ctime(_stattic_runtime_blob_path($privateRoot, $spaceId, $declaredSha));
+                _stattic_runtime_publish_session_accept($privateRoot, $spaceId, $uploadId, $declaredSha, (int) $entry['size']);
+                return true;
+            },
+        );
+        if ($acceptedResident === true) {
+            _stattic_runtime_upload_receipt($declaredSha, (int) $entry['size']);
+        }
     }
     $source = _stattic_runtime_fetch_url_from_body();
     $decision = _stattic_runtime_publish_session_claim_url_fetch($privateRoot, $spaceId, $uploadId, $filePath);
     $entry = $decision['entry'];
     if ($decision['status'] === 'resident') {
         $sha = strtolower((string) $entry['sha256']);
-        _stattic_runtime_publish_session_accept($privateRoot, $spaceId, $uploadId, $sha, (int) $entry['size']);
+        _stattic_space_cas_gc_lock_with(
+            $privateRoot,
+            $spaceId,
+            LOCK_SH,
+            STATTIC_LOCK_WAIT,
+            static function (): never {
+                _stattic_problem_response(503, 'runtime_write_lock_unavailable', 'Runtime storage lock is busy.');
+            },
+            static function () use ($privateRoot, $spaceId, $uploadId, $sha, $entry): void {
+                _stattic_runtime_blob_touch_ctime(_stattic_runtime_blob_path($privateRoot, $spaceId, $sha));
+                _stattic_runtime_publish_session_accept($privateRoot, $spaceId, $uploadId, $sha, (int) $entry['size']);
+            },
+        );
         _stattic_runtime_upload_receipt($sha, (int) $entry['size']);
     }
     if ($decision['status'] === 'already_attempted') {
@@ -1188,7 +1274,7 @@ function _stattic_runtime_upload_file_from_url(string $privateRoot, string $uplo
     $source = _stattic_runtime_resolve_fetch_url($source);
     $stagingRoot = $privateRoot . '/runtime/blob-staging';
     _stattic_runtime_mkdir($stagingRoot);
-    $tmpPath = $stagingRoot . '/url-' . bin2hex(random_bytes(12)) . '.tmp';
+    $tmpPath = $stagingRoot . '/space+' . $spaceId . '+url+' . bin2hex(random_bytes(12)) . '.tmp';
     // Problem documents exit the process, and PHP does not unwind `finally`
     // through exit(), so only a shutdown hook reclaims the staged bytes. On
     // success the file has already been renamed away.

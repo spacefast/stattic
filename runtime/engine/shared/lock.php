@@ -32,6 +32,12 @@ function &_stattic_lock_registry_paths(): array
     return $paths;
 }
 
+function &_stattic_cas_gc_lock_registry(): array
+{
+    static $held = [];
+    return $held;
+}
+
 function _stattic_lock_flock($handle, int $operation, bool $wait): bool
 {
     if (flock($handle, $operation | LOCK_NB)) {
@@ -201,6 +207,16 @@ function _stattic_lock_release_all(): void
     $held = [];
     $paths = &_stattic_lock_registry_paths();
     $paths = [];
+    $casGcHeld = &_stattic_cas_gc_lock_registry();
+    foreach ($casGcHeld as $entry) {
+        $handle = $entry['handle'] ?? null;
+        if (!is_resource($handle)) {
+            continue;
+        }
+        flock($handle, LOCK_UN);
+        fclose($handle);
+    }
+    $casGcHeld = [];
 }
 
 /** @param ?callable $unavailable disposition for a lock this process could not take. */
@@ -246,4 +262,60 @@ function _stattic_space_write_lock_with(
         return $unavailable === null ? null : $unavailable();
     }
     return _stattic_lock_with($path, $mode, $unavailable, $critical);
+}
+
+// Per-Space CAS-GC lock: blob writers and upload dedup/pinning take LOCK_SH
+// (fully parallel with each other), while explicit cleanup Phase 2 takes
+// LOCK_EX (after the space write lock) to re-verify dynamic roots and unlink
+// unreferenced CAS blobs without racing any concurrent upload PUT.
+function _stattic_space_cas_gc_lock_with(
+    string $privateRoot,
+    string $spaceId,
+    int $operation,
+    string $mode,
+    ?callable $unavailable,
+    callable $critical
+): mixed {
+    $path = _stattic_space_cas_gc_lock_path($privateRoot, $spaceId);
+    _stattic_runtime_assert_private_path($path);
+    if (!is_file($path) && !_stattic_runtime_mkdir_soft(dirname($path))) {
+        return $unavailable === null ? null : $unavailable();
+    }
+    $wait = $mode !== STATTIC_LOCK_TRY;
+    $held = &_stattic_cas_gc_lock_registry();
+    if (isset($held[$path])) {
+        if ($operation === LOCK_EX && ($held[$path]['op'] ?? LOCK_SH) !== LOCK_EX) {
+            if (!_stattic_lock_flock($held[$path]['handle'], LOCK_EX, $wait)) {
+                return $unavailable === null ? null : $unavailable();
+            }
+            $held[$path]['op'] = LOCK_EX;
+        }
+        $held[$path]['depth'] += 1;
+        try {
+            return $critical($held[$path]['handle']);
+        } finally {
+            $held[$path]['depth'] -= 1;
+        }
+    }
+    $handle = fopen($path, 'c+');
+    if (!is_resource($handle)) {
+        return $unavailable === null ? null : $unavailable();
+    }
+    if (!_stattic_lock_flock($handle, $operation, $wait)) {
+        fclose($handle);
+        return $unavailable === null ? null : $unavailable();
+    }
+    $held[$path] = ['handle' => $handle, 'depth' => 1, 'op' => $operation];
+    try {
+        return $critical($handle);
+    } finally {
+        if (isset($held[$path])) {
+            $held[$path]['depth'] -= 1;
+            if ($held[$path]['depth'] <= 0) {
+                unset($held[$path]);
+                flock($handle, LOCK_UN);
+                fclose($handle);
+            }
+        }
+    }
 }

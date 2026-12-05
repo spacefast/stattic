@@ -1392,16 +1392,35 @@ function _stattic_runtime_blob_stage_stream(
     string $privateRoot,
     mixed $input,
     int $limit,
-    int $prefixBytes = 0
+    int $prefixBytes = 0,
+    ?string $spaceId = null
 ): array {
     if (!is_resource($input)) {
         return ['ok' => false, 'reason' => 'input_open_failed'];
     }
     $stagingRoot = $privateRoot . '/runtime/blob-staging';
     _stattic_runtime_mkdir($stagingRoot);
-    $tmpPath = $stagingRoot . '/blob-' . bin2hex(random_bytes(12)) . '.tmp';
+    // Use `+` as delimiter because `_stattic_id_valid` only permits [A-Za-z0-9._-],
+    // preventing prefix ambiguity between Space IDs like `spc-a` and `spc-a-b`.
+    $prefix = ($spaceId !== null && $spaceId !== '')
+        ? 'space+' . _stattic_runtime_id($spaceId, 'space_id') . '+blob+'
+        : 'blob-';
+    $tmpPath = $stagingRoot . '/' . $prefix . bin2hex(random_bytes(12)) . '.tmp';
     _stattic_runtime_assert_private_path($tmpPath);
     return _stattic_runtime_stream_to_path($tmpPath, $input, $limit, $prefixBytes);
+}
+
+// Bumps inode ctime without altering content-derived mtime, so CAS GC sees a
+// deduplicated or newly adopted resident blob as freshly touched.
+function _stattic_runtime_blob_touch_ctime(string $path): void
+{
+    clearstatcache(true, $path);
+    $stat = @lstat($path);
+    if (!is_array($stat) || !isset($stat['mode'])) {
+        return;
+    }
+    @chmod($path, ((int) $stat['mode']) & 0777);
+    clearstatcache(true, $path);
 }
 
 function _stattic_runtime_require_blob_source(string $tmpPath): void
@@ -1417,41 +1436,56 @@ function _stattic_runtime_require_blob_source(string $tmpPath): void
 function _stattic_runtime_blob_commit_verified(string $privateRoot, string $spaceId, string $tmpPath, string $sha): void
 {
     _stattic_runtime_require_blob_source($tmpPath);
+    $spaceId = _stattic_runtime_id($spaceId, 'space_id');
     $expected = strtolower(trim($sha));
     $target = _stattic_runtime_blob_path($privateRoot, $spaceId, $expected);
-    // Presence is not possession. These bytes were verified against $expected
-    // at the intake boundary, so a resident object of a DIFFERENT length is
-    // provably not what this name promises: deduping on presence alone would
-    // discard the only good copy on offer and leave the CAS unrepairable. Equal
-    // length keeps the cheap no-op path; only divergence installs.
-    $stagedSize = _stattic_runtime_path_size($tmpPath);
-    $residentSize = _stattic_runtime_path_size($target);
-    $repair = $residentSize !== null && $residentSize !== $stagedSize;
-    if ($residentSize !== null && !$repair) {
-        unlink($tmpPath);
-        return;
-    }
-    $pending = _stattic_runtime_move_private($tmpPath, $target);
-    // Before the commit rename, so the blob is never visible at $target
-    // carrying the download's clock reading.
-    _stattic_stamp_content_mtime($pending, $expected);
-    if ($repair) {
-        // rename(2) over the damaged entry, so serving never observes a gap.
-        // This repairs the CAS, not version trees already pointing at the old
-        // inode through a hardlink.
-        if (!rename($pending, $target)) {
-            unlink($pending);
-            _stattic_problem_response(500, 'blob_put_failed', 'Blob could not be repaired.');
-        }
-    } elseif (!is_file($target) && !rename($pending, $target)) {
-        if (!is_file($target)) {
-            unlink($pending);
-            _stattic_problem_response(500, 'blob_put_failed', 'Blob could not be committed.');
-        }
-    }
-    if (is_file($pending)) {
-        unlink($pending);
-    }
+    _stattic_space_cas_gc_lock_with(
+        $privateRoot,
+        $spaceId,
+        LOCK_SH,
+        STATTIC_LOCK_WAIT,
+        static function (): never {
+            _stattic_problem_response(503, 'runtime_write_lock_unavailable', 'Runtime storage lock is busy.');
+        },
+        static function () use ($tmpPath, $target, $expected): void {
+            // Presence is not possession. These bytes were verified against $expected
+            // at the intake boundary, so a resident object of a DIFFERENT length is
+            // provably not what this name promises: deduping on presence alone would
+            // discard the only good copy on offer and leave the CAS unrepairable. Equal
+            // length keeps the cheap no-op path; only divergence installs.
+            $stagedSize = _stattic_runtime_path_size($tmpPath);
+            $residentSize = _stattic_runtime_path_size($target);
+            $repair = $residentSize !== null && $residentSize !== $stagedSize;
+            if ($residentSize !== null && !$repair) {
+                // Refresh ctime so CAS GC never treats a deduplicated adoption of an
+                // older resident blob as stale while this publish adopts it.
+                _stattic_runtime_blob_touch_ctime($target);
+                unlink($tmpPath);
+                return;
+            }
+            $pending = _stattic_runtime_move_private($tmpPath, $target);
+            // Before the commit rename, so the blob is never visible at $target
+            // carrying the download's clock reading.
+            _stattic_stamp_content_mtime($pending, $expected);
+            if ($repair) {
+                // rename(2) over the damaged entry, so serving never observes a gap.
+                // This repairs the CAS, not version trees already pointing at the old
+                // inode through a hardlink.
+                if (!rename($pending, $target)) {
+                    unlink($pending);
+                    _stattic_problem_response(500, 'blob_put_failed', 'Blob could not be repaired.');
+                }
+            } elseif (!is_file($target) && !rename($pending, $target)) {
+                if (!is_file($target)) {
+                    unlink($pending);
+                    _stattic_problem_response(500, 'blob_put_failed', 'Blob could not be committed.');
+                }
+            }
+            if (is_file($pending)) {
+                unlink($pending);
+            }
+        },
+    );
 }
 
 function _stattic_runtime_blob_put(string $privateRoot, string $spaceId, string $tmpPath, string $sha): void

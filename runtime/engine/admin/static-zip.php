@@ -313,6 +313,8 @@ function _stattic_runtime_static_zip_ingest(
         $privateRoot,
         _stattic_request_body_stream(),
         STATTIC_RUNTIME_STATIC_ZIP_MAX_COMPRESSED_BYTES,
+        0,
+        $spaceId,
     );
     if (($stagedArchive['ok'] ?? false) !== true) {
         if (($stagedArchive['reason'] ?? null) === 'too_large') {
@@ -353,6 +355,7 @@ function _stattic_runtime_static_zip_ingest(
             $stream,
             $entry['size'],
             STATTIC_RUNTIME_STATIC_ZIP_SNIFF_BYTES,
+            $spaceId,
         );
         if (($staged['ok'] ?? false) !== true || (int) ($staged['size'] ?? -1) !== $entry['size']) {
             if (is_string($staged['tmp_path'] ?? null) && is_file($staged['tmp_path'])) unlink($staged['tmp_path']);

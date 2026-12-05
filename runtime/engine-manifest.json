@@ -19,6 +19,7 @@
     "engine/admin/space-subjects.php",
     "engine/admin/management.php",
     "engine/admin/retention.php",
+    "engine/admin/cleanup.php",
     "engine/admin/static-zip.php",
     "engine/admin/generated-blob.php",
     "engine/admin/upload-policy.php",

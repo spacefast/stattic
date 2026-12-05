@@ -1387,17 +1387,33 @@ function _stattic_runtime_overlay_sdk_section(string $privateRoot, string $space
     }
     // Content-addressed by the same rule as every other blob, so an unchanged
     // release rewrites nothing and the overlay's own content hash is stable.
+    // Hold CAS-GC LOCK_SH and refresh ctime on resident adoption so cleanup
+    // Phase 2 cannot unlink an adopted SDK blob before the overlay publishes.
     $sha = hash('sha256', $body);
     require_once __DIR__ . '/../shared/storage.php';
-    if (!_stattic_runtime_blob_has($privateRoot, $spaceId, $sha)) {
-        $staging = $privateRoot . '/runtime/blob-staging';
-        _stattic_runtime_mkdir($staging);
-        $tmp = $staging . '/sdk-' . bin2hex(random_bytes(12)) . '.tmp';
-        if (!_sf_atomic_put($tmp, $body, false)) {
-            _stattic_runtime_route_index_validation_failed('overlay');
-        }
-        _stattic_runtime_blob_put($privateRoot, $spaceId, $tmp, $sha);
-    }
+    require_once __DIR__ . '/../shared/lock.php';
+    _stattic_space_cas_gc_lock_with(
+        $privateRoot,
+        $spaceId,
+        LOCK_SH,
+        STATTIC_LOCK_WAIT,
+        static function (): never {
+            throw new StatticRuntimePrivateStorageUnavailable('Could not acquire CAS GC lock for overlay SDK blob.');
+        },
+        static function () use ($privateRoot, $spaceId, $sha, $body): void {
+            if (_stattic_runtime_blob_has($privateRoot, $spaceId, $sha)) {
+                _stattic_runtime_blob_touch_ctime(_stattic_runtime_blob_path($privateRoot, $spaceId, $sha));
+                return;
+            }
+            $staging = $privateRoot . '/runtime/blob-staging';
+            _stattic_runtime_mkdir($staging);
+            $tmp = $staging . '/space+' . _stattic_runtime_id($spaceId, 'space_id') . '+sdk+' . bin2hex(random_bytes(12)) . '.tmp';
+            if (!_sf_atomic_put($tmp, $body, false)) {
+                _stattic_runtime_route_index_validation_failed('overlay');
+            }
+            _stattic_runtime_blob_put($privateRoot, $spaceId, $tmp, $sha);
+        },
+    );
     return $section + ['body_sha256' => $sha, 'body_len' => strlen($body)];
 }
 
@@ -1419,24 +1435,38 @@ function _stattic_runtime_space_config_access_tuple(array $config): array
 
 // Explicit repair may reconstruct missing bytes when the existing pointer
 // identifies their exact content. A source edit cannot authorize a new pointer.
+// Runs under per-Space CAS-GC LOCK_SH so any resident SDK body CAS blob adopted
+// while projecting the overlay stays pinned until the overlay file is written.
 function _stattic_runtime_repair_space_overlay(string $privateRoot, string $spaceId): void
 {
-    $spaceRoot = _stattic_space_root($privateRoot, $spaceId);
-    $pointer = _sf_pointer_read('space:' . $spaceId, $spaceRoot . '/space.json')['value'];
-    $name = $pointer['overlay'] ?? null;
-    if (!_stattic_v4_schema_valid($pointer['schema'] ?? null) || !is_string($name)
-        || preg_match('~^overlays/overlay-[0-9a-f]{16}\.php$~D', $name) !== 1
-        || is_file($spaceRoot . '/' . $name) || !_sf_path_verifiably_absent($spaceRoot . '/' . $name)) {
-        _stattic_runtime_sync_space_overlay($privateRoot, $spaceId);
-        return;
-    }
+    require_once __DIR__ . '/../shared/lock.php';
+    _stattic_space_cas_gc_lock_with(
+        $privateRoot,
+        $spaceId,
+        LOCK_SH,
+        STATTIC_LOCK_WAIT,
+        static function (): never {
+            throw new StatticRuntimePrivateStorageUnavailable('Could not acquire CAS GC lock for Space overlay repair.');
+        },
+        static function () use ($privateRoot, $spaceId): void {
+            $spaceRoot = _stattic_space_root($privateRoot, $spaceId);
+            $pointer = _sf_pointer_read('space:' . $spaceId, $spaceRoot . '/space.json')['value'];
+            $name = $pointer['overlay'] ?? null;
+            if (!_stattic_v4_schema_valid($pointer['schema'] ?? null) || !is_string($name)
+                || preg_match('~^overlays/overlay-[0-9a-f]{16}\.php$~D', $name) !== 1
+                || is_file($spaceRoot . '/' . $name) || !_sf_path_verifiably_absent($spaceRoot . '/' . $name)) {
+                _stattic_runtime_sync_space_overlay($privateRoot, $spaceId);
+                return;
+            }
 
-    $overlay = _stattic_runtime_project_space_overlay($privateRoot, $spaceId, null, true);
-    $source = _sf_php_artifact_source(['schema' => STATTIC_RUNTIME_ARTIFACT_SCHEMA] + $overlay);
-    if ('overlays/' . _sf_php_artifact_name('overlay', $source) !== $name) {
-        throw new StatticRuntimePrivateStorageUnavailable('The published Space overlay cannot be reconstructed.');
-    }
-    _sf_php_artifact_write($spaceRoot . '/overlays', 'overlay', $source);
+            $overlay = _stattic_runtime_project_space_overlay($privateRoot, $spaceId, null, true);
+            $source = _sf_php_artifact_source(['schema' => STATTIC_RUNTIME_ARTIFACT_SCHEMA] + $overlay);
+            if ('overlays/' . _sf_php_artifact_name('overlay', $source) !== $name) {
+                throw new StatticRuntimePrivateStorageUnavailable('The published Space overlay cannot be reconstructed.');
+            }
+            _sf_php_artifact_write($spaceRoot . '/overlays', 'overlay', $source);
+        },
+    );
 }
 
 // Everything access-shaped about a Space, in one artifact the serve path
@@ -1450,9 +1480,21 @@ function _stattic_runtime_sync_space_overlay(string $privateRoot, string $spaceI
         return;
     }
 
-    $previousOverlay = _stattic_runtime_current_space_overlay($privateRoot, $spaceId);
-    $overlay = _stattic_runtime_project_space_overlay($privateRoot, $spaceId, $previousOverlay);
-    _stattic_runtime_write_space_overlay($privateRoot, $spaceId, $overlay, $beforePublish);
+    require_once __DIR__ . '/../shared/lock.php';
+    _stattic_space_cas_gc_lock_with(
+        $privateRoot,
+        $spaceId,
+        LOCK_SH,
+        STATTIC_LOCK_WAIT,
+        static function (): never {
+            throw new StatticRuntimePrivateStorageUnavailable('Could not acquire CAS GC lock for Space overlay sync.');
+        },
+        static function () use ($privateRoot, $spaceId, $beforePublish): void {
+            $previousOverlay = _stattic_runtime_current_space_overlay($privateRoot, $spaceId);
+            $overlay = _stattic_runtime_project_space_overlay($privateRoot, $spaceId, $previousOverlay);
+            _stattic_runtime_write_space_overlay($privateRoot, $spaceId, $overlay, $beforePublish);
+        },
+    );
 }
 
 function _stattic_runtime_project_space_overlay(string $privateRoot, string $spaceId, ?array $previousOverlay, bool $reconstructPublished = false): array

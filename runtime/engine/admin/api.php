@@ -290,6 +290,7 @@ function _stattic_runtime_admin_management_routes(): array
         ['GET', '#^/spaces/([^/]+)/identity$#', 'read_space_identity', ['space_id' => 1], 'none', false, '_stattic_runtime_space_identity_route'],
         ['PUT', '#^/spaces/([^/]+)/tombstones$#', 'update_tombstones', ['space_id' => 1], 'space', false, '_stattic_runtime_put_tombstones'],
         ['POST', '#^/spaces/([^/]+)/delete$#', 'delete_space', ['space_id' => 1], 'space', false, '_stattic_runtime_delete_space'],
+        ['POST', '#^/spaces/([^/]+)/cleanup$#', 'cleanup_space_garbage', ['space_id' => 1], 'none', false, '_stattic_runtime_cleanup_space_garbage'],
         ['POST', '#^/spaces/([^/]+)/repair$#', 'repair_space', ['space_id' => 1], 'site', false, '_stattic_runtime_repair_space'],
     ];
 

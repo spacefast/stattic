@@ -497,7 +497,7 @@ function _stattic_uploads_upload(
     bool $public
 ): never
 {
-    $staged = _stattic_storage_stage_upload($privateRoot);
+    $staged = _stattic_storage_stage_upload($privateRoot, $spaceId);
     if (($staged['ok'] ?? false) !== true) {
         if (($staged['reason'] ?? null) === 'too_large') {
             _stattic_problem_refused(413, 'storage_file_too_large', 'Storage uploads are limited to 5 MiB.');
@@ -625,7 +625,7 @@ function _stattic_uploads_anon_budget_admit(string $privateRoot, string $spaceId
  * Byte limits, hashing and prefix capture live here; callers translate the
  * reason set into their own problem response.
  */
-function _stattic_storage_stage_upload(string $privateRoot): array
+function _stattic_storage_stage_upload(string $privateRoot, ?string $spaceId = null): array
 {
     $declaredLength = $_SERVER['CONTENT_LENGTH'] ?? null;
     if (
@@ -639,7 +639,8 @@ function _stattic_storage_stage_upload(string $privateRoot): array
         $privateRoot,
         _stattic_request_body_stream(),
         SPACEFAST_STORAGE_OBJECT_MAX_FILE_BYTES,
-        SPACEFAST_STORAGE_CONTENT_SNIFF_BYTES
+        SPACEFAST_STORAGE_CONTENT_SNIFF_BYTES,
+        $spaceId
     );
     if (($staged['ok'] ?? false) !== true) {
         return $staged;

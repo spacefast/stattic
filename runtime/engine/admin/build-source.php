@@ -26,7 +26,9 @@ function _stattic_build_source_put(
     $staged = _stattic_runtime_blob_stage_stream(
         $privateRoot,
         _stattic_request_body_stream(),
-        STATTIC_BUILD_SOURCE_MAX_BYTES
+        STATTIC_BUILD_SOURCE_MAX_BYTES,
+        0,
+        $spaceId,
     );
     if (($staged['ok'] ?? false) !== true) {
         if (($staged['reason'] ?? null) === 'too_large') {

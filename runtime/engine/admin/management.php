@@ -22,6 +22,7 @@ require_once __DIR__ . '/upload.php';
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/jobs.php';
 require_once __DIR__ . '/retention.php';
+require_once __DIR__ . '/cleanup.php';
 require_once __DIR__ . '/../deprecated/zero-0.8/database-admin.php';
 require_once __DIR__ . '/space-db.php';
 require_once __DIR__ . '/storage.php';
@@ -162,7 +163,13 @@ function _stattic_runtime_upload_session_for_version(string $privateRoot, string
     $pointerRead = _stattic_runtime_publish_session_index_read_settled($index, $versionId);
     $settled = $pointerRead['state'] !== 'unavailable';
     $pointer = $pointerRead['record'];
-    if (is_array($pointer)) {
+
+    // Bounded re-read loop: if stale-pointer repair under the index stripe lock
+    // observes that a concurrent writer replaced the pointer with a different
+    // upload_id, follow and load that replacement session rather than returning
+    // null and letting create_version clobber the replacement pointer.
+    $replacementExhausted = false;
+    for ($hop = 0; $hop < 2 && is_array($pointer); $hop += 1) {
         $uploadId = is_string($pointer['upload_id'] ?? null) && _stattic_runtime_id_valid($pointer['upload_id'])
             ? $pointer['upload_id']
             : null;
@@ -174,11 +181,55 @@ function _stattic_runtime_upload_session_for_version(string $privateRoot, string
             return ['upload_id' => $uploadId, 'session' => $session];
         }
         if ($sessionRead['state'] === 'unavailable') {
-            // An unreadable session is not a stale pointer: keep it.
+            // An unreadable session is not a stale pointer: keep it and fall
+            // through to the publish-sessions scan so any live session is found.
             $settled = false;
-        } elseif ($repair) {
-            _stattic_record_store_delete($index, $versionId);
+            break;
         }
+        if (!$repair) {
+            break;
+        }
+        // Re-read and compare under the index stripe lock so a concurrent
+        // pointer write for a newer upload session is never discarded, and an
+        // unreadable pointer fails closed instead of looking absent.
+        $outcome = _stattic_record_store_mutate(
+            $index,
+            $versionId,
+            static function (?array $lockedPointer, string $readState) use ($index, $versionId, $uploadId): array {
+                if ($readState === 'unavailable') {
+                    return ['state' => 'unavailable', 'pointer' => null];
+                }
+                if (!is_array($lockedPointer)) {
+                    return ['state' => 'absent', 'pointer' => null];
+                }
+                $lockedUploadId = is_string($lockedPointer['upload_id'] ?? null) && _stattic_runtime_id_valid($lockedPointer['upload_id'])
+                    ? $lockedPointer['upload_id']
+                    : null;
+                if ($lockedUploadId !== $uploadId) {
+                    return ['state' => 'replaced', 'pointer' => $lockedPointer];
+                }
+                _stattic_record_store_delete($index, $versionId);
+                return ['state' => 'deleted', 'pointer' => null];
+            },
+        );
+        if (!is_array($outcome) || $outcome['state'] === 'unavailable') {
+            _stattic_problem_response(503, 'upload_session_index_busy', 'Could not lock or read the version publish index. Retry shortly.');
+        }
+        if ($outcome['state'] === 'replaced' && is_array($outcome['pointer'])) {
+            $pointer = $outcome['pointer'];
+            if ($hop === 1) {
+                $replacementExhausted = true;
+            }
+            continue;
+        }
+        $pointer = null;
+        break;
+    }
+
+    if ($repair && $replacementExhausted) {
+        // The pointer kept mutating across both hops; fail closed with a retryable
+        // conflict instead of returning null and overwriting an active replacement.
+        _stattic_problem_response(409, 'version_create_conflict', 'Version upload session changed concurrently. Retry shortly.');
     }
     $marker = _stattic_runtime_publish_session_index_marker($privateRoot, $spaceId);
     clearstatcache(true, $marker);

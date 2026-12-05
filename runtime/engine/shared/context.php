@@ -1407,6 +1407,11 @@ function _stattic_space_write_lock_path(string $privateRoot, string $spaceId): s
     return $privateRoot . '/runtime/locks/spaces/' . $spaceId . '.lock';
 }
 
+function _stattic_space_cas_gc_lock_path(string $privateRoot, string $spaceId): string
+{
+    return $privateRoot . '/runtime/locks/spaces/' . $spaceId . '.cas-gc.lock';
+}
+
 // One id shape for space ids, version ids, route names and bucket ids: what
 // management intake admits, the serve-path artifact loaders must be able to load.
 function _stattic_id_valid(string $value): bool

@@ -74,7 +74,7 @@ function _stattic_storage_object_create(string $privateRoot, string $spaceId, ar
 {
     $commerce = ($claims['action'] ?? null) === 'storage_upload_commerce';
     $public = $commerce || ($claims['action'] ?? null) === 'storage_upload_private' ? false : _stattic_uploads_request_public();
-    $staged = _stattic_storage_stage_upload($privateRoot);
+    $staged = _stattic_storage_stage_upload($privateRoot, $spaceId);
     if (($staged['ok'] ?? false) !== true) {
         if (($staged['reason'] ?? null) === 'too_large') {
             _stattic_problem_response(413, 'storage_file_too_large', 'Storage uploads are limited to 5 MiB.');

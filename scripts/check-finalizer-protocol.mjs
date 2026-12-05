@@ -89,12 +89,16 @@ try {
     const temporaryFile = path.join(temporaryRoot, path.basename(file));
     writeFileSync(temporaryFile, result.stdout);
     if (file.endsWith(".ts")) {
-      const format = run("bun", ["run", "oxfmt", temporaryFile]);
+      const format = run("bun", [
+        "fmt",
+        "--no-script",
+        "--config",
+        path.join(repoRoot, ".oxfmtrc.json"),
+        temporaryFile,
+      ]);
       if (format.status !== 0) {
         process.stderr.write(format.stderr ?? "");
-        throw new Error(
-          "finalizer_protocol_format_failed: oxfmt is unavailable; run pnpm install and retry",
-        );
+        throw new Error("finalizer_protocol_format_failed: bun fmt failed");
       }
     }
     generated.set(file, { temporaryFile, source: readFileSync(temporaryFile, "utf8") });
